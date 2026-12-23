@@ -82,24 +82,34 @@ public sealed partial class CreatorWorkspace {
         bool enabled=slot!=null;
         bool live=slot is {Continuous:true};
         bool requested=startRequested;
-        singleOptions.Visibility=live?Visibility.Collapsed:Visibility.Visible;
-        submit.Visibility=live?Visibility.Collapsed:Visibility.Visible;
-        cancel.Visibility=live||waitingForFlow?Visibility.Collapsed:Visibility.Visible;
+        var singleVisibility=live?Visibility.Collapsed:Visibility.Visible;
+        if(singleOptions.Visibility!=singleVisibility)singleOptions.Visibility=singleVisibility;
+        var submitVisibility=live?Visibility.Collapsed:Visibility.Visible;
+        if(submit.Visibility!=submitVisibility)submit.Visibility=submitVisibility;
+        var cancelVisibility=live||waitingForFlow?Visibility.Collapsed:Visibility.Visible;
+        if(cancel.Visibility!=cancelVisibility)cancel.Visibility=cancelVisibility;
         if(enabled&&!live)singleOptions.IsExpanded=true;
         reviewBindings.IsEnabled=!closed&&!enabled&&!waitingForFlow&&running==null&&!controlling;
-        flow.Content=live?"停止 Bangumi 全流程":waitingForFlow?"取消启动":requested?"全流程启动中…":"启动 Bangumi 全流程…";
-        flow.IsEnabled=!closed&&flowOwner!=null&&!requested&&(live||waitingForFlow||!enabled&&running==null&&!controlling&&
+        var flowContent=live?"停止 Bangumi 全流程":waitingForFlow?"取消启动":requested?"全流程启动中…":"启动 Bangumi 全流程…";
+        if(!String.Equals(flow.Content as string,flowContent,StringComparison.Ordinal))flow.Content=flowContent;
+        var flowEnabled=!closed&&flowOwner!=null&&!requested&&(live||waitingForFlow||!enabled&&running==null&&!controlling&&
             client?.Account!=null&&client.Directory!=null&&rights.SelectedIndex==0&&!CreatorProfile.Paused);
-        CreatorVisual.SetAction(flow,flow.IsEnabled,live||waitingForFlow);
-        flowStrip.Background=autoState=="held"?CreatorVisual.DangerSurface:live?CreatorVisual.SuccessSurface:CreatorVisual.AccentSurface;
-        flowHint.Foreground=autoState=="held"?CreatorVisual.Danger:live?CreatorVisual.Success:CreatorVisual.Ink;
+        if(flow.IsEnabled!=flowEnabled)flow.IsEnabled=flowEnabled;
+        CreatorVisual.SetAction(flow,flowEnabled,live||waitingForFlow);
+        var stripBackground=autoState=="held"?CreatorVisual.DangerSurface:live?CreatorVisual.SuccessSurface:CreatorVisual.AccentSurface;
+        if(!ReferenceEquals(flowStrip.Background,stripBackground))flowStrip.Background=stripBackground;
+        var hintForeground=autoState=="held"?CreatorVisual.Danger:live?CreatorVisual.Success:CreatorVisual.Ink;
+        if(!ReferenceEquals(flowHint.Foreground,hintForeground))flowHint.Foreground=hintForeground;
         if(!waitingForFlow&&!requested)flowHint.Text=autoState=="idle"&&!enabled?
             (client?.Account==null?"核对账号并同步后可启动全流程。可先查看尚未绑定 Bangumi 的名单。":FlowSteps):
             automaticHint.Text;
-        automate.Content=enabled&&!live?"取消本次自动投稿":"确认名单内自制作品发布权，自动投稿 1 条";
-        automate.IsEnabled=!closed&&!live&&!waitingForFlow&&(enabled||running==null&&!controlling&&client?.Account!=null&&
+        var automateContent=enabled&&!live?"取消本次自动投稿":"确认名单内自制作品发布权，自动投稿 1 条";
+        if(!String.Equals(automate.Content as string,automateContent,StringComparison.Ordinal))automate.Content=automateContent;
+        var automateEnabled=!closed&&!live&&!waitingForFlow&&(enabled||running==null&&!controlling&&client?.Account!=null&&
             client.Directory!=null&&rights.SelectedIndex==0&&!CreatorProfile.Paused);
-        freshOnly.IsEnabled=!enabled&&running==null&&!controlling&&!waitingForFlow;
+        if(automate.IsEnabled!=automateEnabled)automate.IsEnabled=automateEnabled;
+        var freshOnlyEnabled=!enabled&&running==null&&!controlling&&!waitingForFlow;
+        if(freshOnly.IsEnabled!=freshOnlyEnabled)freshOnly.IsEnabled=freshOnlyEnabled;
         if(enabled||controlling||waitingForFlow){
             media.IsEnabled=rights.IsEnabled=origin.IsEnabled=tid.IsEnabled=submit.IsEnabled=false;
             queue.IsEnabled=true;queue.ConfigurationLocked=true;queue.UpdateLiveControls();

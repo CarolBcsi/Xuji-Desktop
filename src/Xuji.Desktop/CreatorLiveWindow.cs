@@ -64,6 +64,10 @@ public sealed partial class CreatorWorkspace:UserControl {
     NativeCreator? client;
     CancellationTokenSource? running;
     bool closed;
+    string? renderedSubmitContent;
+    string? renderedReadiness;
+    bool? renderedSubmitEnabled;
+    bool? renderedSubmitAction;
     Task inspection=Task.CompletedTask;
     long version;
     static readonly SemaphoreSlim accountLease=new(1,1);
@@ -218,14 +222,23 @@ public sealed partial class CreatorWorkspace:UserControl {
         var block=CreatorProfile.Paused?"平台要求暂停，暂不提交。":!logged?"等待登录。":
             CurrentQuota is {} due?QuotaLabel(due):
             client!.SubmissionBlock(item,tid.SelectedItem as NativeCategory,item==null?null:media.Verified(item),original,origin.Text.Trim());
-        submit.Content=original?"确认自制及发布权，公开投稿 1 条":"确认转载授权，公开投稿 1 条";
-        submit.IsEnabled=idle&&block==null;
-        readiness.Text=!idle?"正在处理，请勿重复操作。":block??$"将以 {client!.Account!.Name} 的名义公开投稿 · {((NativeCategory)tid.SelectedItem).Label} · 仅当前第 {item!.Episode} 话";
+        var submitContent=original?"确认自制及发布权，公开投稿 1 条":"确认转载授权，公开投稿 1 条";
+        if(!String.Equals(renderedSubmitContent,submitContent,StringComparison.Ordinal)){
+            submit.Content=submitContent;renderedSubmitContent=submitContent;
+        }
+        var submitEnabled=idle&&block==null;
+        if(renderedSubmitEnabled!=submitEnabled){submit.IsEnabled=submitEnabled;renderedSubmitEnabled=submitEnabled;}
+        var readinessText=!idle?"正在处理，请勿重复操作。":block??$"将以 {client!.Account!.Name} 的名义公开投稿 · {((NativeCategory)tid.SelectedItem).Label} · 仅当前第 {item!.Episode} 话";
+        if(!String.Equals(renderedReadiness,readinessText,StringComparison.Ordinal)){
+            readiness.Text=readinessText;renderedReadiness=readinessText;
+        }
         AutoControls();
         UpdateHeader();
         UpdatePostingHoldControls();
         BatchControls();
-        CreatorVisual.SetAction(submit,submit.IsEnabled);
+        if(renderedSubmitAction!=submit.IsEnabled){
+            CreatorVisual.SetAction(submit,submit.IsEnabled);renderedSubmitAction=submit.IsEnabled;
+        }
         // A shell start request may become actionable after a login, directory
         // refresh, rights change, or pause recovery. Keep the decision in the
         // workspace so any of those paths continues the same request once.
