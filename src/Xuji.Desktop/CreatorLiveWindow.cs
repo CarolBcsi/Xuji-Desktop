@@ -66,7 +66,6 @@ public sealed partial class CreatorWorkspace:UserControl {
     bool closed;
     string? renderedSubmitContent;
     string? renderedReadiness;
-    bool? renderedSubmitEnabled;
     bool? renderedSubmitAction;
     Task inspection=Task.CompletedTask;
     long version;
@@ -227,7 +226,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             submit.Content=submitContent;renderedSubmitContent=submitContent;
         }
         var submitEnabled=idle&&block==null;
-        if(renderedSubmitEnabled!=submitEnabled){submit.IsEnabled=submitEnabled;renderedSubmitEnabled=submitEnabled;}
+        if(submit.IsEnabled!=submitEnabled)submit.IsEnabled=submitEnabled;
         var readinessText=!idle?"正在处理，请勿重复操作。":block??$"将以 {client!.Account!.Name} 的名义公开投稿 · {((NativeCategory)tid.SelectedItem).Label} · 仅当前第 {item!.Episode} 话";
         if(!String.Equals(renderedReadiness,readinessText,StringComparison.Ordinal)){
             readiness.Text=readinessText;renderedReadiness=readinessText;
