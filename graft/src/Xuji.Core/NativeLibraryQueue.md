@@ -1,0 +1,21 @@
+# src/Xuji.Core/NativeLibraryQueue.cs
+
+- LocalQueueEntry · class · L8-L11 — internal sealed record LocalQueueEntry(LocalEpisodeFile Raw,int Subject,int Season,long Collection,
+- Detail · variable · L10-L10 — internal string Detail=>$"{Name} · 第 {Raw.Episode} 集 · {Kind}";
+- NativeQueueHold · class · L12-L13 — internal sealed record NativeQueueHold(string Collection,string ShowId,string Show,int Episode,string Stage,
+- NativeQueueNotice · class · L14-L14 — internal sealed record NativeQueueNotice(string Collection,string ShowId,string Show,string Stage,string Reason);
+- NativeQueuePlan · class · L15-L58 — internal sealed record NativeQueuePlan(CreatorAutoSnapshot Snapshot,LocalQueueEntry[] Pending,int Files,
+- Holds · variable · L17-L17 — internal NativeQueueHold[] Holds {get;init;}=[];
+- Notices · variable · L18-L18 — internal NativeQueueNotice[] Notices {get;init;}=[];
+- Candidates · method · L19-L27 — IEnumerable<LocalQueueEntry> Candidates(PriorityMode priority,bool ascending,NativeAutoSlot? permit)
+- Next · method · L28-L29 — internal LocalQueueEntry? Next(PriorityMode priority,bool ascending,NativeAutoSlot? permit=null)=>
+- PreflightAsync · method · L33-L57 — internal async Task<NativeQueuePlan> PreflightAsync(string? encoder,PriorityMode priority,bool ascending,
+- NativeLibraryQueue · class · L60-L223 — internal static class NativeLibraryQueue
+- IsActive · method · L61-L63 — static bool IsActive(NativePost p,CreatorQueueItem? active)=>active!=null&&p.Stage=="传输中"&&p.Aid==0&&
+- FromAccount · method · L66-L83 — static CreatorTitleCatalog FromAccount(ShowRow[] owners,CreatorDirectory? directory)
+- QuarantineDuplicateOutputs · method · L84-L98 — internal static (CreatorQueueItem[] Items,NativeQueueHold[] Holds) QuarantineDuplicateOutputs(
+- Build · method · L99-L222 — internal static NativeQueuePlan Build(Store db,CreatorDirectory? directory,long uid,CancellationToken ct,
+- Store · class · L225-L254 — public sealed partial class Store
+- LocalOrdinal · method · L226-L229 — internal int LocalOrdinal(ShowRow row,BangumiEntry entry)
+- LocalProof · method · L230-L231 — internal CreatorFreshProof LocalProof(LocalQueueEntry local,CreatorQueueItem item,RenderEvidence evidence)=>
+- VerifyLocal · method · L232-L253 — internal bool VerifyLocal(LocalQueueEntry local,CreatorFreshProof proof,CancellationToken ct)

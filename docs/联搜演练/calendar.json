@@ -1,0 +1,8 @@
+[
+  {
+    "weekday": {"id": 3},
+    "items": [
+      {"id": 380001, "type": 2, "name": "Star Harbor", "name_cn": "星港", "air_date": "2026-04-01"}
+    ]
+  }
+]

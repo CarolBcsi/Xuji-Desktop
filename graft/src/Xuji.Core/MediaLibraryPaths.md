@@ -1,0 +1,25 @@
+# src/Xuji.Core/MediaLibraryPaths.cs
+
+- MediaFolders · class · L7-L7 — public sealed record MediaFolders(string Download,string Output);
+- MediaLibraryPaths · class · L9-L100 — public static class MediaLibraryPaths
+- Config · variable · L10-L10 — static string Config=>Path.Combine(RuntimePaths.Data,"media-folders.json");
+- Enabled · variable · L11-L11 — internal static bool Enabled=>File.Exists(Config)||RuntimePaths.IsInstalled;
+- WorkRoot · variable · L12-L12 — internal static string WorkRoot=>Enabled?Path.Combine(Read().Output,".序集工作区"):RuntimePaths.Data;
+- MediaWorkRoot · variable · L15-L15 — internal static string MediaWorkRoot=>Path.Combine(Normalize(ReadForEdit()).Output,".序集工作区");
+- FrameWorkspace · method · L16-L20 — internal static DirectoryInfo FrameWorkspace()
+- TrialsOnMediaDisk · variable · L21-L21 — internal static string TrialsOnMediaDisk=>Path.Combine(Read().Output,".序集工作区","验收","SeasonTrials");
+- Read · method · L22-L25 — public static MediaFolders Read()
+- ReadForEdit · method · L26-L37 — public static MediaFolders ReadForEdit()
+- Local · method · L38-L56 — static string Local(string path)
+- Normalize · method · L57-L62 — internal static MediaFolders Normalize(MediaFolders input)
+- Save · method · L63-L63 — public static void Save(Store db,MediaFolders expected,MediaFolders value)=>db.SaveMediaFolders(expected,Normalize(value));
+- Commit · method · L64-L80 — internal static void Commit(MediaFolders expected,MediaFolders value)
+- Title · method · L81-L87 — internal static string Title(string text)
+- EpisodePath · method · L88-L95 — internal static string EpisodePath(string folder,string name,int episode)
+- PrepareFolder · method · L96-L99 — internal static string PrepareFolder(string path)
+- Store · class · L101-L129 — public sealed partial class Store
+- DatabaseFolder · variable · L102-L102 — string DatabaseFolder=>Path.GetDirectoryName(Path.GetFullPath(db.DataSource))!;
+- NewMediaWorkRoot · variable · L103-L104 — string NewMediaWorkRoot=>MainLibrary&&(MediaLibraryPaths.Enabled||RuntimePaths.TestDirectory==null)
+- SaveMediaWorkRoot · method · L107-L114 — void SaveMediaWorkRoot(string kind,string token,string root)
+- SavedMediaWorkRoot · method · L115-L123 — string SavedMediaWorkRoot(string kind,string token)
+- SaveMediaFolders · method · L124-L128 — internal void SaveMediaFolders(MediaFolders expected,MediaFolders value)=>Atomic(()=>

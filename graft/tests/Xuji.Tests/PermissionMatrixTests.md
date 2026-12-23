@@ -1,0 +1,21 @@
+# tests/Xuji.Tests/PermissionMatrixTests.cs
+
+- PermissionMatrixTests · class · L5-L300 — public static class PermissionMatrixTests
+- Label · method · L8-L8 — static string Label(int bits)=>Convert.ToString(bits,2).PadLeft(3,'0');
+- Matches · method · L9-L9 — static bool Matches(ShowRow r,int n)=>(r.Tracking,r.Download,r.Upload)==((n&4)!=0,(n&2)!=0,n==7);
+- Denied · method · L10-L12 — static bool Denied(Action attempt)
+- Enable · method · L13-L15 — static void Enable(Store store,string id)
+- Fixture · method · L16-L21 — static string Fixture(string root,string name)
+- Enqueue · method · L23-L26 — static long Enqueue(Store store,string root,string show,string suffix)
+- Output · method · L27-L30 — static RenderEvidence Output(RenderJob job)
+- Completed · method · L31-L37 — static long Completed(Store store,string root,string show)
+- Deliver · method · L38-L38 — static void Deliver(Store store,IOfflinePlatform platform)=>store.ProcessDelivery(platform,default).GetAwaiter().GetResult();
+- Run · method · L40-L46 — public static void Run(string temp,Action<bool,string> check)
+- EntryPoints · method · L47-L143 — static void EntryPoints(string root,Action<bool,string> check)
+- WorkerMatrix · method · L144-L207 — static void WorkerMatrix(string root,Action<bool,string> check)
+- PauseOnReceipt · class · L208-L218 — sealed class PauseOnReceipt(Store ui):IOfflinePlatform
+- Calls · variable · L210-L210 — public int Calls=>platform.SubmitCalls;
+- Submit · method · L211-L216 — public async Task<OfflineReceipt> Submit(string account,string attempt,CancellationToken token)
+- Find · method · L217-L217 — public Task<OfflineReceipt[]> Find(string account,string attempt,CancellationToken token)=>platform.Find(account,attempt,token);
+- PauseTrace · method · L219-L276 — static void PauseTrace(string root,Action<bool,string> check)
+- RenderWithdrawal · method · L277-L299 — static void RenderWithdrawal(string root,Action<bool,string> check)

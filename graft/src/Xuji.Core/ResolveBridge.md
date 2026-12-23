@@ -1,0 +1,26 @@
+# src/Xuji.Core/ResolveBridge.cs
+
+- Store · class · L8-L88 — public sealed partial class Store
+- BridgeFingerprint · method · L11-L13 — string BridgeFingerprint(RenderJob job)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+- LastBridgeRetry · method · L15-L18 — long LastBridgeRetry(long id)
+- ArmResolveBridge · method · L20-L39 — public string ArmResolveBridge(long jobId,bool confirmed)
+- RevokeResolveBridge · method · L41-L47 — public void RevokeResolveBridge(long jobId)=>Atomic(()=>
+- OwnerAlive · method · L49-L54 — static bool OwnerAlive(int pid,long born)
+- ReadResolveGrant · method · L56-L67 — string? ReadResolveGrant(RenderJob job,long generation)
+- ResolveProjectName · method · L69-L74 — public string? ResolveProjectName(long jobId)
+- TakeResolveBridge · method · L76-L87 — internal IResolveRenderAdapter? TakeResolveBridge(RenderJob job)
+- ResolveBridge · class · L93-L347 — internal sealed class ResolveBridge(RenderJob grant,string project):IResolveRenderAdapter
+- RuntimePath · variable · L95-L111 — internal static string RuntimePath
+- TrustFile · struct · L115-L119 — [StructLayout(LayoutKind.Sequential)]
+- TrustData · struct · L120-L130 — [StructLayout(LayoutKind.Sequential)]
+- WinVerifyTrust · method · L131-L133 — [DllImport("wintrust.dll",ExactSpelling=true)]
+- WTHelperProvDataFromStateData · method · L135-L137 — [DllImport("wintrust.dll",ExactSpelling=true)]
+- WTHelperGetProvSignerFromChain · method · L138-L140 — [DllImport("wintrust.dll",ExactSpelling=true)]
+- WTHelperGetProvCertFromChain · method · L141-L143 — [DllImport("wintrust.dll",ExactSpelling=true)]
+- RequireVendor · method · L145-L175 — internal static void RequireVendor(string path)
+- EditorPath · method · L177-L177 — internal static string EditorPath(string runtime)=>Path.GetFullPath(Path.Combine(Path.GetDirectoryName(runtime)!,"..","Resolve.exe"));
+- VerifyEditor · method · L178-L186 — static void VerifyEditor(string editor)
+- Command · method · L189-L199 — internal static ProcessStartInfo Command()
+- VerifyRequest · method · L201-L213 — internal static void VerifyRequest(RenderJob job,ResolveRenderRequest request)
+- RenderAsync · method · L214-L237 — public async Task RenderAsync(ResolveRenderRequest request,CancellationToken cancellation)
+- Invoke · method · L238-L267 — async Task Invoke(ProcessStartInfo start,string stage,ResolveRenderRequest request,CancellationToken cancellation)

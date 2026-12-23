@@ -1,0 +1,24 @@
+# tests/NativeLinkedMemberCheck/Fixture.cs
+
+- Fixture · class · L6-L116 — sealed class Fixture:HttpMessageHandler
+- Bv · method · L9-L9 — public static string Bv(long aid)=>$"BV{aid:D10}";
+- Episode · method · L10-L10 — public static int Episode(long aid)=>aid is Old or New?2:(int)aid;
+- Name · method · L11-L11 — public static string Name(long aid)=>aid>=1000?$"另一个系列第{aid-1000}话":$"第{Episode(aid)}话【{Show}】【简中字幕】";
+- All · variable · L13-L13 — public static long[] All=>[1,Old,New,3,10];
+- Writes · variable · L21-L21 — public int Writes=>Adds+Removes+Orders;
+- State · method · L22-L22 — public static int State(long aid)=>aid switch{3=>-4,10=>-2,_=>0};
+- Status · method · L23-L23 — public static string Status(long aid)=>aid switch{3=>"已锁定",10=>"审核退回",Old=>Limited,_=>Open};
+- Video · method · L24-L24 — public static DirectoryVideo Video(long aid)=>new(aid,Bv(aid),Name(aid),State(aid),Status(aid));
+- Id · method · L25-L25 — public static long Id(long aid)=>3000+aid;
+- Cid · method · L26-L26 — static long Cid(long aid)=>5000+aid;
+- Require · method · L27-L27 — static void Require(bool valid){if(!valid)throw new Exception("合成平台收到了错误的成员、顺序或重复写入");}
+- Archive · method · L28-L29 — static object Archive(long aid)=>new{aid,bvid=Bv(aid),title=Name(aid),mid=Uid,state=State(aid),state_desc=Status(aid),
+- SectionData · method · L30-L31 — public static object SectionData(long[] members)=>new{id=Section,type=1,seasonId=Collection,mid=Uid,state=0,
+- Episodes · method · L32-L33 — public static object[] Episodes(long[] members)=>members.Select(aid=>(object)new{id=Id(aid),aid,sectionId=Section,
+- Archives · method · L34-L44 — object Archives(Uri uri)
+- ReadDetail · method · L45-L49 — object ReadDetail(Uri uri)
+- SendAsync · method · L50-L110 — protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+- Detail · method · L111-L115 — object Detail(long aid)=>new{archive=ChangeDetail&&aid==New?
+- OfflineProfile · class · L118-L123 — sealed class OfflineProfile:ICreatorProfile
+- ProtectAndSave · method · L119-L119 — public void ProtectAndSave(byte[] payload)=>throw new NotSupportedException();
+- OpenProtected · method · L120-L122 — public byte[] OpenProtected()=>JsonSerializer.SerializeToUtf8Bytes(new

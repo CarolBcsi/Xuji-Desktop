@@ -1,0 +1,33 @@
+using Xuji.Core;
+static DurationVerdict Decide(params DurationSample[] rows)=>EpisodeDurationConsensus.Evaluate(rows);
+static void Test(bool ok,string name){
+    if(!ok)throw new Exception(name);
+    Console.WriteLine("PASS "+name);
+}
+var empty=Decide(new("",5),new("a",0),new("b",double.PositiveInfinity),new("c",double.NaN),new("d",-4),new("e",21601));
+Test(empty is {Reference:null,Votes:0,Sites:0,Disputed:false}&&!empty.Outlier(100),"无有效证据");
+var solo=Decide(new(" A ",100),new("a",100.5),new("A",118.5));
+Test(solo is {Reference:null,Votes:1,Sites:1,Disputed:false}&&!solo.Outlier(118.5)&&solo.Message.Contains("不能判断"),"站内重复线路不能形成多数");
+Test(Decide(new("A",100,"x"),new("B",100,"x")) is {Sites:1,Reference:null},"两站同地址仅一份证据");
+var clash=Decide(new("A",100),new("B",118.5));
+Test(clash is {Disputed:true,Reference:null,Votes:1,Sites:2}&&!clash.Outlier(118.5),"两站 100 / 118.5 不能猜测广告方");
+var majority=Decide(new("A",100),new("B",101),new("C",118.5));
+Test(majority is {Reference:100.5,Votes:2,Sites:3,Disputed:false}&&majority.Outlier(118.5)&&!majority.Outlier(100),"短片独立多数排除加长版本");
+Test(!majority.Outlier(0)&&!majority.Outlier(double.NaN)&&!majority.Outlier(double.PositiveInfinity),"未取得时长不标异常");
+Test(Decide(new("A",118.5),new("B",118.5),new("C",100)) is {Reference:118.5,Votes:2,Sites:3},"多数也可判定短版为异常");
+Test(Decide(new("A",100),new("B",100),new("C",119),new("D",120)) is {Reference:null,Disputed:true,Votes:2},"二比二无裁决");
+Test(Decide(new("A",100),new("B",100),new("C",119),new("D",140)) is {Reference:null,Disputed:true,Votes:2},"仅半数不裁决");
+Test(Decide(new("A",100),new("B",102),new("C",104)) is {Reference:null,Disputed:true,Votes:2},"重叠窗口不可接力漂移");
+var choices=Decide(new("A",100),new("A",118.5),new("B",100.5));
+Test(choices is {Reference:100.25,Sites:2,Votes:2}&&choices.Outlier(118.5),"同站有不同版本，独立站识别正确线路");
+Test(Decide(new("A",100),new("A",118.5),new("B",100.5),new("C",118)) is {Reference:null,Disputed:true,Votes:2,Sites:3},"同站参与两组矛盾多数时保留争议");
+Test(Decide(new("A",100,"shared"),new("B",100,"shared"),new("C",118)) is {Reference:null,Disputed:true,Sites:2,Votes:1},"镜像站不能压过独立站");
+DurationSample[] shared=[new("A",100,"x"),new("A",100,"y"),new("B",100,"x"),new("C",119,"z")];
+var chosen=Decide(shared);
+Test(chosen is {Reference:100,Votes:2,Sites:3}&&chosen==Decide(shared.Reverse().ToArray()),"共享地址分配不依赖输入顺序");
+var normal=Decide(new("A",1440),new("B",1448),new("C",1457));
+Test(normal is {Reference:1444,Votes:2}&&normal.Outlier(1457)&&!normal.Outlier(1448),"常规时长允许 8 秒偏差，排除多 17 秒的版本");
+Test(Decide(new("A",600),new("B",605)) is {Reference:602.5}&&Decide(new("A",600),new("B",605.1)).Disputed,"10 分钟内容 5 秒边界");
+Test(Decide(new("A",100),new("B",102.5)) is {Reference:101.25}&&Decide(new("A",100),new("B",102.51)).Disputed,"短片 2.5 秒边界");
+Test(Decide(new("A",100,"https://cdn.test/hidden"),new("B",101)).Message.Contains("hidden")==false,"诊断不泄漏媒体地址");
+Test(Decide([..Enumerable.Repeat(new DurationSample("A",119),100),new("B",100),new("C",100)]) is {Reference:100,Votes:2,Sites:3},"同站百条线路不放大权重");

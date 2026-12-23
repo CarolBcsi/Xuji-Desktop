@@ -1,0 +1,28 @@
+# src/Xuji.Core/Continuity.cs
+
+- ContinuitySample · class · L6-L7 — public sealed record ContinuitySample(long Id,long At,long Generation,string Host,string Code,long Through,long Revision,
+- ContinuityReport · class · L8-L16 — public sealed record ContinuityReport(long Count,long CleanMilliseconds,string Reset,string Unresolved,string Next,
+- Time · method · L10-L10 — static string Time(long? ms)=>ms==null?"暂无":DateTimeOffset.FromUnixTimeMilliseconds(ms.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
+- LastBusiness · variable · L11-L11 — public string LastBusiness {get;init;}="暂无已证实业务";
+- Brief · variable · L12-L12 — public string Brief=>$"业务成功 {LastBusiness} · 最后正常 {Time(LastSuccess)} · 首错 {Time(FirstError)} · 恢复 {Time(Recovered)} · 代码变化 {Time(LastCodeChange)} · 重置：{Reset} · 未决：{(Latest==null?"无样本":Unresolved==""?"未检出":Unresolved)} · 下一步：{Next}";
+- ProductionAccepted · variable · L14-L14 — public bool ProductionAccepted=>false;
+- OfflineDurationReached · variable · L15-L15 — public bool OfflineDurationReached=>CleanMilliseconds>=86_400_000;
+- ContinuityPage · class · L17-L24 — public sealed record ContinuityPage(long After,long Through,IReadOnlyList<EventRow> Events,bool More)
+- Revision · variable · L18-L18 — public long Revision {get;init;}
+- PriorId · variable · L19-L19 — public long PriorId {get;init;}
+- SampleAfter · variable · L20-L20 — public long SampleAfter {get;init;}
+- SampleThrough · variable · L21-L21 — public long SampleThrough {get;init;}
+- Samples · variable · L22-L22 — public IReadOnlyList<ContinuitySample> Samples {get;init;}=[];
+- Gap · variable · L23-L23 — public bool Gap {get;init;}
+- ContinuityRules · class · L26-L74 — public static class ContinuityRules
+- Inspect · method · L27-L73 — public static ContinuityReport Inspect(IEnumerable<ContinuitySample> samples,long now,bool active,long generation,long revision)
+- Store · class · L76-L192 — public sealed partial class Store
+- ContinuityCode · method · L78-L92 — static string ContinuityCode()
+- InitContinuity · method · L100-L111 — void InitContinuity()
+- ContinuityNumber · method · L112-L112 — long ContinuityNumber(string sql,params object[] args){using var c=Cmd(sql,args);return Convert.ToInt64(c.ExecuteScalar());}
+- ContinuityRevision · method · L113-L113 — long ContinuityRevision()=>ContinuityNumber("SELECT revision FROM continuity_meta");
+- ContinuityRows · method · L114-L118 — IEnumerable<ContinuitySample> ContinuityRows(bool lastOnly=false)
+- SampleRow · method · L119-L121 — static ContinuitySample SampleRow(Microsoft.Data.Sqlite.SqliteDataReader r)=>
+- SampleContinuity · method · L122-L175 — public bool SampleContinuity(DateTimeOffset now,long generation)
+- SummarizeContinuity · method · L176-L187 — ContinuityReport SummarizeContinuity(long now)
+- Continuity · method · L188-L191 — public ContinuityReport Continuity(DateTimeOffset now)

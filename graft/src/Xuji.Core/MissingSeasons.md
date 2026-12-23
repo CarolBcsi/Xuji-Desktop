@@ -1,0 +1,25 @@
+# src/Xuji.Core/MissingSeasons.cs
+
+- ReturnMember · class · L6-L6 — internal sealed record ReturnMember(long Aid,string Bvid,string Title,int Episode,bool Legacy=false);
+- MissingSeasonPlan · class · L7-L15 — internal sealed record MissingSeasonPlan(string Show,int Subject,string Title,long OldId,long CurrentId,
+- Count · variable · L9-L9 — public int Count=>Members.Length;
+- Receipts · variable · L10-L10 — public int Receipts=>Members.Count(m=>m.Legacy);
+- Ready · variable · L11-L11 — public bool Ready=>Reason==""&&Count>0;
+- Label · variable · L12-L12 — public string Label=>$"{OldId} · {Title} · "+(Ready?$"历史成员 {Count-Receipts} 条，同番回执 {Receipts} 条，待核 {Held.Length} 条":Reason);
+- Matches · method · L13-L14 — internal bool Matches(MissingSeasonPlan row)=>Show==row.Show&&Subject==row.Subject&&OldId==row.OldId&&
+- ReturnState · class · L16-L22 — internal sealed record ReturnState(MissingSeasonPlan Plan,long Target,string Cover,string Summary,long Pending,bool Sorted,bool Done,
+- Prepared · variable · L20-L21 — [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+- MissingSeasons · class · L24-L215 — internal static class MissingSeasons
+- Root · variable · L25-L26 — static string Root=>RuntimePaths.TestDirectory is {} lab?Path.Combine(lab,"CreatorReports"):
+- History · method · L28-L52 — static Dictionary<long,NativeArchiveGroup> History(long uid,DateTimeOffset before,HashSet<long> missing)
+- Complete · method · L54-L62 — static bool Complete(CreatorDirectory current)
+- Receipts · method · L64-L68 — static LegacyReceipt[] Receipts()
+- Number · method · L69-L73 — static int Number(NativeAlias.Names names,string title)
+- PreviewRebuild · method · L75-L99 — internal static MissingSeasonPlan PreviewRebuild(Store db,long uid,CreatorDirectory current,long id)
+- Preview · method · L101-L101 — internal static MissingSeasonPlan[] Preview(Store db,long uid,CreatorDirectory current)=>PreviewCore(db,uid,current,null);
+- PreviewCore · method · L102-L214 — static MissingSeasonPlan[] PreviewCore(Store db,long uid,CreatorDirectory current,NativeArchiveGroup? simulate)
+- Store · class · L217-L266 — public sealed partial class Store
+- WatchSeasonForReturn · method · L218-L226 — internal int WatchSeasonForReturn(ShowRow owner,BangumiEntry item)
+- ReadReturn · method · L227-L231 — internal ReturnState? ReadReturn(long uid,string show)
+- CancelPreparedReturn · method · L232-L237 — internal void CancelPreparedReturn(long uid,long old)
+- SaveReturn · method · L238-L265 — internal void SaveReturn(long uid,ReturnState? before,ReturnState after,bool bind=false)=>Atomic(()=>

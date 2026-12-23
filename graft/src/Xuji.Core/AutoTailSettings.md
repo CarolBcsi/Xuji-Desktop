@@ -1,0 +1,32 @@
+# src/Xuji.Core/AutoTailSettings.cs
+
+- AutoTailKind · enum · L6-L6 — public enum AutoTailKind { Quick, First, Second }
+- AutoTailConfig · class · L8-L13 — public sealed record AutoTailConfig(string Version,string[] Quick,string[] First,string[] Second)
+- Files · method · L9-L12 — public string[] Files(AutoTailKind kind)=>kind switch
+- AutoTailSettings · class · L17-L189 — public static partial class AutoTailSettings
+- Config · variable · L19-L19 — static string Config=>Path.Combine(RuntimePaths.Data,"auto-tails.json");
+- Part · class · L21-L21 — sealed record Part(string Path,long Bytes,long Ticks,string Hash);
+- Saved · class · L22-L25 — sealed record Saved(int Schema,string Version,Part[][] Groups)
+- View · method · L23-L23 — public AutoTailConfig View()=>new(Version,Names(0),Names(1),Names(2));
+- Names · method · L24-L24 — string[] Names(int i)=>Groups[i].Select(p=>p.Path).ToArray();
+- DefaultName · method · L26-L29 — public static string DefaultName(AutoTailKind kind)=>kind switch
+- KindForReview · method · L30-L33 — public static AutoTailKind KindForReview(string name)=>name switch
+- Label · method · L34-L37 — static string Label(AutoTailKind kind)=>kind switch
+- ValidDigest · method · L38-L38 — static bool ValidDigest(string? value)=>value is {Length:64}&&value.All(char.IsAsciiHexDigit);
+- Load · method · L39-L55 — static Saved Load()
+- Read · method · L56-L56 — public static AutoTailConfig Read()=>Load().View();
+- Configured · method · L57-L57 — public static bool Configured(string name)=>Load().Groups[(int)KindForReview(name)].Length!=0;
+- Installed · method · L58-L64 — static string Installed(string name)
+- DefaultAvailable · method · L65-L68 — public static bool DefaultAvailable(AutoTailKind kind)
+- ReviewTail · method · L71-L71 — public static string ReviewTail(string name)=>name==""?"":Configured(name)?name:Installed(name);
+- CheckPath · method · L72-L79 — static FileInfo CheckPath(string name)
+- Problem · method · L80-L81 — static string Problem(AutoTailKind kind,int index,string file,Exception ex)=>
+- Match · method · L82-L86 — static void Match(Part part)
+- Check · method · L87-L97 — static string? Check(AutoTailKind kind,Part[] parts)
+- Issue · method · L98-L101 — public static string? Issue(AutoTailKind kind)
+- QuickAvailable · method · L102-L105 — internal static bool QuickAvailable()
+- Tools · method · L106-L111 — static MediaEngine Tools(string? encoder)
+- Inspect · method · L112-L117 — static async Task<MediaInfo> Inspect(MediaEngine engine,string path,CancellationToken ct)
+- OpenRead · method · L118-L119 — static FileStream OpenRead(string path)=>new(path,FileMode.Open,FileAccess.Read,FileShare.Read,131072,
+- Digest · method · L120-L121 — static async Task<string> Digest(FileStream input,CancellationToken ct)=>
+- SaveAsync · method · L122-L188 — public static Task<AutoTailConfig> SaveAsync(AutoTailConfig expected,AutoTailConfig edited,

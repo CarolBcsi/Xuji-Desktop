@@ -1,0 +1,24 @@
+# src/Xuji.Core/LocalInbox.cs
+
+- InboxItem · class · L4-L13 — public sealed record InboxItem(long Id,DiscoveryEpisode Gap,string Folder,string Tail,string TailHash,bool Bind,long Generation,
+- Label · variable · L6-L6 — public string Label=>$"{Gap.Id} · S{Gap.Season} 第 {Gap.Episode} 集";
+- Filename · variable · L7-L7 — public string Filename=>NameFor(Gap);
+- ExpectedPath · variable · L8-L8 — public string ExpectedPath=>Path.Combine(Folder,Filename);
+- Next · variable · L9-L9 — public string Next=>Due==0?"—":DateTimeOffset.FromUnixTimeMilliseconds(Due).ToLocalTime().ToString("HH:mm:ss");
+- Action · variable · L10-L10 — public string Action=>Bind?"出片后模拟投稿":"只准备";
+- NameFor · method · L11-L11 — public static string NameFor(DiscoveryEpisode g)=>NameFor(g.Id,g.Season,g.Episode);
+- NameFor · method · L12-L12 — internal static string NameFor(string show,int season,int episode)=>FormattableString.Invariant($"{show}-S{season:00}E{episode:00}.mp4");
+- Store · class · L14-L241 — public sealed partial class Store
+- InitInbox · method · L15-L26 — void InitInbox()=>Exec("""
+- Inbox · method · L27-L27 — public List<InboxItem> Inbox()=>ReadInbox(null);
+- ReadInbox · method · L28-L43 — List<InboxItem> ReadInbox(long? id)
+- InboxFolder · method · L44-L52 — static string InboxFolder(string folder)
+- InboxLayoutIssue · method · L55-L76 — public static string? InboxLayoutIssue(string database,string folder,string tail)
+- WatchInbox · method · L77-L78 — public long[] WatchInbox(DiscoveryEpisode[] selected,string folder,string tail,bool bind,long generation,EpisodePick? pick=null)=>
+- RegisterInbox · method · L79-L94 — long[] RegisterInbox(DiscoveryEpisode[] selected,string folder,string tail,bool bind,long generation,EpisodePick? pick,Action<long[]>? validate)
+- RegisterInboxCore · method · L95-L130 — long[] RegisterInboxCore(DiscoveryEpisode[] gaps,string folder,string tail,string ending,bool bind,long generation,
+- CancelInbox · method · L131-L134 — public bool CancelInbox(long id)
+- CancelInboxCore · method · L135-L139 — bool CancelInboxCore(long id)
+- CurrentInboxArchive · method · L141-L156 — bool CurrentInboxArchive(long id)
+- ArchiveChangedException · class · L157-L157 — sealed class ArchiveChangedException:InvalidOperationException {}
+- PollInbox · method · L158-L240 — public async Task<bool> PollInbox(CancellationToken token,long? expectedGeneration=null)

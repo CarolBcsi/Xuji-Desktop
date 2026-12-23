@@ -1,0 +1,9 @@
+{
+  "source": "FSDM",
+  "work": "https://example.invalid/fsdm/Sweep38.html",
+  "title": "星港",
+  "season": 1,
+  "lines": [
+    {"name": "主线", "episodes": [2, 3]}
+  ]
+}

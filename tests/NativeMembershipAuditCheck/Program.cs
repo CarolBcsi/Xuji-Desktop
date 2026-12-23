@@ -1,0 +1,41 @@
+using Xuji.Core;
+
+var folder=Directory.CreateTempSubdirectory("XujiMembershipAudit-").FullName;
+RuntimePaths.TestDirectory=folder;
+using var db=new Store(Path.Combine(folder,"audit.db"));
+const string name="星港 第二季";
+db.UpsertLibraryShow("harbor",name,name,[],"72");
+db.SaveBangumiCalendar([new(101,name,name,3,2026)]);
+db.BindBangumi("harbor",101);
+foreach(var key in new[]{"tracking","download","upload"})db.SetPermission("harbor",key,true);
+DirectoryVideo Video(long id,int ep)=>new(id,"BV"+id.ToString("D10"),$"第{ep}话【{name}】【简中字幕】",0,"");
+var first=Video(1,1);
+var second=Video(2,2);
+var data=new CreatorDirectory(DateTimeOffset.UtcNow,[first,second],[new(72,name,0,1,[1],true)],1);
+int passed=0;
+void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine($"PASS {++passed} {label}");}
+NativeMembershipItem[] Plan(CreatorDirectory? d=null)=>NativeMembershipAudit.Plan(db,99,d??data);
+void Block(CreatorDirectory d,string reason)=>Check(Plan(d).All(p=>!p.Ready&&p.Blocked.Length>0),reason);
+var rows=Plan();
+Check(rows.Length==2&&rows.All(p=>p.Ready)&&rows[0].Member&&rows[0].Action=="核序"&&!rows[1].Member&&rows[1].Action=="补入并核序",
+    "无上传队列和投稿回执时，账号历史稿件仍可审计入集及核序");
+Check(rows.All(p=>p.Uid==99&&p.ShowId=="harbor"&&p.Subject==101&&p.Collection==72),"精确绑定身份与当前授权");
+Check(db.NativePosts(99).Length==0&&db.NativeReviews(99).Length==0,"只读审计不伪造投稿和审核链");
+Block(data with{Captured=DateTimeOffset.UtcNow.AddMinutes(-41)},"拒绝过期目录");
+Block(data with{Pages=2},"拒绝不完整稿件分页");
+Block(data with{Videos=[first,second,Video(3,2)]},"同集多稿阻断整个目标合集核序");
+var duplicate=Plan(data with{Videos=[first,second,Video(3,2)]});
+Check(!duplicate.Single(p=>p.Video.Aid==2).Ready,"未入集的同集重复也会阻断补入");
+Check(!Plan(data with{Videos=[first,second with{State=-2}]}).Single(p=>p.Video.Aid==2).Ready,"退回稿不补入");
+Check(!Plan(data with{Seasons=[data.Seasons[0],new(73,"其他",0,1,[2],true)]}).Single(p=>p.Video.Aid==2).Ready,"已有其他合集不能迁移");
+Block(data with{Seasons=[]},"缺合集不自动猜测或创建");
+Block(data with{Seasons=[data.Seasons[0] with{Title="星港 第三季"}]},"季号不匹配阻断");
+Block(data with{Seasons=[data.Seasons[0],new(73,name,0,0,[],true)]},"同名合集不唯一阻断");
+db.SetPermission("harbor","upload",false);
+Block(data,"关闭上传授权后历史稿件也不能操作");
+db.SetPermission("harbor","upload",true);
+Check(!Plan(data with{Videos=[first,second with{Title="第2话【未知番剧】"}]}).Single(p=>p.Video.Aid==2).Ready,"未知番名给出阻断");
+Check(db.NativePosts(99).Length==0,"全部检查仍无投稿回执写入");
+db.ReserveManualEdit(new(99,72,name,0,"",0,false,DateTimeOffset.UtcNow.ToString("O")));
+Block(data,"手动解散待核优先于自动补入");
+Console.WriteLine($"离线审计 {passed} 项通过");

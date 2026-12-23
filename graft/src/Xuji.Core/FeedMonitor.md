@@ -1,0 +1,25 @@
+# src/Xuji.Core/FeedMonitor.cs
+
+- FeedEntry · class · L10-L13 — public sealed record FeedEntry(string Source,string Show,int Season,int Episode,string Title,string Mp4,DateTimeOffset FirstSeen)
+- LocalTime · variable · L11-L11 — public string LocalTime=>FirstSeen.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+- Media · variable · L12-L12 — public string Media=>Mp4==""?"仅观察":new Uri(Mp4).Host+" · MP4";
+- FeedReport · class · L14-L14 — public sealed record FeedReport(string Status,string Reason,string Title,int Added,FeedEntry[] Entries);
+- FeedMonitor · class · L16-L165 — public static class FeedMonitor
+- Match · method · L20-L20 — static Match Match(string s,string pattern)=>Regex.Match(s,pattern,Options,Timeout);
+- Has · method · L21-L21 — static bool Has(string s,string pattern)=>Regex.IsMatch(s,pattern,Options,Timeout);
+- Replace · method · L22-L22 — static string Replace(string s,string pattern)=>Regex.Replace(s,pattern," ",Options,Timeout);
+- Text · method · L23-L23 — static string Text(string html)=>Replace(WebUtility.HtmlDecode(Replace(html,@"<[^>]*>")),@"\s+").Trim();
+- Stop · method · L24-L24 — static FeedReport Stop(string why,string state="invalid")=>new(state,why,"",0,[]);
+- Number · method · L25-L34 — static int Number(string label)
+- Special · method · L35-L35 — static bool Special(string label)=>Has(label,@"预告|花絮|特典|番外|(?:^|[^a-z])(?:PV|OP|ED|OVA|OAD|SP)(?:[^a-z]|$)");
+- CorrectSeason · method · L36-L40 — static bool CorrectSeason(string label,int season)
+- Episode · method · L41-L49 — static int Episode(string label,bool feed=false)
+- IsDirectMp4 · method · L50-L59 — public static bool IsDirectMp4(string url)
+- Parse · method · L61-L76 — public static FeedReport Parse(string source,string show,int season,string content,bool authorized=false,CancellationToken token=default)
+- ParseHtml · method · L77-L114 — static FeedReport ParseHtml(string html,string show,int season,Func<int,string,string,FeedEntry> entry,CancellationToken token)
+- ParseXml · method · L116-L164 — static FeedReport ParseXml(string data,int season,bool authorized,Func<int,string,string,FeedEntry> entry,CancellationToken token)
+- Store · class · L167-L210 — public sealed partial class Store
+- InitFeedMonitor · method · L168-L174 — void InitFeedMonitor()=>Exec("""
+- FeedObservations · method · L175-L182 — public List<FeedEntry> FeedObservations()
+- ImportFeedSnapshot · method · L183-L188 — public FeedReport ImportFeedSnapshot(string source,string show,int season,string content,bool authorized=false,CancellationToken token=default)
+- CommitFeedSnapshot · method · L189-L209 — FeedReport CommitFeedSnapshot(string source,string show,int season,FeedReport report,CancellationToken token)

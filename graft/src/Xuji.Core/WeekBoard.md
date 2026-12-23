@@ -1,0 +1,21 @@
+# src/Xuji.Core/WeekBoard.cs
+
+- WeekRow · class · L3-L8 — public sealed record WeekRow(string Show,string Title,int Subject,string Name,int Year,int Weekday,
+- Keywords · variable · L5-L5 — internal string Keywords{get;init;}="";
+- Day · variable · L6-L6 — public string Day=>Weekday==0?"未定":"周"+"一二三四五六日"[Weekday-1];
+- Permission · variable · L7-L7 — public string Permission=>Tracking?"追踪":"未追踪";
+- WeekSheet · class · L9-L22 — public sealed record WeekSheet(int Season,long Generation,string Intent,string Stamp,WeekRow[] Rows)
+- Filter · method · L10-L21 — public WeekRow[] Filter(int weekday,string query,string group)
+- WeekItem · class · L23-L29 — public sealed record WeekItem(WeekRow Row,SweepPreview? Sweep,string Status)
+- Title · variable · L24-L24 — public string Title=>Row.Title;
+- Day · variable · L25-L25 — public string Day=>Row.Day;
+- Episodes · variable · L26-L26 — public int Episodes=>Sweep?.Routes.Length??0;
+- Updates · variable · L27-L27 — public int Updates=>Sweep?.Rows.Count(r=>r.Write)??0;
+- Schedules · variable · L28-L28 — public int Schedules=>Sweep?.Rows.Count(r=>r.Schedule)??0;
+- WeekPreview · class · L30-L30 — public sealed record WeekPreview(WeekSheet Sheet,string Folder,WeekItem[] Items,bool CanApply,bool CanArm,string Stamp);
+- Store · class · L32-L141 — public sealed partial class Store
+- ReadWeek · method · L33-L37 — public WeekSheet ReadWeek(int season,CancellationToken token=default)
+- WeekSnapshot · method · L38-L94 — WeekSheet WeekSnapshot(int season,CancellationToken token)
+- CheckWeek · method · L96-L107 — WeekRow[] CheckWeek(WeekSheet sheet,WeekRow[] selected,int limit,CancellationToken token)
+- BindWeek · method · L109-L122 — public int BindWeek(WeekSheet sheet,WeekRow[] selected,CancellationToken token=default)
+- CancelWeek · method · L124-L140 — public int CancelWeek(WeekSheet sheet,WeekRow[] selected,CancellationToken token=default)

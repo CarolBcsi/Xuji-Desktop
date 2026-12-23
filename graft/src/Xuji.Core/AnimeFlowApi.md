@@ -1,0 +1,36 @@
+# src/Xuji.Core/AnimeFlowApi.cs
+
+- AnimeFlowProfiles · class · L10-L371 — public static partial class AnimeFlowProfiles
+- ParseApi · method · L14-L57 — static AnimeProfile ParseApi(JsonElement item,string name)
+- ApiRequest · class · L59-L59 — sealed record ApiRequest(string Method,string Url,string Query,string Headers,string Body,string BodyType);
+- ParseRequest · method · L60-L95 — static ApiRequest ParseRequest(JsonElement request,string variable,string name)
+- CaptchaDetected · method · L97-L113 — internal static bool CaptchaDetected(AnimeProfile source,string text)
+- HasNode · method · L114-L117 — static bool HasNode(string text,string path)
+- VerificationUrl · method · L118-L123 — public static string VerificationUrl(AnimeProfile source,string keyword)
+- HasApiChapters · method · L125-L125 — internal static bool HasApiChapters(string name)=>UpstreamLayouts.TryGetValue(name,out var p)&&p.ChapterUrl.Length>0;
+- HasEpisodePages · method · L126-L126 — internal static bool HasEpisodePages(string name)=>UpstreamLayouts.TryGetValue(name,out var p)&&p.ChapterUrl.Length>0&&(p.EpisodePageUrl.Length>0||IsLiangzi(p));
+- DetailUrl · method · L128-L132 — public static string DetailUrl(AnimeProfile source,string id)
+- DetailBody · method · L133-L134 — public static string DetailBody(AnimeProfile source,string id)=>RenderJson(source.ChapterBodyTemplate,
+- SearchBody · method · L135-L135 — public static string SearchBody(AnimeProfile source,string keyword)=>RenderJson(source.BodyTemplate,new Dictionary<string,object?>{{"keyword",Keyword(keyword)}});
+- SearchUrl · method · L136-L145 — public static string SearchUrl(AnimeProfile source,string keyword)
+- RequestBody · method · L146-L146 — public static string RequestBody(AnimeProfile source,string keyword)=>SearchBody(source,keyword);
+- SearchHeaders · method · L147-L147 — internal static IReadOnlyDictionary<string,string> SearchHeaders(AnimeProfile source)=>RenderHeaders(source.SearchHeaders,new Dictionary<string,object?>{{"keyword","test"}});
+- DetailHeaders · method · L148-L148 — internal static IReadOnlyDictionary<string,string> DetailHeaders(AnimeProfile source,string id)=>RenderHeaders(source.ChapterHeaders,SourceVariables(id));
+- IsForm · method · L149-L149 — internal static bool IsForm(AnimeProfile source,bool detail)=>(detail?source.ChapterBodyType:source.BodyType)=="form";
+- SourceVariables · method · L151-L151 — static Dictionary<string,object?> SourceVariables(string id)=>new(){{"source",long.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out var number)?number:id}};
+- RenderUrl · method · L152-L158 — static string RenderUrl(string template,IReadOnlyDictionary<string,object?> variables,bool encode)=>
+- AppendQuery · method · L159-L169 — static string AppendQuery(string url,string query,IReadOnlyDictionary<string,object?> variables)
+- RenderScalar · method · L170-L181 — static object? RenderScalar(JsonElement value,IReadOnlyDictionary<string,object?> variables)
+- RenderJson · method · L182-L187 — static string RenderJson(string template,IReadOnlyDictionary<string,object?> variables)
+- RenderNode · method · L188-L202 — static void RenderNode(JsonNode? node,IReadOnlyDictionary<string,object?> variables)
+- RenderHeaders · method · L203-L210 — static IReadOnlyDictionary<string,string> RenderHeaders(string json,IReadOnlyDictionary<string,object?> variables)
+- Primitive · method · L211-L214 — static object? Primitive(JsonElement value)=>value.ValueKind switch
+- ReadChapters · method · L216-L237 — internal static EpisodeLine[] ReadChapters(AnimeProfile source,SourceCandidate hit,string body,
+- IsLiangzi · method · L238-L239 — static bool IsLiangzi(AnimeProfile p)=>p.Name=="量子资源网"&&p.ChapterFormat=="delimited"&&
+- LiangziWork · method · L241-L249 — static JsonElement LiangziWork(JsonElement root,SourceCandidate hit)
+- PublicEpisode · method · L251-L261 — static bool PublicEpisode(JsonElement episode,SourceCandidate hit,string sort,out int number)
+- ReadNested · method · L263-L299 — static EpisodeLine[] ReadNested(AnimeProfile source,SourceCandidate hit,JsonElement root,
+- ReadDelimited · method · L300-L335 — static EpisodeLine[] ReadDelimited(AnimeProfile source,SourceCandidate hit,JsonElement root,
+- ReadList · method · L336-L345 — static IEnumerable<JsonElement> ReadList(JsonElement root,string path)
+- TextAt · method · L346-L351 — static string TextAt(JsonElement root,string path)
+- ResolvePage · method · L352-L370 — static string ResolvePage(AnimeProfile source,SourceCandidate hit,Dictionary<string,object?> root,string rawUrl,

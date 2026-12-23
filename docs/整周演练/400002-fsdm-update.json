@@ -1,0 +1,16 @@
+{
+  "source": "FSDM",
+  "work": "https://example.invalid/fsdm/WeekB40.html",
+  "title": "云帆",
+  "season": 1,
+  "lines": [
+    {
+      "name": "主线",
+      "episodes": [
+        1,
+        2,
+        5
+      ]
+    }
+  ]
+}

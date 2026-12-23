@@ -1,0 +1,17 @@
+{
+  "name": "离线星港",
+  "searchMode": "api",
+  "searchApiConfig": {
+    "request": {
+      "method": "GET",
+      "url": "https://example.invalid/search",
+      "query": {
+        "keyword": "{keyword}",
+        "limit": 10
+      }
+    },
+    "listPath": "$.items[*]",
+    "namePath": "$.title",
+    "sourcePath": "$.id"
+  }
+}

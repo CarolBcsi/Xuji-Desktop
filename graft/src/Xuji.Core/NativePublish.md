@@ -1,0 +1,38 @@
+# src/Xuji.Core/NativePublish.cs
+
+- NativePost · class · L6-L7 — public sealed record NativePost(long Uid,long Collection,int Episode,string Title,string Sha256,long Aid,string Bvid,
+- NativeProgress · class · L8-L8 — public sealed record NativeProgress(string Step,long Bytes=0,long Total=0);
+- PreSubmitInterruption · class · L11-L21 — internal sealed class PreSubmitInterruption(long uid,long collection,int subject,int episode,string digest,
+- RequiresDirectoryRefresh · variable · L14-L14 — internal bool RequiresDirectoryRefresh=>InnerException is ArchiveRefreshRequiredException;
+- Uid · variable · L15-L15 — internal long Uid {get;}=uid;
+- Collection · variable · L16-L16 — internal long Collection {get;}=collection;
+- Subject · variable · L17-L17 — internal int Subject {get;}=subject;
+- Episode · variable · L18-L18 — internal int Episode {get;}=episode;
+- Digest · variable · L19-L19 — internal string Digest {get;}=digest;
+- Reservation · variable · L20-L20 — internal NativePost? Reservation {get;}=reservation;
+- UploadQuotaWaitException · class · L22-L26 — internal sealed class UploadQuotaWaitException(long uid,DateTimeOffset until,Exception? cause=null)
+- Uid · variable · L24-L24 — internal long Uid {get;}=uid;
+- Until · variable · L25-L25 — internal DateTimeOffset Until {get;}=until;
+- Store · class · L27-L99 — public sealed partial class Store
+- RequirePublishQualityAsync · method · L29-L51 — internal async Task RequirePublishQualityAsync(CreatorQueueItem item,CancellationToken ct)
+- NativeTable · method · L53-L58 — void NativeTable()=>Exec("""
+- NativePosts · method · L59-L67 — public NativePost[] NativePosts(long uid)
+- ClaimPost · method · L68-L80 — internal void ClaimPost(NativePost post,NativeReview? revision=null,NativeAutoSlot? linked=null,
+- AdvancePost · method · L81-L98 — internal NativePost AdvancePost(NativePost post,string next,long? aid=null,string? bv=null,NativeReview? revision=null,
+- NativeCreator · class · L101-L448 — public sealed partial class NativeCreator
+- Escape · method · L102-L102 — static string Escape(string text)=>Uri.EscapeDataString(text);
+- Post · method · L103-L112 — async Task<JsonElement> Post(string route,Func<string,object> body,CancellationToken ct)
+- DeliveryAddress · method · L113-L123 — internal static string DeliveryAddress(string endpoint,string resource)
+- PartContent · class · L126-L152 — sealed class PartContent(FileStream file,long start,int length,byte[] buffer,CancellationToken upload):HttpContent
+- TryComputeLength · method · L127-L127 — protected override bool TryComputeLength(out long value){value=length;return true;}
+- SerializeToStreamAsync · method · L128-L129 — protected override Task SerializeToStreamAsync(Stream target,System.Net.TransportContext? context)=>
+- SerializeToStreamAsync · method · L130-L151 — protected override async Task SerializeToStreamAsync(Stream target,System.Net.TransportContext? context,CancellationToken cancellation)
+- TransferReply · method · L155-L166 — static async Task<JsonElement> TransferReply(NativeCreatorTransport.Endpoint client,HttpRequestMessage request,
+- Transfer · method · L167-L217 — internal async Task<string> Transfer(FileStream stream,Action guard,IProgress<NativeProgress> progress,CancellationToken ct,
+- Permission · method · L218-L226 — static ShowRow Permission(Store db,string collection,int episode=0)
+- RecheckArchives · method · L227-L259 — internal static async Task RecheckArchives(CreatorDirectory directory,Func<int,Task<string>> fetch,Action guard,NativeReview? linked=null)
+- PublishOne · method · L260-L269 — public async Task<NativePost> PublishOne(string database,CreatorQueueItem item,long uid,int tid,
+- PublishOnce · method · L270-L426 — async Task<NativePost> PublishOnce(string database,CreatorQueueItem item,long uid,int tid,
+- RecoverablePreSubmit · method · L427-L429 — internal static bool RecoverablePreSubmit(Exception error)=>!RequiresPause(error)&&!NeedsLogin(error)&&
+- BuildSubmission · method · L430-L432 — internal static System.Text.Json.Nodes.JsonObject BuildSubmission(CreatorQueueItem item,NativeCategory category,
+- BuildSubmission · method · L433-L447 — internal static System.Text.Json.Nodes.JsonObject BuildSubmission(CreatorQueueItem item,NativeCategory category,

@@ -1,0 +1,526 @@
+using System.Text.Json;
+
+namespace Xuji.Core;
+
+// This receipt is distinct from a catalog scan. It never creates a library entry,
+// invents a region or grants the offline submission worker permission to publish.
+public sealed partial class Store {
+    const string WatchKind="日历接力";
+    static readonly string PublicIndexSource=FlowId("girigiri愛動漫");
+    public static bool WatchSupported(string source)=>source=="AniCh"||source==PublicIndexSource||SupportsPlayPage(source);
+    static string WatchHost(SourceRoute route)=>route.Source=="AniCh"?AniChWatchHost:
+        route.Source==PublicIndexSource?"m3u8.girigirilove.com":PlayOrigin(route).IdnHost;
+    static bool AutoLine(string source,EditionMark mark)=>RepairSource(source)?
+        AutomaticEligible(mark):CanWatch(mark);
+    static bool TimingReference(string source,EditionMark mark)=>!mark.Extra&&
+        (mark.Language=="未知"||!AutoLine(source,mark)&&CanWatch(mark));
+    sealed record WatchReceipt(DiscoveryEpisode Gap,int Subject,SourceRoute Route,string Source,string Digest,long Size,string Line){
+        public string? RepairOf{get;init;}
+    }
+    static readonly JsonSerializerOptions WatchJson=new(){AllowDuplicateProperties=false};
+    void InitWatchReceipts()=>Exec("""
+        CREATE TABLE IF NOT EXISTS watch_play(
+            show TEXT NOT NULL,season INTEGER NOT NULL,episode INTEGER NOT NULL,
+            receipt TEXT NOT NULL,intake INTEGER UNIQUE,PRIMARY KEY(show,season,episode));
+        CREATE TABLE IF NOT EXISTS watch_retry(
+            show TEXT NOT NULL,season INTEGER NOT NULL,episode INTEGER NOT NULL,
+            due INTEGER NOT NULL,PRIMARY KEY(show,season,episode));
+        """);
+    WatchReceipt? ReadWatch(string show,int season,int episode,long? intake=null){
+        if(!MigrationTable("watch_play"))return null;
+        using var q=Cmd("SELECT receipt,intake FROM watch_play WHERE show=$0 AND season=$1 AND episode=$2",show,season,episode);
+        using var row=q.ExecuteReader();
+        if(!row.Read()||intake.HasValue&&(row.IsDBNull(1)||row.GetInt64(1)!=intake))return null;
+        try{
+            return JsonSerializer.Deserialize<WatchReceipt>(row.GetString(0),WatchJson)
+                ??throw new InvalidDataException("接收记录为空，请核对本集原片。");
+        }catch(JsonException ex){throw new InvalidDataException("接收记录损坏，请核对本集原片。",ex);}
+    }
+    bool KnownArrivalGap(DiscoveryEpisode gap)=>gap.Kind==WatchKind?
+        ReadWatch(gap.Id,gap.Season,gap.Episode)?.Gap==gap:ReadGaps().Contains(gap);
+
+    bool WatchRouteAllowed(SourceRoute route,int subject,bool timingOnly=false){
+        if(PlaybackLineBlocklist.Listed(route.Source,route.Line))return false;
+        var owner=ShelfShow(route.Show,route.Season);
+        var mark=PlaybackMark(route);
+        return subject>0&&owner.Download&&WatchAllowed(owner,subject,route.Season)&&
+            BangumiEntries().FirstOrDefault(e=>e.Id==subject) is {} entry&&WatchSeason(owner,entry)==route.Season&&
+            !IsReviewBlocked(owner.Id,route.Season,route.Episode)&&ReceptionRule(route.Show,route.Season).Includes(route.Episode)&&
+            !route.Attachment&&WatchSupported(route.Source)&&SourceDownloadAllowed(route.Source)&&
+            (timingOnly?TimingReference(route.Source,mark):AutoLine(route.Source,mark))&&
+            CurrentEdition(route.Show,route.Season).Accepts(mark)&&
+            SourceCandidates(route.Show,route.Season).Any(h=>h.Source==route.Source&&h.Verdict=="精确"&&h.Bound)&&
+            SourceOptions(route.Show,route.Season).Any(x=>SameOrigin(route,x));
+    }
+    bool WatchGapOpen(DiscoveryEpisode gap)=>ReadWatch(gap.Id,gap.Season,gap.Episode) is {RepairOf:null} saved&&saved.Gap==gap&&
+        ShelfShow(gap.Id,gap.Season).Upload&&WatchRouteAllowed(saved.Route,saved.Subject)&&
+        !string.IsNullOrWhiteSpace(saved.Line)&&!PlaybackLineBlocklist.Listed(gap.Site,saved.Line)&&
+        CanWatch(PlaybackMark(saved.Route,saved.Line))&&CurrentEdition(gap.Id,gap.Season).Accepts(PlaybackMark(saved.Route,saved.Line));
+    bool WatchLineBlocked(IntakeJob job)=>
+        ReadWatch(job.Show,job.Season,job.Episode,job.Id) is {} saved&&PlaybackLineBlocklist.Listed(saved.Gap.Site,saved.Line);
+    internal bool WatchPlayVerified(IntakeJob job,SourceRoute route,int subject)=>
+        ReadWatch(job.Show,job.Season,job.Episode,job.Id) is {} saved&&
+        saved.Subject==subject&&saved.Route==route&&saved.Gap.Site==job.Site&&saved.Gap.FirstSeen==job.FirstSeen&&
+        saved.Source==job.Source&&saved.Digest==job.Digest&&saved.Size==job.Size&&WatchGapOpen(saved.Gap);
+
+    internal async Task BindWatchSources(string show,int season,Action guard,IProgress<string>? progress,CancellationToken ct,
+        Func<string,HttpMessageHandler>? transport=null,Action<AniChWatchWork>? accountCatalog=null){
+        if(BangumiFor(show) is not {} subject||BangumiEntries().FirstOrDefault(x=>x.Id==subject) is not {} entry||
+            ShelfShow(show,season) is not {Tracking:true,Download:true} owner||WatchSeason(owner,entry)!=season||
+            !WatchAllowed(owner,subject,season)||Control().Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare)
+            throw new InvalidOperationException("自动关联需要已授权的日历条目和准备队列。");
+        var pin=PinnedSource(show,season);
+        foreach(var provider in SeasonProviders(show,season).Where(p=>p.Enabled&&p.DownloadAllowed&&WatchSupported(p.Id)&&(pin==""||pin==p.Id))){
+            guard();
+            if(WatchProviderPaused(provider)){
+                watchOutcome?.Note(provider.Name,"暂停待复核");
+                progress?.Report($"{provider.Name} · 站点暂停待复核，跳过本轮查询。");
+                continue;
+            }
+            if(provider.Id=="AniCh"){
+                if(accountCatalog==null)continue;
+                try{
+                    var work=await AniChWatchWorkAsync(show,season,guard,ct).ConfigureAwait(false);
+                    BindAniChCatalog(show,season,work,guard);
+                    accountCatalog(work);
+                    progress?.Report($"AniCh · 已匹配《{work.Title}》 · {work.Episodes.Length} 集，收片前逐集核实简中线路。");
+                }catch(Exception ex)when(!ct.IsCancellationRequested&&WatchFailure(ex)){
+                    guard();
+                    watchOutcome?.Note("AniCh",ex);
+                    if(WatchHold(ex))PauseWatchHost(AniChWatchHost);
+                    else WatchConnectionIssue(AniChWatchHost,ex);
+                    progress?.Report("AniCh · "+WatchReason(ex));
+                }
+                continue;
+            }
+            if(SourceCandidates(show,season).Any(h=>h.Source==provider.Id&&h.Bound))continue;
+            var inspection=new SourceInspection();
+            var result=await SearchOnlineCoreAsync(show,season,transport?.Invoke(provider.Id)??new WatchHandler(this,guard),
+                progress,ct,inspection,provider.Id,watchSpellings:true).ConfigureAwait(false);
+            foreach(var row in result)progress?.Report($"{row.Name} · {row.Status}");
+            if(result.Any(r=>WatchDenied(r.Status))&&LookupAddress(provider,"") is {} url)PauseWatchHost(url.IdnHost);
+            if(!inspection.Hits.TryGetValue(provider.Id,out var hit)||result.Single().ExactLink!=hit.Link){
+                watchOutcome?.Note(provider.Name,result.FirstOrDefault()?.Status??"无可识别候选");
+                continue;
+            }
+            Atomic(()=>{
+                guard();
+                if(SourceCandidates(show,season).Any(h=>h.Source==provider.Id&&h.Bound))return false;
+                SaveSourceHits(provider.Id,show,season,[new(hit.Title,hit.Link)]);
+                if(!SourceCandidates(show,season).Contains(hit))throw new InvalidOperationException("候选变化，停止关联。");
+                Exec("UPDATE source_page SET chosen=$0 WHERE provider=$1 AND show=$2 AND season=$3 AND chosen=''",hit.Link,hit.Source,show,season);
+                Event("SOURCE_BIND",$"{show} S{season} · {provider.Name} · 日历唯一精确匹配");
+                return true;
+            });
+        }
+    }
+
+    async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing)> WatchPlan(Action<string> waiting,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]CancellationToken ct){
+        var seen=Intakes().Select(j=>(j.Show,j.Season,j.Episode)).ToHashSet();
+        var owners=Shows().Where(x=>!IsOfflineSample(x)).ToArray();
+        var calendar=BangumiEntries().ToDictionary(x=>x.Id);
+        var root=TrackedLocalFiles.Locate();
+        var local=root==null?null:TrackedLocalFiles.Scan(root,owners,ct);
+        var now=DateTimeOffset.UtcNow;
+        var paused=OnlineWatchHolds().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var clock=new HashSet<(string,int,int)>();
+        using(var q=Cmd("SELECT show,season,episode FROM watch_retry WHERE due>$0",now.UtcTicks))
+        using(var r=q.ExecuteReader())while(r.Read())clock.Add((r.GetString(0),r.GetInt32(1),r.GetInt32(2)));
+        var repairKeys=CurrentPublicIndex()?.Repairs.Values.Where(r=>r.Ready)
+            .Select(r=>(r.ShowId,r.Season,r.Episode)).ToHashSet()??[];
+        var repairShows=repairKeys.Select(x=>x.ShowId).ToHashSet();
+        foreach(var owner in owners.Where(x=>x.Tracking&&x.Download).OrderByDescending(x=>repairShows.Contains(x.Id))){
+            ct.ThrowIfCancellationRequested();
+            if(BangumiFor(owner.Id) is not {} subject||!calendar.TryGetValue(subject,out var entry))continue;
+            int season=WatchSeason(owner,entry);
+            if(season<=0||!WatchAllowed(owner,subject,season))continue;
+            var proof=Proof(owner.Id);
+            var old=PublicVodShelf.LocalEpisodes(owner.Id,subject,season);
+            var today=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);
+            var due=proof?.Air.Where(a=>DateOnly.TryParseExact(a.Airdate,"yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var day)&&day<=today)
+                .Select(a=>a.Episode).ToHashSet()??[];
+            foreach(var route in SourceOptions(owner.Id,season).OrderByDescending(x=>repairKeys.Contains((owner.Id,season,x.Episode)))
+                .ThenByDescending(x=>x.Episode).ThenBy(x=>WatchRank(PlaybackMark(x)))){
+                ct.ThrowIfCancellationRequested();
+                int ep=route.Episode;
+                var key=(owner.Id,season,ep);
+                if(clock.Contains(key)||seen.Contains(key)||ReadVerifiedPublished(owner.Id,season,ep)||
+                    !WatchSupported(route.Source)||route.Attachment)continue;
+                var repair=ReadRepair(owner.Id,season,ep);
+                if(repair is {Ready:false})continue;
+                WatchReceipt? saved;
+                try{saved=ReadWatch(owner.Id,season,ep);}
+                catch(InvalidDataException){
+                    if(clock.Add(key)){
+                        Exec("INSERT OR REPLACE INTO watch_retry VALUES($0,$1,$2,$3)",owner.Id,season,ep,now.AddHours(1).UtcTicks);
+                        Event("WATCH_DOWNLOAD_PAUSE",$"{owner.Site} 第 {ep} 话 · 接收记录损坏，仅跳过本集，请核对本地原片。");
+                    }
+                    continue;
+                }
+                WatchChange change=WatchChange.None;
+                if(saved!=null){
+                    if(!MatchesWatch(saved,owner.Id,season,ep,subject))continue;
+                    try{change=await WatchChangeFor(saved,ct).ConfigureAwait(false);}
+                    catch(Exception ex)when(!ct.IsCancellationRequested&&WatchFailure(ex)){continue;}
+                }
+                if(saved!=null&&change==WatchChange.None){
+                    var file=new FileInfo(saved.Source);
+                    if(!file.Exists){
+                        waiting($"{owner.Site} 第 {ep} 话 · 原片缺失，已有其他记录或路径变化，请核对本集。");
+                        continue;
+                    }
+                    if(LocalProgrammeQuality.KnownLow(saved.Source)){
+                        waiting($"{owner.Site} 第 {ep} 话 · 原片低于 1080p，无法安全替换，已保留，请核对本集。");
+                        continue;
+                    }
+                    if(file.Length!=saved.Size){
+                        waiting($"{owner.Site} 第 {ep} 话 · 本地原片和接收凭据不符，已保留，请核对本集。");
+                        continue;
+                    }
+                    if(repair==null&&saved.RepairOf==null&&saved.Route!=null&&owner.Upload&&saved.Subject==subject&&SameOrigin(saved.Route,route)&&
+                        WatchRouteAllowed(route,subject)&&PriorArrival(owner.Id,season,ep)==null){
+                        if(WatchOutputStatus(saved,owner) is {} status)waiting(status);
+                        else yield return (saved.Route,null);
+                    }
+                    continue;
+                }
+                if(WatchHostPaused(paused,WatchHost(route)))continue;
+                if(proof==null||proof.Subject!=subject||proof.Title!=owner.Site||proof.Season!=season||
+                    proof.At>now||now-proof.At>TimeSpan.FromHours(8))continue;
+                if(!due.Contains(ep))continue;
+                if((repair!=null||saved?.RepairOf!=null||change==WatchChange.Recover)&&!RepairLine(route)){
+                    waiting($"{owner.Site} 第 {ep} 话 · 补档和原片恢复仅用番薯、稀饭、AniCh 的简中正片，等待可用线路。");
+                    continue;
+                }
+                if(saved==null&&root!=null&&MediaLibraryPaths.Enabled){
+                    string file;
+                    try{file=MediaLibraryPaths.EpisodePath(root,ManualName(owner),ep);}
+                    catch(Exception ex)when(WatchFailure(ex)){continue;}
+                    string flat=Path.Combine(root,Path.GetFileName(file));
+                    string[] candidates=[file,Path.ChangeExtension(file,".mkv"),flat,Path.ChangeExtension(flat,".mkv")];
+                    if(candidates.Any(Path.Exists)){
+                        if(candidates.Any(LocalProgrammeQuality.KnownLow))
+                            waiting($"{owner.Site} 第 {ep} 话 · 本地原片低于 1080p，缺少接收凭据，已保留，请手动更换高清原片。");
+                        continue;
+                    }
+                }
+                if(change!=WatchChange.Upgrade&&(local?.GetValueOrDefault(owner.Id)?.Contains(ep)==true||old.Contains(ep)))continue;
+                if(!WatchRouteAllowed(route,subject)||PriorArrival(owner.Id,season,ep,localRepair:repair!=null)!=null)continue;
+                if(ProofHasRoute(proof,route))
+                    yield return (route,change==WatchChange.Recover?saved:null);
+            }
+        }
+    }
+
+    static bool ProofHasRoute(TrackProof proof,SourceRoute route)=>proof.Sites.Any(s=>s.Provider==route.Provider&&
+        s.Selected.Contains(route.Episode)&&s.Lines.GetValueOrDefault(route.Episode,s.Line)==route.Line&&s.ExactTitle==route.Title);
+
+    public Task<string> WatchDownloadAsync(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,
+        CancellationToken ct,IProgress<string>? progress=null)=>WatchDownloadCore(defaultTail,resolve,ct,progress:progress);
+    internal async Task<string> WatchDownloadCore(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,CancellationToken ct,
+        Func<HttpMessageHandler>? transport=null,Func<Uri,CancellationToken,Task<string>>? reader=null,IProgress<string>? progress=null){
+        ct.ThrowIfCancellationRequested();
+        var start=Control();
+        if(start.Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare)return "请先启动仅准备队列。";
+        string path=Path.GetFullPath(db.DataSource);
+        if(!string.Equals(path,Path.GetFullPath(RuntimePaths.Database),StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("资料库不一致。");
+        string mutex=path+".auto-feed.lock";
+        MediaEngine.RejectLinks(mutex);
+        FileStream lease;
+        try{lease=File.Open(mutex,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+        catch(IOException){return "自动接收正在运行或资料库锁不可用。";}
+        using var owned=lease;
+        InitWatchReceipts();
+        string? waiting=null;
+        await using var plan=WatchPlan(note=>waiting??=note,ct).GetAsyncEnumerator();
+        if(!await plan.MoveNextAsync().ConfigureAwait(false))return WatchWaiting(waiting??"等待日历排期和已核准来源，或本机已收齐。");
+        var (first,missing)=plan.Current;
+        var group=new List<SourceRoute>{first};
+        while(await plan.MoveNextAsync().ConfigureAwait(false)){
+            var (r,prior)=plan.Current;
+            if((r.Show,r.Season,r.Episode)!=(first.Show,first.Season,first.Episode)||prior!=missing)break;
+            group.Add(r);
+        }
+        Exec("INSERT OR REPLACE INTO watch_retry VALUES($0,$1,$2,$3)",first.Show,first.Season,first.Episode,DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
+        var before=ReadWatch(first.Show,first.Season,first.Episode);
+        var repair=ReadRepair(first.Show,first.Season,first.Episode);
+        bool repairOnly=repair!=null||before?.RepairOf!=null||missing!=null;
+        var selected=await CompareWatchDurations(group,resolve,ct,transport,reader,progress).ConfigureAwait(false);
+        if(selected.Length==0)return WatchWaiting($"{first.Title} 第 {first.Episode} 话 · 可用时长或线路待复核，本次未下载。");
+        string last="";
+        foreach(var choice in selected){
+            var route=choice.Route;
+            if(Control()!=start)return "准备代次已变。";
+            if(ReadRepair(first.Show,first.Season,first.Episode)!=repair)
+                return WatchWaiting("补档状态已变化，等待重新同步。");
+            if(repairOnly&&!RepairLine(route,choice.Line))continue;
+            if(WatchHostPaused(OnlineWatchHolds(),WatchHost(route)))continue;
+            if(choice.AniCh?.Media is {} candidate&&WatchHostPaused(OnlineWatchHolds(),candidate.IdnHost))continue;
+            try{
+                return await ReceiveWatch(choice,defaultTail,resolve,ct,transport,reader,progress,missing:missing,repairOnly:repairOnly).ConfigureAwait(false);
+            }catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)){
+                last=$"{route.Title} 第 {route.Episode} 话 · {route.Provider} · {WatchReason(e)}";
+                Event("WATCH_DOWNLOAD_PAUSE",last);
+                progress?.Report(last);
+                if(ReadWatch(route.Show,route.Season,route.Episode)!=before)break;
+                if(WatchHold(e))PauseWatchHost(choice.AniCh?.Media?.IdnHost??WatchHost(route));
+            }
+        }
+        return WatchWaiting((last==""?"当前来源暂不可用":last.TrimEnd('。','，'))+"，稍后复查。");
+    }
+    static bool WatchFailure(Exception e)=>e is InvalidOperationException or InvalidDataException or IOException or
+        TimeoutException or HttpRequestException or UnauthorizedAccessException or OperationCanceledException;
+    static bool WatchDenied(string message)=>new[]{"验证","拒绝访问","站点拒绝","限流","HTTP 401","HTTP 403","HTTP 407",
+        "HTTP 412","HTTP 429","HTTP 451","HTTP 456"}.Any(message.Contains);
+    internal static bool WatchHold(Exception e){
+        // Windows localizes ECONNREFUSED as “目标计算机积极拒绝”. It is not an
+        // HTTP response. Explicit status codes and site challenges still win.
+        for(Exception? error=e;error!=null;error=error.InnerException){
+            if(error is UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)continue;
+            if(error is PlayRateLimitedException||
+               error is HttpRequestException {StatusCode:{} code}&&(int)code is 401 or 403 or 407 or 412 or 429 or 451 or 456||
+               WatchDenied(error.Message)||error.Message.Contains("暂停"))return true;
+            if(error.Message.Contains("拒绝")&&!WatchNetworkRecovery.ConnectionRefused(error))return true;
+        }
+        return false;
+    }
+    internal static string WatchReason(Exception e){
+        if(e is PlayRateLimitedException rate)return rate.Message+"站点暂停，待复核。";
+        if(WatchHold(e)){
+            if(e.Message.Contains("验证"))return "站点要求验证，暂停待复核";
+            if(e.Message.Contains("限流"))return "站点限频，暂停待复核";
+            return "站点暂停，待复核";
+        }
+        if(WatchNetworkRecovery.Temporary(e))return WatchOutcome.Transport(e);
+        return e switch{
+            HttpRequestException {StatusCode:{} code}=>$"媒体请求 HTTP {(int)code}",
+            HttpRequestException=>"媒体请求失败",
+            UnauthorizedAccessException=>"本机文件访问受限",
+            FileNotFoundException or DirectoryNotFoundException=>"本机原片、片尾或目录缺失",
+            IOException io when (io.HResult&65535) is 32 or 33=>"文件正在使用，稍后复查",
+            IOException io when (io.HResult&65535) is 39 or 112=>"目标盘空间不足",
+            InvalidDataException or InvalidOperationException when !e.Message.Contains("://")=>e.Message,
+            _=>"媒体或文件读取未完成"
+        };
+    }
+
+    async Task<string> ReceiveWatch(WatchOption choice,string tail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,
+        CancellationToken ct,Func<HttpMessageHandler>? transport,Func<Uri,CancellationToken,Task<string>>? reader,IProgress<string>? progress,
+        Action? localGuard=null,WatchReceipt? missing=null,bool repairOnly=false){
+        var route=choice.Route;
+        PlaybackLineBlocklist.Check(route.Source,choice.Line);
+        if(route.Source=="AniCh"&&choice.Media!=null&&
+           (choice.AniCh is not {} verified||!AniChSimplified(verified)||verified.Media!=choice.Media.Url||
+            verified.WorkTitle!=route.Title||verified.Episode!=route.Original||!AutomaticEligible(PlaybackMark(route,choice.Line))))
+            throw new InvalidDataException("AniCh 当前集号、字幕或线路不符。");
+        var start=Control();
+        int subject=BangumiFor(route.Show)??0;
+        var repair=ReadRepair(route.Show,route.Season,route.Episode);
+        var encoder=ConfiguredEncoder()??throw new InvalidOperationException("请配置媒体工具。");
+        string label=$"{route.Title} 第 {route.Episode} 话 · {route.Provider}";
+        progress?.Report(label+" · 核对来源与本地接力记录…");
+        void Guard(){
+            ct.ThrowIfCancellationRequested();
+            localGuard?.Invoke();
+            if(repair is {Ready:false}||ReadRepair(route.Show,route.Season,route.Episode)!=repair)
+                throw new InvalidOperationException("原稿归属或补档状态变化，等待下轮同步。");
+            if((localGuard==null?start.Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare:start.Intent!="stopped")||Control()!=start||
+               ConfiguredEncoder()!=encoder||!WatchRouteAllowed(route,subject)||
+               Intakes().Any(x=>x.Show==route.Show&&x.Season==route.Season&&x.Episode==route.Episode)||
+               PriorArrival(route.Show,route.Season,route.Episode,localRepair:repair!=null)!=null||ReadVerifiedPublished(route.Show,route.Season,route.Episode))
+                throw new InvalidOperationException("名单、来源、媒体工具或任务状态变化，请重新核对。");
+        }
+        Guard();
+        Action DuringTransfer(string actualLine){
+            var gate=new object();
+            long next=0;
+            return ()=>{
+                ct.ThrowIfCancellationRequested();
+                lock(gate){
+                    if(Environment.TickCount64<next)return;
+                    Guard();
+                    PlaybackLineBlocklist.Check(route.Source,actualLine);
+                    if(choice.AniCh is {} line)CheckAniChLine(line);
+                    next=Environment.TickCount64+750;
+                }
+            };
+        }
+        var saved=ReadWatch(route.Show,route.Season,route.Episode);
+        if(saved!=null&&!MatchesWatch(saved,route.Show,route.Season,route.Episode,subject))
+            throw new InvalidOperationException("本地下载凭据与本集不符。");
+        var change=saved==null?WatchChange.None:await WatchChangeFor(saved,ct).ConfigureAwait(false);
+        if((change==WatchChange.Recover?saved:null)!=missing)
+            throw new InvalidOperationException("缺失原片或接收记录已变化，未替换。");
+        repairOnly|=repair!=null||missing!=null||saved?.RepairOf!=null;
+        void CheckRepairLine(string actual){
+            if(repairOnly&&!RepairLine(route,actual))
+                throw new InvalidOperationException("补档和原片恢复仅接收番薯、稀饭、AniCh 的简中正片。");
+        }
+        CheckRepairLine(choice.Line);
+        var upgrading=change==WatchChange.Upgrade?saved:null;
+        if(change!=WatchChange.None)saved=null;
+        if(saved==null){
+            var pages=new List<(string Line,Uri Page)>();
+            var library=MainLibrary&&MediaLibraryPaths.Enabled?MediaLibraryPaths.Read():null;
+            var owner=ShelfShow(route.Show,route.Season);
+            var title=string.IsNullOrWhiteSpace(owner.Local)?owner.Site:owner.Local;
+            var destination=library==null?null:MediaLibraryPaths.EpisodePath(library.Download,title,route.Episode);
+            var root=library==null?RuntimePaths.Data:MediaLibraryPaths.PrepareFolder(Path.Combine(library.Download,".序集工作区"));
+            var folder=Path.Combine(root,"watch-downloads",$"BGM{subject}-S{route.Season}-E{route.Episode}");
+            if(destination!=null){
+                if(upgrading==null&&Path.Exists(destination)||File.Exists(Path.ChangeExtension(destination,".mkv")))
+                    throw new InvalidOperationException("本地已有同名正片，已停止接收，未覆盖。");
+                MediaLibraryPaths.PrepareFolder(Path.GetDirectoryName(destination)!);
+            }
+            if(upgrading!=null){
+                if(upgrading.Source!=destination)throw new InvalidOperationException("下载目录已变化，不覆盖原片。");
+                folder=Path.Combine(folder,"full-hd");
+            }else if(missing!=null){
+                if(missing.Source!=destination)throw new InvalidOperationException("下载目录已变化，不补收原片。");
+                folder=Path.Combine(folder,"recover");
+            }
+            string? source=null;
+            string line="";
+            if(route.Source=="AniCh"&&choice.Media==null)throw new InvalidDataException("AniCh 缺少已核实的本集线路。");
+            if(route.Source==PublicIndexSource){
+                line=route.Line;
+                var target=WatchTarget(route,subject);
+                source=await PublicVodDownload.DownloadAsync(target,folder,encoder,progress,ct,DuringTransfer(line),choice.Media?.Url,choice.Verdict).ConfigureAwait(false);
+            }else if(choice.Media is {} resolved){
+                line=choice.Line;
+                progress?.Report(label+" · "+line+" · "+PlaybackMark(route,line).Language+" · 按时长核对结果接收");
+                source=await DirectMedia.DownloadAsync(resolved,folder,encoder,progress,ct,DuringTransfer(line),transport,programme:true).ConfigureAwait(false);
+            }else await ResolveBoundPage(route,ct,reader,pages).ConfigureAwait(false);
+            int subtitleSkips=0,blockedSkips=0,pausedSkips=0,failed=0;
+            string lastReason="";
+            foreach(var candidate in pages){
+                Guard();
+                var mark=PlaybackMark(route,candidate.Line);
+                if(!AutoLine(route.Source,mark)||repairOnly&&!RepairLine(route,candidate.Line)){subtitleSkips++;continue;}
+                if(PlaybackLineBlocklist.Listed(route.Source,candidate.Line)||PlaybackLineBlocklist.Listed(candidate.Page)){blockedSkips++;continue;}
+                if(WatchHostPaused(OnlineWatchHolds(),candidate.Page.IdnHost)){pausedSkips++;continue;}
+                try{
+                    progress?.Report(label+" · "+candidate.Line+" · 正在读取播放地址…");
+                    var media=await resolve(new(route.Source,route.Show,route.Season,route.Episode,candidate.Page),ct).ConfigureAwait(false);
+                    PlaybackLineBlocklist.CheckCapture(candidate.Page,media);
+                    Guard();
+                    source=await DirectMedia.DownloadAsync(media,folder,encoder,progress,ct,DuringTransfer(candidate.Line),transport,programme:true).ConfigureAwait(false);
+                    line=candidate.Line;
+                    break;
+                }catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)&&!WatchHold(e)){
+                    failed++;lastReason=WatchReason(e);
+                    Event("WATCH_LINE_FAILED",label+" · "+candidate.Line+" · "+lastReason);
+                }
+            }
+            if(source==null){
+                var reasons=new List<string>();
+                if(failed>0)reasons.Add($"{failed} 条接收失败，最后原因 {lastReason}");
+                if(subtitleSkips>0)reasons.Add($"{subtitleSkips} 条字幕不符");
+                if(blockedSkips>0)reasons.Add($"{blockedSkips} 条在黑名单");
+                if(pausedSkips>0)reasons.Add($"{pausedSkips} 条需复核");
+                throw new InvalidDataException(reasons.Count==0?"未取得本集可核线路。":string.Join(" · ",reasons));
+            }
+            Guard();
+            PlaybackLineBlocklist.Check(route.Source,line);
+            CheckRepairLine(line);
+            if(choice.AniCh is {} received)CheckAniChLine(received);
+            var info=await LocalProgrammeQuality.ProbeAsync(source,encoder,ct).ConfigureAwait(false);
+            ProgrammeQuality.Require(info.Width,info.Height);
+            if(choice.Verdict is {Reference:not null} verdict){
+                if(verdict.Outlier(info.Duration))
+                    throw new InvalidDataException($"实片 {info.Duration:F2} 秒与跨站时长不一致，未交给出片。");
+            }
+            // The staging folder is on the same drive as the library. Hold a read
+            // lock through the no-replace rename and through the receipt commit.
+            using var sourceLock=new FileStream(CheckedShelfFile(source),FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+            var digest=await File.ReadAllTextAsync(Path.ChangeExtension(source,"sha256"),ct).ConfigureAwait(false);
+            if(digest.Length!=64||!digest.All(char.IsAsciiHexDigit))throw new InvalidDataException("媒体凭据无效。");
+            if(destination!=null&&await MirrorHash(sourceLock,ct).ConfigureAwait(false)!=digest)
+                throw new InvalidDataException("已下载正片与接收指纹不符，未归档。");
+            var now=DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            saved=new(new(route.Source,route.Show,route.Season,route.Episode,WatchKind,now),subject,route,destination??source,digest,sourceLock.Length,line){
+                RepairOf=repair?.Original.Bvid??upgrading?.RepairOf
+            };
+            if(upgrading!=null){
+                sourceLock.Dispose();
+                await UpgradeWatch(upgrading,saved,source,encoder,Guard,ct).ConfigureAwait(false);
+                progress?.Report(label+$" · 已将本机低清原片升级为 {info.Width}×{info.Height}。");
+            }else Atomic(()=>{
+                Guard();
+                PlaybackLineBlocklist.Check(route.Source,line);
+                CheckRepairLine(line);
+                if(missing!=null){
+                    if(library==null||MediaLibraryPaths.Read()!=library||ShelfShow(route.Show,route.Season)!=owner||
+                       WatchHostPaused(OnlineWatchHolds(),WatchHost(route))||
+                       !CanRecoverWatch(missing,owner,library,ct)||
+                       LocalEpisodeRender.Occupied(missing.Source,MediaLibraryPaths.EpisodePath(library.Output,title,route.Episode)))
+                        throw new InvalidOperationException("本集已有其他记录或文件发生变化，未补收。");
+                    using var update=Cmd("UPDATE watch_play SET receipt=$0 WHERE show=$1 AND season=$2 AND episode=$3 AND intake IS NULL",
+                        JsonSerializer.Serialize(saved),route.Show,route.Season,route.Episode);
+                    if(update.ExecuteNonQuery()!=1)throw new InvalidOperationException("本集已被接收，未补收。");
+                }else Exec("INSERT INTO watch_play(show,season,episode,receipt) VALUES($0,$1,$2,$3)",route.Show,route.Season,route.Episode,JsonSerializer.Serialize(saved));
+                Exec("DELETE FROM watch_retry WHERE show=$0 AND season=$1 AND episode=$2",route.Show,route.Season,route.Episode);
+                Event("WATCH_DOWNLOADED",label+" · "+line+(missing==null?"":" · 已补收缺失原片"));
+                if(destination!=null){
+                    if(MediaLibraryPaths.Read()!=library||ShelfShow(route.Show,route.Season)!=owner)
+                        throw new InvalidOperationException("目录或番名已变化，未归档。");
+                    MediaEngine.RejectLinks(destination);
+                    File.Move(source,destination,false);
+                }
+                return true;
+            });
+            if(destination!=null){
+                LocalProgrammeQuality.Remember(destination,info.Width,info.Height);
+                progress?.Report(label+" · 已归档到 "+destination);
+            }
+        }
+        if(saved.Subject!=subject||saved.Route!=route)throw new InvalidOperationException("本地下载凭据与本集不符。");
+        PlaybackLineBlocklist.Check(saved.Gap.Site,saved.Line);
+        var verifiedSize=await LocalProgrammeQuality.ProbeAsync(saved.Source,encoder,ct).ConfigureAwait(false);
+        ProgrammeQuality.Require(verifiedSize.Width,verifiedSize.Height);
+        if(repair!=null||saved.RepairOf!=null)return label+" · 已保存补档原片，原稿仍在平台，未重复投稿。";
+        if(localGuard!=null)return label+" · 已保存补档原片，未启动出片和上传。";
+        var current=ShelfShow(route.Show,route.Season);
+        if(!current.Upload)return label+" · 已下载，投稿未开启，不出片。";
+        if(WatchOutputStatus(saved,current) is {} local)return local;
+        try{
+            progress?.Report(label+" · 核对分集凭据与片尾，准备交接…");
+            var ticket=CheckArrival(saved.Gap);
+            var history=Intakes().Where(x=>x.Show==route.Show&&x.Season==route.Season&&x.State=="ready")
+                .Select(x=>(x.Tail,x.TailHash)).Distinct().Take(2).ToArray();
+            var chosen=await AutomaticTail.SelectAsync(tail,history,encoder,ct,progress:progress).ConfigureAwait(false);
+            Guard();
+            using var pin=File.OpenRead(CheckedShelfFile(saved.Source));
+            using var ending=File.OpenRead(CheckedShelfFile(chosen.Path));
+            if(pin.Length!=saved.Size||await MirrorHash(pin,ct).ConfigureAwait(false)!=saved.Digest||
+                !AutoTailSettings.AllowedSize(ending)||chosen.Digest!=null&&await MirrorHash(ending,ct).ConfigureAwait(false)!=chosen.Digest)
+                throw new InvalidDataException("下载原片或片尾已变化。");
+            await MediaEngine.CheckSourceIdentity(saved.Source,ct).ConfigureAwait(false);
+            var id=CommitIntake(saved.Gap,saved.Source,chosen.Path,false,start.Generation,saved.Digest,chosen.Digest,
+                ticket:ticket,network:true,beforeInsert:Guard,onInsert:key=>{
+                    InitRouteProof();
+                    Exec("INSERT INTO shelf_receipt(inbox,route,intake) VALUES($0,$1,$2)",-key,JsonSerializer.Serialize(route),key);
+                    Exec("UPDATE watch_play SET intake=$0 WHERE show=$1 AND season=$2 AND episode=$3",key,route.Show,route.Season,route.Episode);
+                    Event("WATCH_HANDOFF",label+" → #"+key);
+                });
+            return label+" · 本地接力已进入出片队列 #"+id;
+        }catch(Exception ex)when(!ct.IsCancellationRequested&&WatchFailure(ex)){
+            if(Control()!=start)return "准备代次已变。";
+            if(WatchOutputStatus(saved,current) is {} status)return status;
+            string reason=ex switch{
+                FileNotFoundException or DirectoryNotFoundException=>"找不到原片、片尾或媒体目录。",
+                UnauthorizedAccessException=>"无法访问原片、片尾或出片目录。",
+                InvalidOperationException or InvalidDataException when !ex.Message.Contains("://")=>ex.Message,
+                _=>"请核对原片、片尾、出片目录及文件占用情况。"
+            };
+            string note=$"{route.Title} 第 {route.Episode} 话 · 本地交接暂缓 · {reason}";
+            Exec("INSERT OR IGNORE INTO watch_retry VALUES($0,$1,$2,$3)",route.Show,route.Season,route.Episode,DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
+            Event("WATCH_HANDOFF_PAUSE",note);
+            progress?.Report(note);
+            return note;
+        }
+    }
+}

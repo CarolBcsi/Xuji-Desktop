@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>序集 · 代理与直连实测 · 2026 年 12 月 20 日</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f7;color:#1c3143;font:15px/1.65 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}header,main{max-width:1250px;margin:auto;padding:28px 4.2%}header{padding-bottom:14px}main{padding-top:0}h1{font-size:clamp(24px,3.5vw,36px);line-height:1.3;margin:12px 0}h2{margin:0 0 8px;font-size:20px}p{margin:7px 0}small,.muted{color:#546779}small{display:block;font-size:12px;font-weight:400}header>strong{color:#156d71;letter-spacing:.08em}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:12px 0}article,section,.sheet{background:white;border:1px solid #dce3eb;border-radius:13px;padding:20px}article{padding:15px 21px}article span{display:block;font-size:29px;font-weight:700;font-variant-numeric:tabular-nums}section{margin:15px 0;border-left:4px solid #137579}a{color:#095d7b;text-underline-offset:3px}button,input{color:inherit;background:#fff;border-radius:7px;border:1px solid #b6c6d4;padding:7px 12px;font:inherit}button{cursor:pointer}button[aria-pressed=true]{background:#183f56;border-color:#183f56;color:white}nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:16px 0}input{margin-left:auto;width:170px}.sheet{padding:0;overflow:auto}table{border-collapse:collapse;width:100%;min-width:810px;font-size:14px;table-layout:fixed}th,td{vertical-align:top;padding:15px 16px;border-bottom:1px solid #e2e8ed;text-align:left;overflow-wrap:anywhere}thead{background:#213e52;color:#fff}thead th:first-child{width:16%}thead th:nth-child(2),thead th:nth-child(3){width:24%}tbody th{font-size:15px}tbody th small{margin-top:7px}td div{margin-top:4px}td b{font-size:12px;display:inline-block;line-height:1.8;padding:0 7px;border-radius:5px}.ok{background:#ddf4ed;color:#0c6254}.warn{background:#fff1d9;color:#8d450a}.flat{background:#edf1f5;color:#425566}tbody tr:hover{background:#f7fafc}footer{gap:8px 20px;font-size:14px}#count{font-variant-numeric:tabular-nums}.note{font-size:14px;color:#465b70}#hint{background:#fff4de;border-color:#b87e19}@media(max-width:675px){.cards{grid-template-columns:1fr;gap:7px}article span{font-size:22px}input{width:100%}}@media print{nav{display:none}tr[hidden]{display:table-row}body{background:white}tr{break-inside:avoid}table{min-width:auto;font-size:11px}th,td{padding:8px}.sheet{overflow:visible}header,main{max-width:none;padding:12px}}
+</style>
+<header><strong>序集　/　来源实测　·　2026.12.20 · 更新至 21:07</strong><h1>稀饭直连整集通过，番薯仍返回 403</h1><p>测试作品为《冷淡的佐藤同学只对我撒娇》第 1 话，按相同作品、季和集号核对。时间为本机时间。整集下载只测试番薯和稀饭。</p></header>
+<main>
+<h2>首轮全来源对照</h2>
+<div class="cards">
+<article><small>代理开启　19:26 – 19:27</small><span>10 / 24 读到分集</span>4 个取得媒体或账号线路地址，整集 0 个</article>
+<article><small>系统代理与虚拟网卡均关闭　20:14 – 20:18</small><span>13 / 24 读到分集</span>6 个取得媒体或账号线路地址，整集 0 个</article>
+<article><small>稀饭备用 1　20:23 – 20:24</small><span>89 + 53 = 142 片</span>跨网续传完成，1080p，23 分 40 秒</article>
+</div>
+<section><h2>21:07　纯直连整集通过</h2>
+<p>21:02:43 检测到系统代理和 FlClash 虚拟网卡关闭。21:03:51 稀饭备用 1 开始下载，21:06:59 收齐 142 片，21:07:02 封装并验片，整轮 4 分 19 秒。该次从头接收，未使用跨网续传的分片。</p>
+<p>视频 HEVC 1920 × 1080，AAC 双声道，1420.044578 秒，全片 34,046 帧。音视频完整解码退出码 0，丢帧 0。核对两次完整文件的 455,892,238 字节后，两个验片路径已用 NTFS 硬链接共用一份文件。修改其中一个会改动同一份内容。</p>
+<p><a href="../../下载/.序集验片/直连/稀饭/冷淡的佐藤同学只对我撒娇/《冷淡的佐藤同学只对我撒娇》第1集.mp4">打开本轮直连正片</a>　<a href="../artifacts/双网实测-20261220-播放器复核/直连/过程.log">直连完整日志</a>　<a href="../evidence/flow-055/稀饭直连-媒体.json">轨道核验</a>　<a href="../evidence/flow-055/稀饭直连-全片解码.log">全片解码</a>　<a href="../evidence/flow-055/稀饭两次实测对照.log">逐字节核对</a></p>
+<p>番薯播放响应 206，时长请求 403，本轮未保存。AniCh 直连 54 条已全部给出结果，24 条时长吻合，17 条未测到时长，2 条被拒或需验证，11 条因同站暂停。两种网络中，简中 22、24、37、38、39、46 号均取到约 1420 秒，序号仅对应本次同集结果。</p>
+<p><a href="../evidence/flow-055/AniCh双网逐线-5510.csv">对照 AniCh 的 54 条线路</a>　<a href="../artifacts/双网实测-20261220-播放器复核/直连/全源结果.csv">查看本轮 5 个公开源</a></p></section>
+<section><h2>首轮断点与跨网续传</h2><p>首轮直连收到 89 片时，测试程序的固定超时打断了下载。恢复代理后，播放器清单与断点一致，逐片核对后补齐 53 片。成片 455,892,238 字节，1920 × 1080，1420.045 秒。全片音视频解码通过，共 34,046 帧，丢帧 0。</p>
+<p><a href="../../下载/.序集验片/跨网续传/稀饭/冷淡的佐藤同学只对我撒娇/《冷淡的佐藤同学只对我撒娇》第1集.mp4">打开稀饭实测正片</a>　<a href="../evidence/flow-055/稀饭直连续传-01.log">续传日志</a>　<a href="../evidence/flow-055/稀饭续传-全片解码.log">全片解码记录</a></p></section>
+<section><h2>20:44 重点复测</h2>
+<p>番薯从首轮的 404 进展到第 3 线播放器返回 HTTP 206。后续时长请求收到验证或拒绝响应，未保存整集。稀饭此轮主线返回 HTTP 429，站点限流，本轮停止。未记录等待秒数，无法据此指定具体恢复时间。</p>
+<p>公开来源在 20:44:58 完成，旧进度页过早提示可以恢复代理。AniCh 在网络切换前留下 10 条可对照数据。新版同时等待两个程序，并标明哪些只完成了播放探测。</p>
+<p>20:52 代理下使用已保存的 AniCh 登录重新核验 54 条，25 条可比对且一致，16 条无时长，2 条验证或拒绝，11 条因同站暂停未再请求。6 条明确标注简中，另有 1 条繁中、18 条未标字幕。</p></section>
+<section id="hint"><h2>如何判读</h2><p>同集基准约 1420 秒，本集容差 8 秒。量子与动漫共和国的时长差异只影响本集选线。普通站点推广可以保留，博彩叠字即使不增加时长也会排除。已确认的 7 条黑名单可以在桌面端“来源与分集”中编辑。</p><p>首轮统计包含 23 个公开来源及独立登录核对的 AniCh，girigiri 采用补查清单。下表同时列入重点复测结果。地址、时长和落盘整集分别记录。仅测一个样本，结果不代表站点所有作品。</p></section>
+<h2>按来源查看 <small id="count">24 个来源</small></h2>
+<nav aria-label="筛选来源"><button data-filter="all" aria-pressed="true">全部</button><button data-filter="focus">六个重点源</button><button data-filter="readable">取到地址或清单</button><button data-filter="pending">未取到媒体</button><button data-filter="outlier">时长异常</button><input id="q" type="search" aria-label="搜索来源" placeholder="搜索来源名称"></nav>
+<div class="sheet"><table><thead><tr><th>来源</th><th>代理环境</th><th>直连环境</th><th>处理情况和下一步</th></tr></thead><tbody>
+<tr data-group="focus readable"><th scope="row">番薯<small>允许下载</small></th><td><b class="warn">验证</b><div>滑块验证，未读分集</div></td><td><b class="ok">取得地址</b><div>11 集 / 2 线。3 号线播放器返回 206，独立测时长返回 403</div></td><td>已修复离开原播放页造成的 404。独立请求被拒便停止，未取得新的番薯整集。</td></tr>
+<tr data-group="focus readable"><th scope="row">稀饭<small>允许下载</small></th><td><b class="flat">连接中断</b><div>搜索 API 在响应头前断开</div></td><td><b class="ok">整集通过</b><div>11 集 / 3 线。备用 1 收齐 142 片，1080p，1420.045 秒</div></td><td>两条主线返回非标准端口，自动选择备用 1。另一次 429 已停。直连新片与跨网续传逐字节相同。</td></tr>
+<tr data-group="focus readable"><th scope="row">girigiri愛動漫<small>重点核对</small></th><td><b class="ok">清单</b><div>11 集 / 2 线。简中 1419.971 秒</div></td><td><b class="ok">清单</b><div>11 集 / 2 线。简中 1419.971 秒</div></td><td>两种网络也都读到了繁中 1420.097 秒。已接入桌面按集解析，按简中优先选线，仅测清单。</td></tr>
+<tr data-group="focus readable"><th scope="row">AniCh<small>重点核对</small></th><td><b class="ok">账号线路</b><div>12 集 / 54 条地址。25 条时长吻合，6 条简中</div></td><td><b class="ok">账号线路</b><div>12 集 / 54 条地址。24 条时长吻合，6 条简中</div></td><td>使用已保存登录。保留上游序号，简中优先，同地址只测一次。只读清单或视频头，未授权整集下载。</td></tr>
+<tr data-group="focus pending"><th scope="row">AGE动漫<small>重点核对</small></th><td><b class="warn">拒绝</b><div>首轮 HTTP 403，复测 TLS 连接失败</div></td><td><b class="warn">验证</b><div>站点要求验证，未读分集</div></td><td>不将拒绝算作无番。保留原映射，维持已确认含博彩画面的“非凡”黑名单。</td></tr>
+<tr data-group="focus pending outlier"><th scope="row">量子资源网<small>重点核对</small></th><td><b class="warn">拒绝</b><div>11 集 / 2 线。媒体需验证或拒绝</div></td><td><b class="warn">异常</b><div>11 集 / 2 线。1445.840 秒</div></td><td>比同集多数长约 25.8 秒，超过 8 秒容差，跳过这集。本条时长差异不能作为博彩证据。</td></tr>
+<tr data-group="pending"><th scope="row">七色动漫<small>仅核对</small></th><td><b class="flat">播放失败</b><div>11 集 / 2 线，播放返回 404</div></td><td><b class="flat">超时</b><div>11 集 / 2 线，播放超时</div></td><td>分开记录分集页、播放器页和媒体的状态，需核查上游线路映射。</td></tr>
+<tr data-group="pending"><th scope="row">萌道动漫<small>仅核对</small></th><td><b class="warn">验证</b><div>站点要求验证</div></td><td><b class="warn">验证</b><div>站点要求验证</div></td><td>保留已有条目。站点未返回正常搜索结果，未取得播放清单。</td></tr>
+<tr data-group="pending"><th scope="row">动漫KIKU<small>仅核对</small></th><td><b class="flat">超时</b><div>12 集 / 1 线，12 秒内未取媒体</div></td><td><b class="flat">超时</b><div>12 集 / 1 线，播放超时</div></td><td>目录可读，需单独检查播放器响应及加载时长。</td></tr>
+<tr data-group="pending"><th scope="row">动漫巴士<small>仅核对</small></th><td><b class="flat">连接失败</b><div>TLS 连接失败</div></td><td><b class="flat">连接失败</b><div>TLS 连接失败</div></td><td>校验证书和正常服务可用性，继续屏蔽有博彩画面的线路 1。</td></tr>
+<tr data-group="pending"><th scope="row">橘子动漫<small>仅核对</small></th><td><b class="flat">无候选</b><div>本片无可识别候选</div></td><td><b class="flat">无候选</b><div>本片无可识别候选</div></td><td>需要以另一部确认收录的作品区分无收录和页面解析问题。</td></tr>
+<tr data-group="pending"><th scope="row">mutefun<small>仅核对</small></th><td><b class="warn">验证</b><div>站点要求验证</div></td><td><b class="warn">验证</b><div>站点要求验证</div></td><td>保留已有映射，不记录为零分集。</td></tr>
+<tr data-group="readable"><th scope="row">MX动漫<small>仅核对</small></th><td><b class="ok">取得地址</b><div>11 集 / 2 线，ikun 时长未知</div></td><td><b class="flat">超时</b><div>11 集 / 2 线，播放超时</div></td><td>媒体地址尚未核实时长。已确认有博彩的高清、非凡继续屏蔽。</td></tr>
+<tr data-group="pending"><th scope="row">嘀嗒影视<small>仅核对</small></th><td><b class="flat">连接失败</b><div>HTTP 525</div></td><td><b class="flat">连接失败</b><div>HTTP 525</div></td><td>服务器 TLS 错误，待服务恢复再核验，保留旧记录。</td></tr>
+<tr data-group="pending"><th scope="row">路慢慢动漫<small>仅核对</small></th><td><b class="warn">验证</b><div>站点要求验证</div></td><td><b class="warn">验证</b><div>站点要求验证</div></td><td>未读取目录，已有匹配不覆盖。</td></tr>
+<tr data-group="pending"><th scope="row">月之祠<small>仅核对</small></th><td><b class="flat">无候选</b><div>本片无可识别候选</div></td><td><b class="flat">连接失败</b><div>连接失败</div></td><td>先核对搜索结果，合法的同集嵌入播放页跳转已有回归测试。</td></tr>
+<tr data-group="pending"><th scope="row">akianime<small>仅核对</small></th><td><b class="flat">播放失败</b><div>11 集 / 3 线，播放返回 404</div></td><td><b class="flat">播放失败</b><div>11 集 / 3 线，播放返回 404</div></td><td>本轮未获得可接收媒体，需区分页面和分片响应，保留已有资料。</td></tr>
+<tr data-group="pending"><th scope="row">花子动漫<small>仅核对</small></th><td><b class="warn">验证</b><div>站点要求验证</div></td><td><b class="warn">验证</b><div>站点要求验证</div></td><td>未取到实际数据，不把规则解析通过计入下载成功。</td></tr>
+<tr data-group="pending outlier"><th scope="row">动漫共和国<small>仅核对</small></th><td><b class="warn">验证</b><div>HTTP 456，要求验证</div></td><td><b class="warn">异常</b><div>9 集 / 1 线。副线 1454.177 秒</div></td><td>比基准长约 34.1 秒，跳过副线本集。已确认博彩画面的备用线继续屏蔽。</td></tr>
+<tr data-group="readable"><th scope="row">Fantuan<small>仅核对</small></th><td><b class="warn">拒绝</b><div>HTTP 403</div></td><td><b class="ok">清单</b><div>11 集 / 6 线。线路一 1420.058 秒</div></td><td>线路一只用于时长对照，线路二因博彩广告继续屏蔽。</td></tr>
+<tr data-group="pending"><th scope="row">NeoSekai<small>仅核对</small></th><td><b class="warn">拒绝</b><div>HTTP 403</div></td><td><b class="flat">超时</b><div>搜索超时</div></td><td>本轮未获得目录，不标记为本片缺失。</td></tr>
+<tr data-group="readable"><th scope="row">次元城<small>仅核对</small></th><td><b class="ok">清单</b><div>12 集 / 1 线。1420.118 秒</div></td><td><b class="flat">超时</b><div>12 集 / 1 线，12 秒内未取媒体</div></td><td>可作代理环境时长参考，直连的播放器仍待核。</td></tr>
+<tr data-group="pending"><th scope="row">milimili<small>仅核对</small></th><td><b class="flat">超时</b><div>12 集 / 1 线，12 秒内未取媒体</div></td><td><b class="flat">超时</b><div>12 集 / 1 线，12 秒内未取媒体</div></td><td>目录可见，未证明播放和下载。需核对播放器的实际响应。</td></tr>
+<tr data-group="pending"><th scope="row">大米星球<small>仅核对</small></th><td><b class="flat">超时</b><div>11 集 / 10 线，12 秒内未取媒体</div></td><td><b class="flat">超时</b><div>搜索超时</div></td><td>极速蓝光-s 曾出现博彩叠字，虽时长接近仍继续屏蔽。</td></tr>
+</tbody></table></div>
+<p class="note">按用户称呼将“基里比里”对应到 girigiri愛動漫。“AC”未在内置目录找到同名条目，先将 AniCh 和 AGE 均纳入重点核对。站点要求验证、拒绝或限流时保留原记录，不能视为作品不存在。</p>
+<footer><a href="../evidence/flow-055/双网对照-0.55.8.csv">首轮 24 源原始对照</a><a href="../artifacts/双网实测-20261220-重点复核/代理/全源结果.csv">重点代理</a><a href="../artifacts/双网实测-20261220-重点复核/直连/过程.log">20:44 直连记录</a><a href="../artifacts/双网实测-20261220-播放器复核/代理/AniCh线路时长.csv">AniCh 代理 54 条</a><a href="../artifacts/双网实测-20261220-重点复核/直连/AniCh线路时长.csv">AniCh 首批 10 条</a><a href="../evidence/flow-055/range560.log">206 与续传离线验证</a><a href="../evidence/flow-055/primary560.log">12 组专项测试</a></footer>
+</main>
+<script>
+const buttons=Array.from(document.querySelectorAll('button[data-filter]')),rows=Array.from(document.querySelectorAll('tbody tr')),query=document.getElementById('q');
+let filter='all';
+function update(){
+ let n=0;
+ for(const row of rows){
+  const matches=(filter==='all'||row.dataset.group.split(' ').includes(filter))&&row.cells[0].textContent.toLowerCase().includes(query.value.trim().toLowerCase());
+  row.hidden=!matches;
+  if(matches)n++;
+ }
+ for(const button of buttons)button.setAttribute('aria-pressed',String(filter===button.dataset.filter));
+ document.getElementById('count').textContent=n+' / '+rows.length+' 个来源';
+}
+buttons.forEach(button=>button.addEventListener('click',()=>{filter=button.dataset.filter;update()}));
+query.addEventListener('input',update);
+update();
+</script></html>

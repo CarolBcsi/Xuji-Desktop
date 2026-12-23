@@ -1,0 +1,23 @@
+# src/Xuji.Desktop/ShelfScheduleWindow.cs
+
+- ShelfScheduleWindow · class · L11-L231 — public sealed class ShelfScheduleWindow : Window
+- Preview · class · L12-L13 — sealed record Preview(string File,string Line,int Offset,int Day,int Hour,int Minute,
+- ScheduleRow · class · L14-L20 — sealed record ScheduleRow(ShelfSchedule Item)
+- Show · variable · L15-L15 — public string Show=>$"{Item.Hit.Title} · S{Item.Hit.Season}";
+- Frequency · variable · L16-L16 — public string Frequency=>$"{Days[Item.Weekday]} {Item.Hour:00}:{Item.Minute:00}";
+- Last · variable · L17-L17 — public string Last=>Stamp(Item.Last);
+- Next · variable · L18-L18 — public string Next=>Stamp(Item.Next);
+- Stamp · method · L19-L19 — static string Stamp(DateTimeOffset? value)=>value?.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm")??"—";
+- ButtonFor · method · L47-L47 — static Button ButtonFor(string name,string label)=>new(){Name=name,Content=label,Padding=new Thickness(10,5,10,5)};
+- Label · method · L48-L48 — static TextBlock Label(string text)=>new(){Text=text,Margin=new Thickness(5),TextWrapping=TextWrapping.Wrap};
+- Table · method · L49-L54 — static DataGrid Table(string name,params (string Caption,string Key,int Width)[] fields)
+- Row · method · L55-L62 — static WrapPanel Row(params FrameworkElement[] elements)
+- DockAt · method · L63-L65 — static void DockAt(DockPanel root,UIElement item,Dock edge)
+- ShelfScheduleWindow · method · L66-L133 — public ShelfScheduleWindow(SourceCandidate? hit)
+- InStore · method · L134-L137 — static Task<T> InStore<T>(Func<Store,T> perform)=>Task.Run(()=>
+- InvalidatePreview · method · L138-L143 — void InvalidatePreview()
+- Run · method · L144-L150 — async void Run(Func<Task> action)
+- Reload · method · L151-L165 — async Task Reload(string message)
+- ReadLines · method · L166-L181 — async Task ReadLines()
+- PreviewSelection · method · L182-L207 — async Task PreviewSelection()
+- Save · method · L208-L230 — async Task Save(bool schedule)

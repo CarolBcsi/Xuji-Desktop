@@ -1,0 +1,61 @@
+# src/Xuji.Desktop/MultiSourceWindow.cs
+
+- MultiSourceWindow · class · L12-L25 — public sealed class MultiSourceWindow:Window
+- MultiSourceWindow · method · L13-L13 — public MultiSourceWindow():this(false){}
+- MultiSourceWindow · method · L14-L14 — public MultiSourceWindow(bool startPublicWatch):this(startPublicWatch,false){}
+- MultiSourceWindow · method · L15-L24 — internal MultiSourceWindow(bool startPublicWatch,bool sourceOrder)
+- SourceWorkspace · class · L26-L828 — public sealed class SourceWorkspace:UserControl
+- OpenLibrary · method · L29-L32 — internal void OpenLibrary()
+- OpenBangumi · method · L33-L36 — internal void OpenBangumi()
+- ShowSourceOrder · method · L37-L37 — internal void ShowSourceOrder()=>tabs.SelectedIndex=0;
+- StartWatch · method · L38-L38 — public void StartWatch()=>watch.BeginWatching();
+- StartDownloads · method · L39-L39 — public void StartDownloads()=>watch.StartDownloads();
+- CanStartDownloads · variable · L40-L40 — internal bool CanStartDownloads=>!busy&&searchToken==null&&watch.CanStartDownloads;
+- DownloadsRunning · variable · L41-L41 — internal bool DownloadsRunning=>watch.DownloadsRunning;
+- FlowFailure · variable · L42-L42 — internal string? FlowFailure=>watch.FlowFailure;
+- WorkflowStages · variable · L43-L43 — internal CreatorWorkflowStageSnapshot[] WorkflowStages=>watch.WorkflowStages;
+- StopWork · method · L44-L44 — public void StopWork(){searchToken?.Cancel();watch.StopWork();}
+- ShowId · variable · L79-L79 — string ShowId=>shows.SelectedValue as string??throw new InvalidOperationException("请在「我的追番」中添加或选择番剧。");
+- Season · variable · L80-L80 — int Season=>int.TryParse(season.Text,out var n)&&n is >=1 and <=9999?n:throw new InvalidOperationException("季号须为 1–9999");
+- ProviderId · variable · L81-L81 — string ProviderId=>provider.SelectedValue as string??throw new InvalidOperationException("请选择来源");
+- Row · variable · L82-L82 — SourceProvider Row=>order.SelectedItem as SourceProvider??throw new InvalidOperationException("请选择来源行");
+- Hit · variable · L83-L83 — SourceCandidate Hit=>hits.SelectedItem as SourceCandidate??throw new InvalidOperationException("请选择一条候选");
+- Note · method · L84-L84 — static TextBlock Note(string text)=>new(){Text=text,Foreground=SourceUi.Secondary,FontSize=13,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(2,3,2,4),VerticalAlignment=VerticalAlignment.Center};
+- Friendly · method · L85-L91 — internal static string Friendly(string name)=>name switch
+- SourceLabel · class · L92-L95 — sealed class SourceLabel:IValueConverter
+- Convert · method · L93-L93 — public object Convert(object value,Type type,object parameter,System.Globalization.CultureInfo culture)=>value is string s?Friendly(s):value;
+- ConvertBack · method · L94-L94 — public object ConvertBack(object value,Type type,object parameter,System.Globalization.CultureInfo culture)=>Binding.DoNothing;
+- LabelBinding · method · L96-L96 — static Binding LabelBinding(string key)=>new(key){Mode=BindingMode.OneWay,Converter=new SourceLabel()};
+- SnapshotLabel · class · L97-L100 — sealed class SnapshotLabel(Func<object,string> label):IValueConverter
+- Convert · method · L98-L98 — public object Convert(object value,Type type,object parameter,System.Globalization.CultureInfo culture)=>label(value);
+- ConvertBack · method · L99-L99 — public object ConvertBack(object value,Type type,object parameter,System.Globalization.CultureInfo culture)=>Binding.DoNothing;
+- SnapshotColumn · method · L101-L103 — static DataGridTextColumn SnapshotColumn(string header,int width,Func<object,string> label)=>new()
+- ConfigureSourceColumns · method · L104-L137 — void ConfigureSourceColumns()
+- ChangeDownload · method · L138-L150 — void ChangeDownload(object sender,RoutedEventArgs e)
+- FilterOrder · method · L151-L178 — void FilterOrder(string? preferred=null)
+- Table · method · L179-L184 — static DataGrid Table(string name,params (string caption,string key,int width)[] columns)
+- Line · method · L185-L191 — static WrapPanel Line(params UIElement[] children)
+- Act · method · L192-L195 — Button Act(string title,Action<Store> action,string name="")
+- Run · method · L196-L200 — void Run(Action<Store> action)
+- Page · method · L201-L218 — void Page(string title,UIElement body,params UIElement[] controls)
+- Pick · method · L219-L222 — string? Pick(string title,string filter)
+- ReadFile · method · L223-L226 — void ReadFile(string title,string filter,Func<Store,string,string> apply)
+- LoadFile · method · L227-L239 — async void LoadFile(string file,Func<Store,string,string> apply)
+- SourceWorkspace · method · L240-L240 — public SourceWorkspace():this(null){}
+- SourceWorkspace · method · L241-L571 — internal SourceWorkspace(Func<HttpMessageHandler>? giriTransport)
+- OpenSources · method · L572-L577 — void OpenSources(string id)=>Run(db=>
+- SyncAnimeFlowUpstream · method · L578-L596 — async Task SyncAnimeFlowUpstream()
+- Choice · class · L597-L600 — sealed record Choice(ShowRow Row,BangumiEntry? Entry)
+- Id · variable · L598-L598 — public string Id=>Row.Id;
+- Label · variable · L599-L599 — public string Label=>BangumiPanel.ShowLabel(Row,Entry);
+- PickSeason · method · L601-L608 — void PickSeason(Store db)
+- ReloadShows · method · L609-L622 — void ReloadShows(Store db,string? selected,bool resetSeason=false)
+- ReadSevenLink · method · L623-L657 — async Task ReadSevenLink()
+- ReadEpisodes · method · L658-L680 — async Task ReadEpisodes()
+- VerifiedPage · class · L681-L689 — sealed class VerifiedPage(Uri expected,string body):HttpMessageHandler
+- SendAsync · method · L682-L688 — protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+- SearchOnline · method · L690-L743 — async Task SearchOnline(bool follow=false,bool inspectOnly=false)
+- Reload · method · L744-L779 — void Reload(Store db,string? id,bool syncDirectory=true)
+- RefreshSearch · method · L780-L809 — void RefreshSearch(Store db)
+- Bind · method · L810-L815 — void Bind(Store db,bool bind)
+- QueueSample · method · L816-L827 — async void QueueSample()

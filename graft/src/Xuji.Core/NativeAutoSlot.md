@@ -1,0 +1,45 @@
+# src/Xuji.Core/NativeAutoSlot.cs
+
+- NativeAutoSlot · class · L7-L252 — internal sealed class NativeAutoSlot
+- Scope · class · L8-L8 — sealed record Scope(string Show,int Subject,string Collection);
+- SynopsisReady · method · L22-L23 — internal bool SynopsisReady(string collection,int episode,DateTimeOffset now)=>
+- ClearExpiredSynopses · method · L24-L27 — internal void ClearExpiredSynopses(DateTimeOffset now)
+- BindSeriesParts · method · L30-L39 — internal CreatorQueueItem BindSeriesParts(Store db,long user,CreatorQueueItem item,EpisodeSplit recipe,EpisodePart[] parts)
+- Claimed · method · L40-L44 — CreatorQueueItem Claimed(CreatorQueueItem original)
+- ReleaseUnsubmitted · method · L47-L56 — void ReleaseUnsubmitted(Store db,long user,CreatorQueueItem item,DateTimeOffset now)
+- DeferQuota · method · L57-L60 — internal void DeferQuota(Store db,long user,CreatorQueueItem item,DateTimeOffset now)
+- DeferSynopsis · method · L61-L65 — internal void DeferSynopsis(Store db,long user,CreatorQueueItem item,DateTimeOffset now)
+- DeferTransfer · method · L68-L82 — internal void DeferTransfer(Store db,long user,CreatorQueueItem item,PreSubmitInterruption failure,DateTimeOffset now)
+- OriginReady · method · L86-L87 — internal bool OriginReady(int subject,DateTimeOffset now)=>
+- DeferOrigin · method · L88-L91 — internal void DeferOrigin(int subject,DateTimeOffset until)
+- Continuous · variable · L92-L92 — internal bool Continuous {get;}
+- ReusableTail · variable · L93-L93 — internal RunTailBuffer ReusableTail {get;}=new();
+- AllowCleanup · variable · L94-L94 — internal bool AllowCleanup {get;private init;}
+- IncludesLocal · variable · L95-L95 — internal bool IncludesLocal=>Continuous||!newOnly;
+- Accepted · variable · L97-L97 — internal int Accepted {get{lock(accepted)return accepted.Count;}}
+- AcceptedThisRun · variable · L98-L98 — internal NativePost[] AcceptedThisRun {get{lock(accepted)return [..accepted.Values];}}
+- AcceptedHere · method · L99-L101 — internal bool AcceptedHere(NativePost post)
+- OwnsClaim · method · L102-L109 — internal bool OwnsClaim(CreatorQueueItem item)
+- SelectedCategory · variable · L110-L110 — internal NativeCategory? SelectedCategory=>category;
+- OwnerSnapshot · method · L111-L111 — Scope[] OwnerSnapshot(){lock(ownersGate)return [..owners.Values];}
+- TryOwner · method · L112-L112 — bool TryOwner(string show,out Scope row){lock(ownersGate)return owners.TryGetValue(show,out row!);}
+- Count · variable · L113-L113 — internal int Count{get{lock(ownersGate)return owners.Count;}}
+- Approved · variable · L114-L115 — internal IReadOnlySet<(string Show,int Subject,string Collection)> Approved=>OwnerSnapshot()
+- Pending · variable · L116-L116 — internal IReadOnlySet<string> Pending=>OwnerSnapshot().Where(x=>x.Collection=="").Select(x=>x.Show).ToHashSet();
+- HasCollection · method · L117-L117 — internal bool HasCollection(long id)=>id>0&&OwnerSnapshot().Any(x=>x.Collection==id.ToString(CultureInfo.InvariantCulture));
+- ValidAt · method · L118-L118 — internal bool ValidAt(DateTimeOffset now)=>Volatile.Read(ref cancelled)==0&&now<expires;
+- NativeAutoSlot · method · L119-L122 — NativeAutoSlot(long user,Dictionary<string,Scope> allowed,(string,long) state,DateTimeOffset until,
+- Allowed · method · L123-L136 — static Dictionary<string,Scope> Allowed(Store db,bool includeNew,long uid=0)
+- Preview · method · L137-L138 — internal static IReadOnlySet<(string Show,int Subject,string Collection)> Preview(Store db,long uid=0)=>
+- Arm · method · L139-L148 — internal static NativeAutoSlot Arm(Store db,long uid,NativeCategory? category,bool newOnly,DateTimeOffset now,bool continuous=false,bool allowCleanup=false)
+- Includes · method · L149-L159 — internal bool Includes(CreatorQueueItem item)
+- Active · method · L160-L161 — bool Active(Store db,long user,DateTimeOffset now)=>ValidAt(now)&&user==uid&&generation==db.Control()&&
+- SameScope · method · L162-L204 — internal bool SameScope(Store db,long user,DateTimeOffset now)
+- DropStoppedShows · method · L205-L207 — internal void DropStoppedShows(Store db,long user,DateTimeOffset now)
+- Bound · method · L210-L212 — internal void Bound(Store db,long user,string show,long collection,DateTimeOffset now)
+- Rebound · method · L213-L216 — internal void Rebound(Store db,long user,string show,long previous,long collection,DateTimeOffset now)
+- ReplaceBinding · method · L217-L228 — void ReplaceBinding(Store db,long user,string show,string expected,long collection,DateTimeOffset now)
+- Changed · method · L229-L229 — static InvalidDataException Changed()=>new("自动范围、分区、集号或授权已变化，本次不提交。");
+- Cancel · method · L230-L233 — internal void Cancel()
+- Take · method · L234-L243 — internal void Take(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now)
+- Complete · method · L244-L251 — internal void Complete(Store db,NativePost post)

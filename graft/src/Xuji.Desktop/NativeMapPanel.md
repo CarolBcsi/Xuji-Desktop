@@ -1,0 +1,25 @@
+# src/Xuji.Desktop/NativeMapPanel.cs
+
+- NativeMapPanel · class · L11-L165 — public sealed class NativeMapPanel:UserControl
+- Row · class · L12-L36 — sealed record Row(NativeDetail Video,string Group,string Owner,string Names,string Switches,string Result,bool Linked)
+- Target · variable · L13-L13 — public CreatorEpisodeTarget? Target{get;init;}
+- DescriptionState · variable · L14-L14 — public string DescriptionState=>!Video.DescriptionReceived?"未返回":string.IsNullOrWhiteSpace(Video.Description)?"已确认空白":"已返回";
+- State · variable · L15-L15 — public string State=>string.IsNullOrWhiteSpace(Video.Status)?$"状态码 {Video.State}":$"{Video.Status} ({Video.State})";
+- Category · variable · L16-L16 — public string Category=>Text(Video.Category);
+- Rights · variable · L17-L17 — public string Rights=>Video.Copyright switch{1=>"自制",2=>"转载",null=>"—",_=>"类型 "+Video.Copyright};
+- Duration · variable · L18-L18 — public string Duration=>Video.Duration is long n and >=0?$"{n/3600}:{n/60%60:00}:{n%60:00}":"—";
+- Created · variable · L19-L19 — public string Created=>At(Video.Created);
+- Published · variable · L20-L20 — public string Published=>At(Video.Published);
+- Scheduled · variable · L21-L21 — public string Scheduled=>At(Video.Scheduled);
+- Blocked · variable · L22-L23 — public bool Blocked=>Video.State is -4 or -2||Video.Status.Contains("退回")||
+- Match · method · L24-L26 — public bool Match(string query)=>query==""||
+- Summary · method · L27-L35 — public string Summary()=>
+- Text · method · L37-L37 — static string Text(string value)=>string.IsNullOrWhiteSpace(value)?"—":value;
+- At · method · L38-L39 — static string At(long? timestamp)=>timestamp is >0 and <=253402300799
+- NativeMapPanel · method · L56-L89 — public NativeMapPanel()
+- ShowSelection · method · L90-L98 — void ShowSelection()
+- SelectedTarget · variable · L99-L99 — internal CreatorEpisodeTarget? SelectedTarget=>(table.SelectedItem as Row)?.Target;
+- OpenPreview · method · L100-L105 — void OpenPreview()
+- SetData · method · L106-L107 — public void SetData(NativeDetail[] details,CreatorDirectory? directory,ShowRow[] shows,Dictionary<string,string[]> aliases)
+- SetData · method · L108-L151 — internal void SetData(NativeDetail[] details,CreatorDirectory? directory,ShowRow[] shows,Dictionary<string,string[]> aliases,
+- Filter · method · L152-L164 — void Filter()

@@ -1,0 +1,22 @@
+# src/Xuji.Core/ChineseMachineTranslation.cs
+
+- ChineseMachineTranslation · class · L10-L236 — internal static class ChineseMachineTranslation
+- Transport · method · L18-L18 — internal static HttpClientHandler Transport()=>new(){AllowAutoRedirect=false,UseCookies=false,UseDefaultCredentials=false};
+- HasConfiguredService · variable · L19-L19 — internal static bool HasConfiguredService=>Public.Value.HasConfiguredService;
+- Han · method · L32-L32 — internal static bool Han(char c)=>c is >= '\u3400' and <= '\u9fff' or >= '\uf900' and <= '\ufaff';
+- Accepts · method · L33-L39 — internal static bool Accepts(string? text)
+- IsChinese · method · L41-L51 — internal static bool IsChinese(string? text)
+- TranslateAsync · method · L53-L53 — internal static Task<string> TranslateAsync(string text,CancellationToken ct)=>Public.Value.TranslateAsync(text,ct);
+- Service · class · L55-L235 — internal sealed class Service(HttpClient http,string? libreUrl=null,string? azureKey=null,string? azureRegion=null,
+- Work · class · L62-L66 — sealed class Work
+- HasConfiguredService · variable · L69-L69 — internal bool HasConfiguredService=>!string.IsNullOrEmpty(libreUrl)||!string.IsNullOrEmpty(azureKey)||!string.IsNullOrEmpty(azureRegion);
+- Azure · variable · L70-L70 — bool Azure=>string.IsNullOrEmpty(libreUrl)&&HasConfiguredService;
+- ValidAzure · variable · L71-L72 — bool ValidAzure=>azureKey is {Length:>0 and <=512}&&azureKey.All(c=>c is >= '!' and <= '~')
+- Language · method · L78-L92 — string Language(string text)
+- TranslateAsync · method · L94-L138 — internal async Task<string> TranslateAsync(string text,CancellationToken ct)
+- ValidReply · method · L140-L143 — static bool ValidReply(string? value,string source,string lang)=>
+- TranslatePlot · method · L145-L164 — async Task<string> TranslatePlot(string source,string lang,CancellationToken ct)
+- Parts · method · L167-L183 — static IEnumerable<string> Parts(string text,int limit)
+- Pause · method · L185-L192 — string Pause(HttpResponseMessage response)
+- BuildRequest · method · L194-L206 — HttpRequestMessage BuildRequest(string part,string lang)
+- Request · method · L208-L234 — async Task<string> Request(string part,string lang,CancellationToken ct)

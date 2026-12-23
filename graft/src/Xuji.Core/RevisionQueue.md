@@ -1,0 +1,27 @@
+# src/Xuji.Core/RevisionQueue.cs
+
+- Correction · class · L7-L13 — public sealed record Correction(ReviewEvent Entry,long Generation,string Field)
+- Old · variable · L8-L8 — public SubmissionRow Old=>Entry.Evidence.Receipt;
+- Episode · variable · L9-L9 — public string Episode=>$"{Old.Show} · S{Old.Season} 第{Old.Episode}集";
+- Reason · variable · L10-L10 — public string Reason=>Entry.Evidence.Reason;
+- OldId · variable · L11-L11 — public string OldId=>Old.Bvid;
+- Material · variable · L12-L12 — public string Material=>Entry.Evidence.SourceReady?"需选择并验片":"缺源，先申请补源";
+- RevisionInput · class · L14-L14 — public sealed record RevisionInput(Correction Target,string File,string Value);
+- RevisionProof · class · L15-L18 — public sealed record RevisionProof(Correction Target,string File,string Value,string Digest,string Version,string Encoder,string CoverDigest="")
+- Recipe · variable · L16-L16 — public string Recipe=>"离线修订 · "+Target.Field;
+- Label · variable · L17-L17 — public string Label=>$"{Target.Episode} · {Target.OldId} · {Target.Field}：{Value} · {Path.GetFileName(File)} · {Digest[..12]}";
+- RevisionRow · class · L19-L21 — public sealed record RevisionRow(long Id,Correction Target,RevisionProof? Proof,string State,string Attempt,string Bvid,string Note)
+- Label · variable · L20-L20 — public string Label=>$"#{Id} {Target.Episode} · {State} · {Target.OldId} → {(Bvid==""?"—":Bvid)} · {Note}";
+- Store · class · L22-L174 — public sealed partial class Store
+- InitRevisions · method · L23-L30 — void InitRevisions()=>Exec("""
+- RevisionRows · method · L31-L39 — public List<RevisionRow> RevisionRows()
+- RetireRevisionWork · method · L40-L46 — partial void RetireRevisionWork(string show,int season,int episode)
+- CorrectionField · method · L47-L56 — static string CorrectionField(string reason)
+- RevisionEligible · method · L57-L69 — bool RevisionEligible(ReviewEvent entry,string? ownVersion=null)
+- CorrectionCandidates · method · L70-L80 — public List<Correction> CorrectionCandidates(string filter)
+- ValidateTarget · method · L81-L85 — void ValidateTarget(Correction target)
+- RequestRevisionSources · method · L86-L104 — public int RequestRevisionSources(IReadOnlyList<Correction> selected,bool authorized)=>Atomic(()=>
+- CancelRevision · method · L105-L111 — public void CancelRevision(RevisionRow snapshot)=>Atomic(()=>
+- InspectRevision · method · L112-L145 — public async Task<RevisionProof> InspectRevision(RevisionInput input,CancellationToken token=default)
+- RevisionVersion · method · L146-L147 — internal static string RevisionVersion(Correction t,string value,string digest,string cover)=>
+- ConfirmRevisions · method · L148-L173 — public async Task<int> ConfirmRevisions(IReadOnlyList<RevisionProof> selected,bool authorized,CancellationToken token=default)

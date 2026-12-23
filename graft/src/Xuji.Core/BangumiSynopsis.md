@@ -1,0 +1,21 @@
+# src/Xuji.Core/BangumiSynopsis.cs
+
+- IBangumiSynopsis · interface · L9-L11 — internal interface IBangumiSynopsis
+- LookupAsync · method · L10-L10 — Task<string> LookupAsync(int subject,int? episode,CancellationToken ct);
+- BangumiSynopsis · class · L13-L84 — public static partial class BangumiSynopsis
+- UploadEpisodeAsync · method · L16-L32 — internal static async Task<(string Text,string Note)> UploadEpisodeAsync(int subject,int episode,
+- ChineseSeasonText · method · L34-L39 — internal static string ChineseSeasonText(string? text)
+- SeasonAsync · method · L40-L44 — public static async Task<string> SeasonAsync(int subject,CancellationToken ct=default)
+- EpisodeAsync · method · L45-L45 — public static Task<string> EpisodeAsync(int subject,int episode,CancellationToken ct=default)=>LookupAsync(subject,episode,ct);
+- LookupAsync · method · L46-L54 — internal static async Task<string> LookupAsync(int subject,int? episode,CancellationToken ct)
+- PrefetchEpisodeAsync · method · L56-L63 — internal static async Task PrefetchEpisodeAsync(int subject,int episode,CancellationToken ct)
+- Clean · method · L65-L83 — internal static string Clean(string? text,int limit)
+- TrackingCalendar · class · L86-L216 — public static partial class TrackingCalendar
+- InterruptedSynopsis · method · L87-L95 — static bool InterruptedSynopsis(Exception error)=>error switch
+- UnavailableSynopsis · method · L97-L99 — static bool UnavailableSynopsis(Exception ex)=>ex is InvalidDataException {InnerException:HttpRequestException
+- ReadEpisode · method · L101-L169 — static async Task<string> ReadEpisode(HttpClient client,int subject,int episode,CancellationToken ct,
+- Synopsis · method · L170-L171 — internal static Task<string> Synopsis(HttpClient? client,int subject,int? episode,CancellationToken ct)=>
+- Synopsis · method · L173-L215 — internal static async Task<string> Synopsis(HttpClient client,int subject,int? episode,CancellationToken ct,
+- NativeCreator · class · L218-L229 — public sealed partial class NativeCreator
+- SeasonSummaryAsync · method · L220-L225 — internal async Task<string> SeasonSummaryAsync(int subject,CancellationToken ct)
+- SeasonBody · method · L226-L228 — internal static object SeasonBody(string title,string summary,string cover)=>new

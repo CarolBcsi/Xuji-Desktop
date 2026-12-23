@@ -1,0 +1,9 @@
+﻿<Application x:Class="Xuji.Desktop.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Xuji.Desktop"
+             >
+    <Application.Resources>
+        <ResourceDictionary Source="/Xuji.Desktop;component/WorkspaceTheme.xaml"/>
+    </Application.Resources>
+</Application>

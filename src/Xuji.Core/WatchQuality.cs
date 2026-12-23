@@ -1,0 +1,179 @@
+using System.Text;
+using System.Text.Json;
+
+namespace Xuji.Core;
+
+public sealed partial class Store {
+    enum WatchChange { None, Upgrade, Recover }
+    static bool MatchesWatch(WatchReceipt saved,string show,int season,int episode,int subject)=>
+        saved.Subject==subject&&subject>0&&saved.Gap is {Kind:WatchKind} gap&&saved.Route is {Attachment:false} r&&
+        (gap.Id,gap.Season,gap.Episode)==(show,season,episode)&&(r.Show,r.Season,r.Episode)==(show,season,episode)&&
+        gap.Site==r.Source&&!string.IsNullOrWhiteSpace(r.Source)&&!string.IsNullOrWhiteSpace(r.Title)&&
+        !string.IsNullOrWhiteSpace(saved.Line)&&saved.Source is {Length:>3} path&&char.IsAsciiLetter(path[0])&&
+        path[1]==':'&&path[2]==Path.DirectorySeparatorChar&&!path.AsSpan(2).Contains(':')&&!path.Contains('\0')&&saved.Size>0&&
+        saved.Digest is {Length:64}&&saved.Digest.All(char.IsAsciiHexDigit);
+
+    // NativeLibraryQueue owns an existing local render. The legacy intake
+    // would use the same destination and cannot overwrite or adopt that file.
+    // This is a scheduling hint only. VerifyLocal still checks both videos
+    // before publication, including their actual bytes and resolution.
+    string? WatchOutputStatus(WatchReceipt saved,ShowRow owner){
+        if(!MainLibrary||!MediaLibraryPaths.Enabled||saved.RepairOf!=null)return null;
+        var r=saved.Route;
+        string label=$"{owner.Site} 第 {r.Episode} 话 · ";
+        try{
+            var paths=MediaLibraryPaths.Read();
+            var title=ManualName(owner);
+            var output=MediaLibraryPaths.EpisodePath(paths.Output,title,r.Episode);
+            if(saved.Source!=MediaLibraryPaths.EpisodePath(paths.Download,title,r.Episode))
+                return Path.Exists(output)?label+"同集已有成片，原片路径与当前目录不符，请核对。":null;
+            if(!LocalEpisodeRender.Occupied(saved.Source,output))return null;
+            var evidence=LocalEpisodeRender.Read(saved.Source,output,out var issue);
+            if(issue!=null)return label+issue;
+            if(evidence==null||evidence.SourceHash!=saved.Digest)
+                return label+"同集文件或排片凭据不完整、已变化，请核对，已保留原文件。";
+            if(LocalProgrammeQuality.Issue(output) is {} problem)return label+"成片"+problem;
+            var file=new FileInfo(saved.Source);
+            var raw=new LocalEpisodeFile(owner.Id,r.Episode,saved.Source,file.Length,file.LastWriteTimeUtc);
+            if(!LocalProgrammeQuality.TryGet(saved.Source,out int width,out int height)||!ProgrammeQuality.MeetsMinimum(width,height)||
+               !AutomaticEligible(LibraryCaption(raw,owner,r.Season,saved.Subject,evidence.SourceHash))||
+               !WatchRouteAllowed(r,saved.Subject)||owner.Season==""||
+               !NativeAutoSlot.Preview(this).Contains((owner.Id,saved.Subject,owner.Season)))
+                return label+"已有排片记录，原片、简中线路或合集绑定待核对。";
+            return label+"已有本地成片，由本地排片队列核对，不重复收件。";
+        }catch(Exception ex)when(ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException){
+            return label+"无法核实本地成片或排片凭据，请核对媒体目录。";
+        }
+    }
+
+    // Only upgrade a file the app received, before it has been consumed by a
+    // render or intake job. A user's unrelated file is never a replacement target.
+    async Task<bool> NeedsWatchUpgrade(WatchReceipt saved,CancellationToken ct)=>
+        await WatchChangeFor(saved,ct).ConfigureAwait(false)!=WatchChange.None;
+    async Task<WatchChange> WatchChangeFor(WatchReceipt saved,CancellationToken ct){
+        if(!MainLibrary||!MediaLibraryPaths.Enabled||saved.Route is not {} r||string.IsNullOrWhiteSpace(r.Show)||
+           !MatchesWatch(saved,r.Show,r.Season,r.Episode,BangumiFor(r.Show)??0))return WatchChange.None;
+        var paths=MediaLibraryPaths.Read();
+        var owner=ShelfShow(r.Show,r.Season);
+        var name=ManualName(owner);
+        if(saved.Source!=MediaLibraryPaths.EpisodePath(paths.Download,name,r.Episode)||
+           ConfiguredEncoder() is not {} encoder)return WatchChange.None;
+        var file=new FileInfo(saved.Source);
+        if(file.Exists){
+            if(file.Length!=saved.Size)return WatchChange.None;
+            if(!LocalProgrammeQuality.TryGet(saved.Source,out var w,out var h)){
+                var media=await LocalProgrammeQuality.ProbeAsync(saved.Source,encoder,ct).ConfigureAwait(false);
+                w=media.Width;h=media.Height;
+            }
+            if(ProgrammeQuality.MeetsMinimum(w,h))return WatchChange.None;
+        }else if(!CanRecoverWatch(saved,owner,paths,ct))return WatchChange.None;
+        if(LocalEpisodeRender.Occupied(saved.Source,MediaLibraryPaths.EpisodePath(paths.Output,name,r.Episode)))return WatchChange.None;
+        using var cmd=Cmd("SELECT 1 FROM watch_play WHERE show=$0 AND season=$1 AND episode=$2 AND intake IS NULL",r.Show,r.Season,r.Episode);
+        return cmd.ExecuteScalar()==null?WatchChange.None:file.Exists?WatchChange.Upgrade:WatchChange.Recover;
+    }
+
+    // A missing file has no bytes to compare. Require the original map, subject,
+    // line and library slot, and reject evidence that another job used the slot.
+    bool CanRecoverWatch(WatchReceipt saved,ShowRow owner,MediaFolders paths,CancellationToken ct){
+        var r=saved.Route;
+        int ep=r.Episode;
+        if(Control().Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare||saved.RepairOf!=null||
+           saved.Gap.FirstSeen==default||saved.Gap.FirstSeen>DateTimeOffset.UtcNow||r.Original<=0||
+           string.IsNullOrWhiteSpace(r.Revision)||string.IsNullOrWhiteSpace(r.Line)||Path.Exists(saved.Source)||
+           Path.Exists(saved.Source+".download.json")||ReadRepair(r.Show,r.Season,ep)!=null||
+           ReadVerifiedPublished(r.Show,r.Season,ep)||PriorArrival(r.Show,r.Season,ep)!=null||
+           !WatchRouteAllowed(r,saved.Subject)||PlaybackLineBlocklist.Listed(r.Source,saved.Line)||
+           !AutomaticEligible(PlaybackMark(r,saved.Line))||ReadWatch(r.Show,r.Season,ep)!=saved)return false;
+        if(MigrationTable("render_jobs")){
+            using var q=Cmd("SELECT 1 FROM render_jobs WHERE source=$0 COLLATE NOCASE OR source_hash=$1 LIMIT 1",saved.Source,saved.Digest);
+            if(q.ExecuteScalar()!=null)return false;
+        }
+        if(MigrationTable("local_intake")){
+            using var q=Cmd("""
+                SELECT 1 FROM local_intake WHERE (show_id=$0 AND season=$1 AND episode=$2)
+                OR source=$3 COLLATE NOCASE OR local_file=$3 COLLATE NOCASE OR digest=$4 LIMIT 1
+                """,r.Show,r.Season,ep,saved.Source,saved.Digest);
+            if(q.ExecuteScalar()!=null)return false;
+        }
+
+        var aliases=string.IsNullOrWhiteSpace(owner.Aliases)?"{}":owner.Aliases;
+        var titles=new[]{owner.Site,owner.Local}.Concat(AliasNames(aliases)).Concat(AliasNames(aliases,"localAliases"))
+            .Where(x=>!string.IsNullOrWhiteSpace(x)).ToArray();
+        var names=new NativeAlias.Names(owner.Site,titles);
+        bool SameEpisode(string title){
+            var text=title.Normalize(NormalizationForm.FormKC);
+            var labels=NativeOrder.Labels.Matches(text);
+            return labels.Count==1&&NativeOrder.TryNumber(labels[0],out int n)&&n==ep&&names.Exact(NativeOrder.Labels.Replace(text,"").Trim());
+        }
+        if(CurrentPublicIndex()?.Directory.Videos.Any(v=>SameEpisode(v.Title))==true)return false;
+        if(MigrationTable("native_posts")){
+            using var q=Cmd("SELECT season,title FROM native_posts WHERE ep=$0",ep);
+            using var row=q.ExecuteReader();
+            while(row.Read())if(row.GetInt64(0).ToString(System.Globalization.CultureInfo.InvariantCulture)==owner.Season||
+                SameEpisode(row.GetString(1)))return false;
+        }
+        // The general inventory omits small, ambiguous and zero-byte media.
+        // Here even those files must be left alone, including alternate padding.
+        static string Key(string title)=>string.Concat(title.Normalize(NormalizationForm.FormKC).Where(c=>!char.IsWhiteSpace(c)));
+        var keys=titles.Select(t=>Key(MediaLibraryPaths.Title(t))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach(string root in new[]{paths.Download,paths.Output}){
+            var folders=Directory.EnumerateDirectories(root).Where(dir=>keys.Contains(Key(Path.GetFileName(dir)))||
+                Path.GetFileName(dir)==".待移出_已上传B站").Prepend(root);
+            foreach(string dir in folders){
+                ct.ThrowIfCancellationRequested();
+                foreach(string path in Directory.EnumerateFiles(ShelfFiles.Folder(dir))){
+                    ct.ThrowIfCancellationRequested();
+                    if(LocalEpisodeIndex.Episode(path,out var title)==ep&&keys.Contains(Key(title)))return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    async Task UpgradeWatch(WatchReceipt prior,WatchReceipt next,string staged,string encoder,Action guard,CancellationToken ct){
+        var route=next.Route;
+        var dest=next.Source;
+        if(dest!=prior.Source||prior.Subject!=next.Subject||prior.Route.Show!=route.Show||
+            prior.Route.Season!=route.Season||prior.Route.Episode!=route.Episode||
+            await WatchChangeFor(prior,ct).ConfigureAwait(false)!=WatchChange.Upgrade)
+            throw new InvalidDataException("原片与接收记录已变化，未覆盖。");
+        using var original=new FileStream(CheckedShelfFile(dest),FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+        if(original.Length!=prior.Size||await MirrorHash(original,ct).ConfigureAwait(false)!=prior.Digest)
+            throw new InvalidDataException("原片已由用户更改，未替换。");
+        var oldMedia=await LocalProgrammeQuality.ProbeAsync(dest,encoder,ct,true).ConfigureAwait(false);
+        var newMedia=await LocalProgrammeQuality.ProbeAsync(staged,encoder,ct,true).ConfigureAwait(false);
+        ProgrammeQuality.Require(newMedia.Width,newMedia.Height);
+        if(ProgrammeQuality.MeetsMinimum(oldMedia.Width,oldMedia.Height)||Math.Abs(newMedia.Duration-oldMedia.Duration)>8)
+            throw new InvalidDataException("原片已经合格或新旧片长不一致，未替换。");
+        string old=staged+"."+Guid.NewGuid().ToString("N")+".previous";
+        bool moved=false;
+        try{
+            Atomic(()=>{
+                guard();
+                if(ReadWatch(route.Show,route.Season,route.Episode)!=prior)
+                    throw new InvalidOperationException("接收记录已变化，未覆盖。");
+                var paths=MediaLibraryPaths.Read();
+                var owner=ShelfShow(route.Show,route.Season);
+                var name=string.IsNullOrWhiteSpace(owner.Local)?owner.Site:owner.Local;
+                if(MediaLibraryPaths.EpisodePath(paths.Download,name,route.Episode)!=dest||
+                   LocalEpisodeRender.Occupied(dest,MediaLibraryPaths.EpisodePath(paths.Output,name,route.Episode)))
+                    throw new InvalidOperationException("目录变化或已有成片，保留原片。");
+                using var update=Cmd("UPDATE watch_play SET receipt=$0 WHERE show=$1 AND season=$2 AND episode=$3 AND intake IS NULL",
+                    JsonSerializer.Serialize(next),route.Show,route.Season,route.Episode);
+                if(update.ExecuteNonQuery()!=1)throw new InvalidOperationException("已有接收任务，保留原片。");
+                Exec("DELETE FROM watch_retry WHERE show=$0 AND season=$1 AND episode=$2",route.Show,route.Season,route.Episode);
+                Event("WATCH_UPGRADE",$"{route.Title} 第 {route.Episode} 话 · {oldMedia.Width}×{oldMedia.Height} → {newMedia.Width}×{newMedia.Height} · {next.Line}");
+                MediaEngine.RejectLinks(dest);
+                File.Replace(staged,dest,old,true);
+                moved=true;
+                return true;
+            });
+        }catch{
+            if(moved){original.Dispose();File.Replace(old,dest,null,true);}
+            throw;
+        }
+        original.Dispose();
+        LocalProgrammeQuality.Remember(dest,newMedia.Width,newMedia.Height);
+        File.Delete(old);
+    }
+}

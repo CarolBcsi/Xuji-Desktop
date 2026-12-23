@@ -1,0 +1,30 @@
+[
+  {
+    "weekday": {
+      "id": 3
+    },
+    "items": [
+      {
+        "id": 400001,
+        "type": 2,
+        "name": "Star Harbor",
+        "name_cn": "星港",
+        "air_date": "2026-04-01"
+      }
+    ]
+  },
+  {
+    "weekday": {
+      "id": 7
+    },
+    "items": [
+      {
+        "id": 400002,
+        "type": 2,
+        "name": "Cloud Sail",
+        "name_cn": "云帆",
+        "air_date": "2026-04-05"
+      }
+    ]
+  }
+]

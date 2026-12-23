@@ -1,0 +1,30 @@
+# src/Xuji.Core/PublicVodShelf.cs
+
+- PublicVodShelf · class · L7-L186 — internal static class PublicVodShelf
+- Home · variable · L8-L8 — static string Home=>Path.Combine(Path.GetDirectoryName(RuntimePaths.Data)!,"简中番集库");
+- Root · method · L9-L14 — internal static string Root(string show,int subject,int season)
+- LocalEpisodes · method · L15-L76 — internal static int[] LocalEpisodes(string show,int subject,int season,CancellationToken ct=default)
+- VodReceipt · class · L77-L80 — internal sealed record VodReceipt(PublicVodTarget? Target,string? Source,string Show,int Subject,int Season,
+- LocalName · variable · L79-L79 — public string? LocalName{get;init;}
+- Work · method · L81-L81 — static string Work(string root,string legacy)=>Path.Combine(root,".序集工作区","手动接收",Path.GetFileName(legacy));
+- Original · class · L82-L82 — sealed record Original(string Name,string Linkage,long Bytes,string Digest);
+- Plan · class · L83-L185 — internal sealed class Plan
+- Name · variable · L87-L87 — public string? Name{get;}
+- Cache · variable · L88-L88 — public string Cache{get;}
+- Output · variable · L89-L89 — public string Output{get;}
+- Receipt · variable · L90-L90 — public string Receipt{get;}
+- Raw · variable · L91-L91 — public string? Raw{get;}
+- RawProof · variable · L92-L92 — string RawProof=>Path.Combine(Cache,"original.json");
+- Plan · method · L93-L111 — internal Plan(MediaFolders? paths,string show,int subject,int season,int ep,string name,object binding)
+- Check · method · L112-L115 — public void Check()
+- PrepareOutput · method · L116-L129 — public void PrepareOutput()
+- Acquire · method · L130-L174 — public async Task<string> Acquire(Func<string,Task<string>> download,Action guard,CancellationToken ct,string encoder)
+- Stage · method · L175-L178 — public Task<string> Stage(string path,string encoder,CancellationToken ct,(string Path,string? Digest)? tail=null)
+- Publish · method · L179-L184 — public void Publish(string rendered,VodReceipt data)
+- Store · class · L188-L302 — public sealed partial class Store
+- ManualFolders · method · L189-L194 — internal MediaFolders? ManualFolders(string? folder=null)
+- ManualName · method · L195-L195 — internal static string ManualName(ShowRow owner)=>string.IsNullOrWhiteSpace(owner.Local)?owner.Site:owner.Local;
+- AniChName · method · L196-L199 — internal string AniChName(string title)
+- ActiveCatalogPriority · method · L200-L204 — internal static HashSet<string> ActiveCatalogPriority(IEnumerable<SourceProvider> prior,IEnumerable<string> held)
+- ReceivePublicVodAsync · method · L205-L209 — public async Task<string> ReceivePublicVodAsync(string folder,IProgress<string>? progress,CancellationToken token)
+- ReceiveVod · method · L211-L301 — async Task<string?> ReceiveVod(string folder,IProgress<string>? progress,CancellationToken token,bool auto)

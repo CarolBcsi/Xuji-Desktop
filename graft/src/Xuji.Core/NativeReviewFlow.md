@@ -1,0 +1,40 @@
+# src/Xuji.Core/NativeReviewFlow.cs
+
+- NativeRevisionInput · class · L6-L6 — internal sealed record NativeRevisionInput(string File,int Width,int Height,string? Digest=null);
+- NativeReview · class · L8-L107 — public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,string Bvid,string Title,
+- Input · variable · L10-L11 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- Replaces · variable · L12-L13 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- Edit · variable · L14-L15 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- RestartAid · variable · L16-L17 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+- Split · variable · L18-L19 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- PartList · variable · L20-L21 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- BeforeRestart · variable · L22-L23 — [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+- FinalSubmission · variable · L29-L29 — public bool FinalSubmission=>Action==Final;
+- CanEdit · variable · L30-L32 — public bool CanEdit=>Action==ReplacedAction?Attempt==-1&&!Passed&&Edit==null&&Aid>0&&RestartAid==Aid&&!PlatformHold(Reason):
+- Restricted · variable · L33-L33 — public bool Restricted=>Passed&&Action is First or Second;
+- CanSubmitRevision · variable · L34-L34 — public bool CanSubmitRevision=>CanEdit&&!Restricted;
+- LegacyFinalReceipt · variable · L35-L36 — internal bool LegacyFinalReceipt=>FinalSubmission&&!Passed&&Attempt==2&&Edit==null&&
+- CanSubmitLinked · variable · L37-L38 — internal bool CanSubmitLinked=>Restricted&&Action==Second&&CanEdit&&Edit is {Phase:NativeTrafficEdit.Alternate} edit&&
+- TrafficAffected · method · L41-L46 — public static bool TrafficAffected(int state,string reason)
+- Tail · variable · L47-L48 — public string Tail=>Split!=null&&Action==ReplacedAction?AutoTailSettings.DefaultName(Split.Tail):
+- Summary · variable · L49-L50 — public string Summary=>Restricted&&Replaces?.Kind==NativeTrafficEdit.Linked?"修订后仍限流 · 停止追加":
+- OutputFolder · method · L51-L62 — internal static string OutputFolder(string source,string tail)
+- PlatformHold · method · L71-L71 — internal static bool PlatformHold(string? reason)=>!string.IsNullOrEmpty(reason)&&BlockedReasons.Any(reason.Contains);
+- SexualReason · method · L72-L72 — internal static bool SexualReason(string? reason)=>!string.IsNullOrEmpty(reason)&&SexualReasons.Any(reason.Contains);
+- NormalReturn · method · L73-L73 — internal static bool NormalReturn(string? reason)=>!SexualReason(reason)&&!PlatformHold(reason);
+- NeedsFocusedRecheck · method · L74-L77 — internal static bool NeedsFocusedRecheck(NativePost post,NativeReview? review,DirectoryVideo video)=>
+- Observe · method · L78-L106 — internal NativeReview Observe(int state,string reason)
+- Store · class · L109-L305 — public sealed partial class Store
+- ReviewTables · method · L110-L116 — void ReviewTables()=>Exec("""
+- NativeReviews · method · L117-L124 — public NativeReview[] NativeReviews(long uid)
+- WriteReview · method · L125-L128 — void WriteReview(NativeReview value)=>Exec("""
+- StoppedEpisodes · method · L132-L136 — internal static int[] StoppedEpisodes(IEnumerable<NativeReview> newestFirst)=>
+- StopUpload · method · L137-L137 — internal static bool StopUpload(IEnumerable<NativeReview> newestFirst)=>StoppedEpisodes(newestFirst).Length==3;
+- ReviewCandidates · method · L139-L146 — internal NativeReview[] ReviewCandidates(long uid,IReadOnlySet<(long Collection,int Episode)> allowed)
+- ObserveReviews · method · L148-L207 — internal void ObserveReviews(long uid,CreatorDirectory directory,NativePost? confirmed=null,bool previouslyPublic=false,
+- ReviewSource · method · L208-L227 — internal IntakeJob? ReviewSource(NativeReview row)
+- NextRestrictedDraft · method · L228-L238 — internal void NextRestrictedDraft(NativeReview prior,CreatorDirectory directory)=>Atomic(()=>
+- SaveRevision · method · L239-L245 — internal void SaveRevision(NativeReview prior,CutResult file,string? sourceDigest=null)=>Atomic(()=>
+- ArchivePrevious · method · L246-L283 — internal void ArchivePrevious(NativeReview prior,NativePost next,NativeAutoSlot? linked=null)
+- CancelRevisionTransfer · method · L284-L297 — internal void CancelRevisionTransfer(NativePost pending,NativeReview prior)=>Atomic(()=>
+- RevisionDirectory · method · L298-L304 — internal CreatorDirectory RevisionDirectory(long uid,CreatorDirectory directory,long season)

@@ -1,0 +1,23 @@
+# src/Xuji.Core/ShelfSchedule.cs
+
+- ShelfSchedule · class · L5-L6 — public sealed record ShelfSchedule(long Id,SourceCandidate Hit,string File,string Line,int Offset,
+- Store · class · L8-L222 — public sealed partial class Store
+- InitShelfWatch · method · L11-L21 — void InitShelfWatch()=>Exec("""
+- DecodeEpisodeSnapshot · method · L22-L33 — public static EpisodePack DecodeEpisodeSnapshot(SourceCandidate hit,string raw)
+- ReadPack · method · L34-L38 — static FeedReport ReadPack(SourceCandidate hit,string file,string line,int offset,CancellationToken token)
+- CurrentChoice · method · L39-L44 — void CurrentChoice(SourceCandidate hit)
+- PreviewPack · method · L45-L48 — public FeedReport PreviewPack(SourceCandidate hit,string file,string line,int offset)
+- PackDigest · method · L49-L51 — public static string PackDigest(FeedReport report)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+- SamePreview · method · L52-L54 — static void SamePreview(FeedReport report,string expected)
+- CurrentPack · method · L55-L61 — (string Revision,int[] Episodes) CurrentPack(SourceCandidate hit)
+- PackLine · method · L62-L67 — (string Work,string Line,int Shift)? PackLine(string revision)
+- SavePack · method · L68-L86 — FeedReport SavePack(SourceCandidate hit,string line,int offset,FeedReport report,bool scheduled,int? repairAdded=null)
+- ApplyPack · method · L87-L97 — public FeedReport ApplyPack(SourceCandidate hit,string file,string line,int offset,string expectedDigest,long? expectedGeneration=null)
+- CheckPlan · method · L98-L109 — int CheckPlan(SourceCandidate hit,int weekday,long generation)
+- ArmShelf · method · L110-L115 — public long ArmShelf(SourceCandidate hit,string file,string line,int offset,int weekday,int hour,int minute,long generation,string expectedDigest)
+- ArmPlan · method · L116-L133 — long ArmPlan(SourceCandidate hit,string file,string line,int offset,int weekday,int hour,int minute,long generation,FeedReport report)
+- ShelfSchedules · method · L134-L134 — public ShelfSchedule[] ShelfSchedules()=>ReadPlans(DateTimeOffset.UtcNow,false);
+- ReadPlans · method · L135-L155 — ShelfSchedule[] ReadPlans(DateTimeOffset now,bool activeOnly)
+- CancelShelf · method · L156-L156 — public bool CancelShelf(long id)=>Atomic(()=>CancelShelfCore(id));
+- CancelShelfCore · method · L157-L162 — bool CancelShelfCore(long id)
+- PollShelf · method · L163-L221 — public bool PollShelf(DateTimeOffset now,long generation,CancellationToken token=default)

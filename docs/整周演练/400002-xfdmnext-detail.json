@@ -1,0 +1,30 @@
+{
+  "work": "410002",
+  "title": "云帆",
+  "season": 1,
+  "payload": {
+    "id": "410002",
+    "title": "云帆",
+    "sources": [
+      {
+        "name": "简中",
+        "episodes": [
+          {
+            "title": "第1集"
+          },
+          {
+            "title": "第3集"
+          }
+        ]
+      },
+      {
+        "name": "原声",
+        "episodes": [
+          {
+            "title": "第2集"
+          }
+        ]
+      }
+    ]
+  }
+}

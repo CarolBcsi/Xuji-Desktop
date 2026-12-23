@@ -1,0 +1,26 @@
+# src/Xuji.Core/WatchDownloads.cs
+
+- Store · class · L7-L526 — public sealed partial class Store
+- WatchSupported · method · L10-L10 — public static bool WatchSupported(string source)=>source=="AniCh"||source==PublicIndexSource||SupportsPlayPage(source);
+- WatchHost · method · L11-L12 — static string WatchHost(SourceRoute route)=>route.Source=="AniCh"?AniChWatchHost:
+- AutoLine · method · L13-L14 — static bool AutoLine(string source,EditionMark mark)=>RepairSource(source)?
+- TimingReference · method · L15-L16 — static bool TimingReference(string source,EditionMark mark)=>!mark.Extra&&
+- WatchReceipt · class · L17-L19 — sealed record WatchReceipt(DiscoveryEpisode Gap,int Subject,SourceRoute Route,string Source,string Digest,long Size,string Line)
+- RepairOf · variable · L18-L18 — public string? RepairOf{get;init;}
+- InitWatchReceipts · method · L21-L28 — void InitWatchReceipts()=>Exec("""
+- ReadWatch · method · L29-L38 — WatchReceipt? ReadWatch(string show,int season,int episode,long? intake=null)
+- KnownArrivalGap · method · L39-L40 — bool KnownArrivalGap(DiscoveryEpisode gap)=>gap.Kind==WatchKind?
+- WatchRouteAllowed · method · L42-L54 — bool WatchRouteAllowed(SourceRoute route,int subject,bool timingOnly=false)
+- WatchGapOpen · method · L55-L58 — bool WatchGapOpen(DiscoveryEpisode gap)=>ReadWatch(gap.Id,gap.Season,gap.Episode) is {RepairOf:null} saved&&saved.Gap==gap&&
+- WatchLineBlocked · method · L59-L60 — bool WatchLineBlocked(IntakeJob job)=>
+- WatchPlayVerified · method · L61-L64 — internal bool WatchPlayVerified(IntakeJob job,SourceRoute route,int subject)=>
+- BindWatchSources · method · L66-L116 — internal async Task BindWatchSources(string show,int season,Action guard,IProgress<string>? progress,CancellationToken ct,
+- WatchPlan · method · L118-L215 — async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing)> WatchPlan(Action<string> waiting,
+- ProofHasRoute · method · L217-L218 — static bool ProofHasRoute(TrackProof proof,SourceRoute route)=>proof.Sites.Any(s=>s.Provider==route.Provider&&
+- WatchDownloadAsync · method · L220-L221 — public Task<string> WatchDownloadAsync(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,
+- WatchDownloadCore · method · L222-L273 — internal async Task<string> WatchDownloadCore(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,CancellationToken ct,
+- WatchFailure · method · L274-L275 — static bool WatchFailure(Exception e)=>e is InvalidOperationException or InvalidDataException or IOException or
+- WatchDenied · method · L276-L277 — static bool WatchDenied(string message)=>new[]{"验证","拒绝访问","站点拒绝","限流","HTTP 401","HTTP 403","HTTP 407",
+- WatchHold · method · L278-L289 — internal static bool WatchHold(Exception e)
+- WatchReason · method · L290-L308 — internal static string WatchReason(Exception e)
+- ReceiveWatch · method · L310-L525 — async Task<string> ReceiveWatch(WatchOption choice,string tail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,

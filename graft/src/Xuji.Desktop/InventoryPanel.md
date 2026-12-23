@@ -1,0 +1,30 @@
+# src/Xuji.Desktop/InventoryPanel.cs
+
+- MainWindow · class · L8-L285 — public partial class MainWindow
+- ExportAssets · method · L21-L38 — async void ExportAssets(object sender,RoutedEventArgs e)
+- InventoryLoaded · method · L40-L43 — void InventoryLoaded(object sender,RoutedEventArgs e)
+- LoadInventoryFolders · method · L44-L77 — async void LoadInventoryFolders()
+- AssetFolders · method · L78-L85 — void AssetFolders(List<string> list)
+- AssetControls · method · L86-L122 — void AssetControls()
+- AssetSelectionChanged · method · L123-L123 — void AssetSelectionChanged(object sender,SelectionChangedEventArgs e)=>AssetControls();
+- ConfirmAssets · method · L124-L124 — void ConfirmAssets(object sender,RoutedEventArgs e)=>AssetControls();
+- ToggleAssetRow · method · L125-L130 — void ToggleAssetRow(object sender,MouseButtonEventArgs e)
+- SelectVisibleAssets · method · L131-L131 — void SelectVisibleAssets(object sender,RoutedEventArgs e)=>AssetRows.SelectAll();
+- DeselectAssets · method · L132-L132 — void DeselectAssets(object sender,RoutedEventArgs e)=>AssetRows.UnselectAll();
+- FilterAssets · method · L133-L140 — void FilterAssets(object sender,RoutedEventArgs e)
+- StopScan · method · L141-L145 — void StopScan(object sender,RoutedEventArgs e)
+- DismissAssetPlan · method · L146-L150 — void DismissAssetPlan()
+- RunAssetOperation · method · L151-L176 — async Task RunAssetOperation(string message,Func<CancellationToken,Task> operation,bool mayHaveWritten=false)
+- ScanAssets · method · L177-L182 — async void ScanAssets(object sender,RoutedEventArgs e)
+- ScanAssetFolder · method · L184-L184 — public Task ScanAssetFolder(string folder)=>RunAssetOperation("正在只读盘点当前目录…",token=>LoadAssets(folder,false,token,""));
+- OpenAssetWorkspace · method · L185-L188 — async void OpenAssetWorkspace(object sender,RoutedEventArgs e)
+- LoadAssets · method · L189-L226 — async Task LoadAssets(string folder,bool copy,CancellationToken token,string note)
+- SelectedAssets · method · L227-L227 — string[] SelectedAssets()=>AssetRows.SelectedItems.Cast<AssetPreview>().Select(x=>x.Name).ToArray();
+- CopySelectedAssets · method · L228-L238 — async void CopySelectedAssets(object sender,RoutedEventArgs e)
+- PreviewAssetRename · method · L239-L239 — async void PreviewAssetRename(object sender,RoutedEventArgs e)=>await PrepareAssetPlan(false,false);
+- PreviewAssetQuarantine · method · L240-L240 — async void PreviewAssetQuarantine(object sender,RoutedEventArgs e)=>await PrepareAssetPlan(true,false);
+- PreviewAssetUndo · method · L241-L241 — async void PreviewAssetUndo(object sender,RoutedEventArgs e)=>await PrepareAssetPlan(false,true);
+- PrepareAssetPlan · method · L242-L263 — async Task PrepareAssetPlan(bool quarantine,bool undo)
+- AssetPlanSelectionChanged · method · L264-L268 — void AssetPlanSelectionChanged(object sender,SelectionChangedEventArgs e)
+- CancelAssetPreview · method · L269-L272 — void CancelAssetPreview(object sender,RoutedEventArgs e)
+- ApplySelectedAssets · method · L273-L284 — async void ApplySelectedAssets(object sender,RoutedEventArgs e)

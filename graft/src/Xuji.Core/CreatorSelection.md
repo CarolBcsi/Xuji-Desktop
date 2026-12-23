@@ -1,0 +1,23 @@
+# src/Xuji.Core/CreatorSelection.cs
+
+- CreatorQueueItem · class · L5-L22 — public sealed record CreatorQueueItem(
+- Fresh · variable · L13-L13 — [JsonIgnore] internal CreatorFreshProof? Fresh {get;init;}
+- Revision · variable · L14-L14 — [JsonIgnore] internal NativeReview? Revision {get;init;}
+- Parts · variable · L15-L15 — [JsonIgnore] internal EpisodePart[]? Parts {get;init;}
+- PartOrigins · variable · L16-L16 — [JsonIgnore] internal CreatorQueueItem[]? PartOrigins {get;init;}
+- BatchGate · variable · L17-L17 — [JsonIgnore] internal PostingBatchGate? BatchGate {get;init;}
+- LinkedGrant · variable · L18-L18 — [JsonIgnore] internal NativeAutoSlot? LinkedGrant {get;init;}
+- ContinuousReview · variable · L19-L19 — [JsonIgnore] internal (NativeAutoSlot Grant,NativePost[] Accepted)? ContinuousReview {get;init;}
+- FreshSha256 · variable · L20-L20 — [JsonIgnore] public string? FreshSha256=>Fresh?.Digest;
+- FreshRenderId · variable · L21-L21 — [JsonIgnore] public long? FreshRenderId=>Fresh?.Render;
+- CreatorQueueIndex · class · L24-L24 — public sealed record CreatorQueueIndex(CreatorQueueItem[] Items);
+- CreatorPick · class · L25-L32 — public sealed record CreatorPick(CreatorQueueItem? Next, string Basis, int Eligible, Dictionary<string,int> Excluded)
+- Kind · variable · L26-L26 — public string Kind {get;init;}="";
+- Choices · variable · L28-L28 — [JsonIgnore] internal CreatorQueueItem[] Choices {get;init;}=[];
+- ParkedChoices · variable · L29-L29 — [JsonIgnore] internal CreatorQueueItem[] ParkedChoices {get;init;}=[];
+- ExcludedByIndex · variable · L30-L30 — [JsonIgnore] internal Dictionary<int,string> ExcludedByIndex {get;init;}=[];
+- PriorityReasonsByIndex · variable · L31-L31 — [JsonIgnore] internal Dictionary<int,string> PriorityReasonsByIndex {get;init;}=[];
+- CreatorSelection · class · L38-L201 — public static class CreatorSelection
+- Pick · method · L40-L174 — public static CreatorPick Pick(CreatorQueueIndex index, TitlePlan[] plans, TitlePrior[] history,
+- FileKey · method · L176-L181 — static string FileKey(string? file)
+- Usable · method · L183-L200 — static bool Usable(string full, string title)

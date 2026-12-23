@@ -1,0 +1,25 @@
+# src/Xuji.Desktop/EditionWindow.cs
+
+- EditionWindow · class · L10-L209 — public sealed class EditionWindow : Window
+- Btn · method · L31-L32 — static Button Btn(string key,string text)=>new(){Name="Edition47"+key,Content=text,
+- Note · method · L33-L33 — static TextBlock Note(string key)=>new(){Name="Edition47"+key,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,4)};
+- Choice · method · L34-L35 — static ComboBox Choice(string key,params string[] options)=>new(){Name="Edition47"+key,ItemsSource=options,
+- Label · method · L36-L36 — static TextBlock Label(string text)=>new(){Text=text,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,6,0)};
+- Readable · method · L37-L38 — static ScrollViewer Readable(TextBlock text,double height)=>new(){Content=text,MaxHeight=height,
+- Caption · class · L39-L43 — sealed class Caption(Func<EditionRow,string> format):IValueConverter
+- Convert · method · L40-L41 — public object Convert(object value,Type targetType,object parameter,CultureInfo culture)=>
+- ConvertBack · method · L42-L42 — public object ConvertBack(object value,Type targetType,object parameter,CultureInfo culture)=>Binding.DoNothing;
+- Column · method · L44-L51 — void Column(string title,int width,Func<EditionRow,string> format)
+- Rule · method · L52-L52 — static string Rule(string language,bool exclude)=>language+(exclude?" · 排除非正片":" · 不限片型");
+- Decision · method · L53-L53 — static string Decision(EditionRow row)=>!row.Eligible?"被排除":row.Winner?"选中":"备选";
+- Line · method · L54-L54 — static string Line(EditionRow row)=>string.IsNullOrWhiteSpace(row.Line)?"—":row.Line;
+- EditionWindow · method · L56-L104 — public EditionWindow(string show,int season)
+- Buttons · method · L105-L113 — void Buttons()
+- SetDraft · method · L114-L118 — void SetDraft(string choice,bool exclude)
+- DraftChanged · method · L119-L125 — void DraftChanged()
+- Describe · method · L126-L129 — void Describe()
+- Display · method · L130-L150 — void Display(bool all=false)
+- Run · method · L151-L162 — async void Run(Func<CancellationToken,Task> action)
+- Reload · method · L163-L178 — async Task Reload(CancellationToken token)
+- Preview · method · L179-L195 — async Task Preview(CancellationToken token)
+- Save · method · L196-L208 — async Task Save(EditionReview approved,CancellationToken token)

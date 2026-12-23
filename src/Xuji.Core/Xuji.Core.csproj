@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.0" />
+    <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XujiRelease)' != ''">
+    <AssemblyMetadata Include="XujiInstalledVersion" Value="$(XujiRelease)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(XujiStudioSeedSha)' != ''">
+    <AssemblyMetadata Include="XujiStudioSeedSha" Value="$(XujiStudioSeedSha)" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="BuiltinFlowDirectory.json" LogicalName="Xuji.BuiltinFlowDirectory.json" />
+    <EmbeddedResource Include="FlowRules/*.json" LogicalName="Xuji.Flow.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="SeasonSynopses.json" LogicalName="Xuji.Chinese.SeasonSynopses.json" />
+    <EmbeddedResource Include="../../docs/整周演练/*.json;LabSamples/*.mp4" LogicalName="Xuji.Lab.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
+

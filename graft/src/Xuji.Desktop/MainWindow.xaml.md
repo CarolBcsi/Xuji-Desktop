@@ -1,0 +1,46 @@
+# src/Xuji.Desktop/MainWindow.xaml.cs
+
+- MainWindow · class · L10-L271 — public partial class MainWindow : Window
+- WatchStudio · method · L11-L11 — void WatchStudio(object sender,RoutedEventArgs e)=>ShowWatchLibrary();
+- OpenAniCh · method · L12-L12 — void OpenAniCh(object sender,RoutedEventArgs e)=>Studio(()=>new AniChWindow());
+- ShowSources · method · L13-L13 — internal void ShowSources()=>NavigatePage("多源追番与自动下载");
+- OpenCut · method · L14-L14 — void OpenCut(object sender,RoutedEventArgs e)=>Studio(()=>new CreatorCutWindow());
+- OpenCatalog · method · L15-L15 — void OpenCatalog(object sender,RoutedEventArgs e)=>Studio(()=>new CreatorInventoryWindow());
+- OpenTitles · method · L16-L16 — void OpenTitles(object sender,RoutedEventArgs e)=>Studio(()=>new CreatorTitleWindow());
+- GoCreator · method · L17-L17 — void GoCreator(object sender,RoutedEventArgs e)=>ShowCreator();
+- EnsureCreator · method · L18-L29 — CreatorWorkspace EnsureCreator(PostDraft? draft=null)
+- ShowCreator · method · L30-L32 — internal void ShowCreator(PostDraft? draft=null)
+- LoginStudio · method · L33-L36 — async void LoginStudio(object sender,RoutedEventArgs e)
+- RestoreStudioLogin · method · L37-L42 — async void RestoreStudioLogin(object sender,RoutedEventArgs e)
+- CloseCreator · method · L43-L46 — void CloseCreator()
+- Studio · method · L47-L53 — void Studio<T>(Func<T> create) where T:Window
+- MainWindow · method · L56-L72 — public MainWindow()
+- ToggleTransfer · method · L73-L80 — void ToggleTransfer(object sender,RoutedEventArgs e)
+- QuotaFixture · method · L81-L84 — void QuotaFixture(object sender,RoutedEventArgs e)
+- ShowWeekLab · method · L85-L85 — void ShowWeekLab(object sender,RoutedEventArgs e)=>new WeekLabWindow{Owner=this}.ShowDialog();
+- ShowScanHistory · method · L86-L86 — void ShowScanHistory(object sender,RoutedEventArgs e)=>new ScanHistoryWindow{Owner=this}.ShowDialog();
+- ShowSubmissionTrace · method · L87-L90 — void ShowSubmissionTrace(object sender,RoutedEventArgs e)
+- QuotaProbe · method · L91-L94 — void QuotaProbe(object sender,RoutedEventArgs e)
+- RecheckReceipt_Click · method · L96-L104 — void RecheckReceipt_Click(object sender,RoutedEventArgs e)
+- RequestAudit · method · L105-L109 — void RequestAudit(object sender,RoutedEventArgs e)
+- RefreshVisible · method · L110-L121 — void RefreshVisible()
+- Refresh · method · L122-L168 — void Refresh(){try{using var s=new Store(RuntimePaths.Database);
+- EnsureWorker · method · L169-L174 — async Task EnsureWorker(Func<bool> current){try{await RuntimePaths.Send(RuntimePaths.Database,"status");return;}catch(TimeoutException){}catch(OperationCanceledException){}catch(IOException){}
+- Drill · method · L175-L175 — async void Drill(object sender,RoutedEventArgs e)=>await StartDesktop("drill");
+- Stop · method · L176-L176 — async void Stop(object sender,RoutedEventArgs e)=>await StopDesktop(false);
+- Shutdown · method · L177-L177 — async void Shutdown(object sender,RoutedEventArgs e)=>await StopDesktop(true);
+- Import · method · L178-L178 — async void Import(object sender,RoutedEventArgs e){var dialog=new OpenFileDialog{Filter="监控名单 JSON|*.json",Title="选择 monitor_map.json（只读）"};if(dialog.ShowDialog()!=true)return;try{var report=await Task.Run(()=>{using var s=new Store(RuntimePaths.Database);return s.Import(dialog.FileName);});Status.Text=$"导入：源 {report.Source}，新增 {report.Added}，已有 {report.Existing}，冲突 {report.Conflicts.Length}，目标独有 {report.DestinationOnly.Length}（保留新端已有设置）；未迁移启动意图。";Refresh();}catch(Exception ex){Status.Text="导入失败，未提交："+ex.Message;}}
+- Export · method · L179-L189 — void Export(object sender,RoutedEventArgs e)
+- SearchChanged · method · L190-L190 — void SearchChanged(object sender,TextChangedEventArgs e){if(Shows!=null)Refresh();}
+- RenderFixture · method · L191-L212 — async void RenderFixture(object sender,RoutedEventArgs e)
+- CancelRender · method · L213-L213 — void CancelRender(object sender,RoutedEventArgs e){renderCancel?.Cancel();}
+- TogglePause · method · L214-L244 — void TogglePause(string scope,string key,bool? displayed=null)
+- PauseUpload · method · L245-L245 — void PauseUpload(object sender,RoutedEventArgs e)=>TogglePause("upload","",UploadPauseButton.Tag as bool?);
+- PausePreparation · method · L246-L246 — void PausePreparation(object sender,RoutedEventArgs e)=>TogglePause("preparation","",PreparationPauseButton.Tag as bool?);
+- PauseShow · method · L247-L250 — void PauseShow(object sender,RoutedEventArgs e)
+- RunRenderQueue · method · L251-L251 — async void RunRenderQueue(object sender,RoutedEventArgs e)=>await StartDesktop("run-queue");
+- CancelSelectedRender · method · L252-L252 — void CancelSelectedRender(object sender,RoutedEventArgs e){if(RenderRows.SelectedItem is not RenderJob job){Status.Text="请选择渲染任务";return;}try{using var s=new Store(RuntimePaths.Database);s.CancelRenderJob(job.Id);Status.Text="取消请求已持久化";Refresh();}catch(Exception ex){Status.Text=ex.Message;}}
+- RetrySelectedRender · method · L253-L253 — void RetrySelectedRender(object sender,RoutedEventArgs e){if(RenderRows.SelectedItem is not RenderJob job){Status.Text="请选择渲染任务";return;}try{using var s=new Store(RuntimePaths.Database);s.RetryRenderJob(job.Id);Status.Text="已核对源指纹和输出路径，重入队列；未解除全局停机";Refresh();}catch(Exception ex){Status.Text=ex.Message;}}
+- BindSample · method · L254-L261 — async void BindSample(object sender,RoutedEventArgs e)
+- OpenPreflight · method · L262-L266 — void OpenPreflight(object sender,RoutedEventArgs e)
+- ShowRenderEvidence · method · L267-L270 — void ShowRenderEvidence(object sender,RoutedEventArgs e)

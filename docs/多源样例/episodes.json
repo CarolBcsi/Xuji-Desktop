@@ -1,0 +1,10 @@
+{
+  "source": "AF630998865503B33B",
+  "work": "station1",
+  "title": "飞龙车站",
+  "season": 1,
+  "lines": [
+    { "name": "简中", "episodes": [13, 14] },
+    { "name": "原声", "episodes": [13, 15] }
+  ]
+}

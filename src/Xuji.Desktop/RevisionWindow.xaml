@@ -1,0 +1,53 @@
+<Window x:Class="Xuji.Desktop.RevisionWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="补源与逐条修订 · 仅离线" WindowStartupLocation="CenterOwner"
+        Width="1080" Height="730" MinWidth="790" MinHeight="620" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Background="#F3F6F9" Foreground="#163B52" ShowInTaskbar="False">
+    <Window.Resources><ResourceDictionary Source="/Xuji.Desktop;component/WorkspaceTheme.xaml"/></Window.Resources>
+    <Border Background="#F3F6F9" Padding="16">
+      <Grid>
+        <Grid.RowDefinitions>
+           <RowDefinition Height="Auto"/><RowDefinition Height="3*" MinHeight="96"/>
+           <RowDefinition Height="Auto"/><RowDefinition Height="2*" MinHeight="75"/>
+           <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock FontSize="21" FontWeight="Bold" Text="修订工作单"/>
+            <TextBlock Margin="0,6" TextWrapping="Wrap" Text="仅限本机模拟回执。先全部停止，选择正常自动。只列三项权限齐全、明确终局且原因可修正的最新稿；争议及复合原因另行人工处理。"/>
+            <WrapPanel Margin="0,3,0,8" x:Name="Commands">
+                <TextBlock Text="审核原因" VerticalAlignment="Center"/><TextBox x:Name="Filter" Width="145" Margin="8,0" VerticalContentAlignment="Center"/>
+                <Button Content="刷新候选" Click="RefreshClick"/>
+                <Button Content="申请所选补源" Click="RequestClick"/>
+                <Button Content="选择本集成片" Click="ChooseClick"/>
+                <Button Content="替换封面" Click="CoverClick"/>
+                <Button Content="核对选中项" Click="PreviewClick"/>
+            </WrapPanel>
+        </StackPanel>
+        <DataGrid Grid.Row="1" x:Name="Rows" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Extended" SelectionUnit="FullRow" HeadersVisibility="Column" MinColumnWidth="76">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="番季集" Width="216" IsReadOnly="True" Binding="{Binding Item.Episode}"/>
+                <DataGridTextColumn Header="原稿" Width="122" IsReadOnly="True" Binding="{Binding Item.OldId}"/>
+                <DataGridTextColumn Header="原因" Width="110" IsReadOnly="True" Binding="{Binding Item.Reason}"/>
+                <DataGridTextColumn Header="修正项" Width="85" IsReadOnly="True" Binding="{Binding Item.Field}"/>
+                <DataGridTextColumn Header="素材" Width="185" IsReadOnly="True" Binding="{Binding Material}"/>
+                <DataGridTextColumn Header="修正值 / 音画修正说明（双击填写）" MinWidth="238" Width="*" Binding="{Binding Value,UpdateSourceTrigger=PropertyChanged}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <StackPanel Grid.Row="2" Margin="0,8">
+            <TextBlock TextWrapping="Wrap" Text="缺源先申请，再选择本机授权成片（例如 白昼 S1 第02集.mp4）。双击末列填写实际修改内容。封面类请点“替换封面”。Ctrl 多选后核对；不会自动变更时长或修改原稿。"/>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,6" Foreground="#08685F"/>
+            <TextBlock x:Name="Subhead" FontWeight="Bold" Text="修订记录"/>
+        </StackPanel>
+        <ListBox Grid.Row="3" x:Name="Log" DisplayMemberPath="Label" SelectionChanged="ShowEntry"/>
+        <StackPanel Grid.Row="4" Margin="0,6,0,0">
+            <TextBlock TextWrapping="Wrap" x:Name="Details" MaxHeight="62" TextTrimming="CharacterEllipsis"/>
+            <CheckBox x:Name="Rights" Margin="0,6" Content="已确认预览所列稿件、素材授权与实际修正内容，仅允许本机模拟修订。"/>
+            <WrapPanel>
+                <Button Content="确认修订入队" x:Name="Confirm" IsEnabled="False" Click="ConfirmClick"/>
+                <Button Content="取消选中工作单" x:Name="Revoke" Click="CancelClick"/>
+                <Button Content="停止核对" x:Name="Abort" IsEnabled="False" Click="AbortClick"/>
+                <Button Content="关闭" Click="Dismiss"/>
+            </WrapPanel>
+        </StackPanel>
+      </Grid>
+    </Border>
+</Window>

@@ -1,0 +1,22 @@
+# src/Xuji.Core/RestoreDrill.cs
+
+- DrillPreview · class · L8-L11 — public sealed record DrillPreview(string Snapshot,string Revision,string Version,string Target,string Intent,long Generation,
+- NeedsReview · variable · L10-L10 — public bool NeedsReview=>Inventory.Any(x=>x.Review)||Receipts.Any(x=>x.Review);
+- DrillResult · class · L12-L13 — public sealed record DrillResult(string Directory,string Baseline,string Trial,string SourceRevision,string Target,
+- RestoreDrill · class · L15-L212 — public static class RestoreDrill
+- Receipt · class · L17-L17 — sealed record Receipt(string Source,string Version,string Target,string Baseline,string Before,string Trial,string After,int Tables,bool Review);
+- Seal · method · L18-L18 — static string Seal(byte[] bytes)=>"drill-"+Convert.ToHexString(SHA256.HashData(bytes))[..32];
+- Require · method · L19-L21 — static void Require(bool valid,string detail)
+- Parse · method · L22-L26 — static Version Parse(string version)
+- Upgrade · method · L27-L34 — static bool Upgrade(string previous,string target)
+- Open · method · L35-L46 — static SqliteConnection Open(string folder,string name=Main)
+- Marker · method · L47-L54 — static string Marker(SqliteConnection db,BackupFile main)
+- Preview · method · L55-L69 — static DrillPreview Preview(BackupCompare.Pinned pin,CancellationToken token)
+- Completed · method · L70-L75 — static string Completed(string path)
+- Inspect · method · L76-L80 — public static DrillPreview Inspect(string snapshot,CancellationToken token=default)
+- Inside · method · L81-L82 — static bool Inside(string a,string b)=>a.Equals(b,StringComparison.OrdinalIgnoreCase)||
+- Run · method · L83-L152 — public static Task<DrillResult> Run(DrillPreview preview,string root,CancellationToken token=default,IProgress<string>? progress=null)=>
+- Validate · method · L154-L181 — static DrillResult Validate(string directory,Receipt r,CancellationToken token)
+- ReadReceipt · method · L182-L191 — static Receipt ReadReceipt(string dir)
+- Verify · method · L192-L195 — public static Task<DrillResult> Verify(string directory,CancellationToken token=default)=>Task.Run(()=>
+- List · method · L196-L211 — public static string[] List(string root)

@@ -1,0 +1,29 @@
+# src/Xuji.Desktop/CreatorLiveWindow.cs
+
+- CreatorLiveWindow · class · L13-L22 — public sealed class CreatorLiveWindow:Window
+- CreatorLiveWindow · method · L14-L21 — public CreatorLiveWindow(PostDraft? draft=null,bool standalone=false)
+- CreatorWorkspace · class · L24-L650 — public sealed partial class CreatorWorkspace:UserControl
+- CanFollow · method · L52-L54 — bool CanFollow(long aid,long collection)=>follow.IsChecked==true&&
+- Note · method · L70-L71 — static TextBlock Note(string text)=>new(){Text=text,FontSize=13,Foreground=CreatorVisual.Muted,TextWrapping=TextWrapping.Wrap,
+- Button · method · L72-L72 — static Button Button(string name)=>new(){Content=name,Margin=new Thickness(0,3,6,3),Padding=new Thickness(12,6,12,6)};
+- Scroll · method · L73-L73 — static ScrollViewer Scroll(UIElement child)=>new(){Content=child,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+- CreatorWorkspace · method · L75-L75 — public CreatorWorkspace():this(null){}
+- CreatorWorkspace · method · L76-L177 — public CreatorWorkspace(PostDraft? draft)
+- CanConnectManually · method · L178-L183 — bool CanConnectManually()
+- BeginLogin · method · L184-L188 — internal Task BeginLogin()
+- EndSession · method · L189-L201 — internal void EndSession()
+- Controls · method · L202-L235 — void Controls()
+- Logout · method · L236-L254 — void Logout(string message="已退出本机账号，重新登录需扫码。")
+- RecordIssue · method · L256-L265 — void RecordIssue(Exception error,bool deferred=false)
+- Run · method · L266-L346 — async Task Run(Func<CancellationToken,Task> job)
+- UpdateJournal · method · L347-L366 — void UpdateJournal()
+- RenderQr · method · L367-L373 — public static BitmapImage RenderQr(string link)
+- Login · method · L374-L398 — async Task Login(CancellationToken ct)
+- ShowData · method · L399-L413 — void ShowData()
+- RepairPlanAsync · method · L414-L419 — internal Task<NativeRepairItem[]> RepairPlanAsync(long uid,CreatorDirectory data,CancellationToken ct)
+- Refresh · method · L420-L420 — Task Refresh(CancellationToken ct)=>RefreshDirectory(ct,true);
+- StartTargets · method · L425-L434 — internal static HashSet<long> StartTargets(NativeAutoSlot permit,CreatorQueueItem? ready,LocalQueueEntry? local)
+- RefreshDirectory · method · L435-L436 — Task RefreshDirectory(CancellationToken ct,bool allowActions,bool starting=false)=>
+- RefreshAccount · method · L437-L547 — async Task RefreshAccount(CancellationToken ct,bool allowActions,bool starting,bool afterRender,bool readOnlyLogin=false)
+- Inspect · method · L548-L569 — async Task Inspect(CreatorQueueItem? item)
+- Upload · method · L570-L649 — async Task<NativePost> Upload(CancellationToken ct)

@@ -1,0 +1,28 @@
+# src/Xuji.Core/AssetWorkspace.cs
+
+- AssetMove · class · L6-L9 — public sealed record AssetMove(string Name,string Target,string Digest,long Size,string Status)
+- Note · variable · L7-L7 — public string Note{get;init;}="";
+- Keeper · variable · L8-L8 — public string Keeper{get;init;}="";
+- AssetPlan · class · L10-L12 — public sealed record AssetPlan(string Id,string Folder,string State,AssetMove[] Rows)
+- Generation · variable · L11-L11 — public long Generation{get;init;}
+- Store · class · L14-L296 — public sealed partial class Store
+- InitAssets · method · L15-L20 — void InitAssets()=>Exec("""
+- AssetRequire · method · L22-L24 — static void AssetRequire(bool ok,string message)
+- AssetLocal · method · L25-L30 — static void AssetLocal(string path)
+- AssetPath · method · L31-L37 — static string AssetPath(string folder,string name)
+- AssetSelection · method · L38-L42 — static string[] AssetSelection(string[] names)
+- AssetWorkspaces · method · L43-L50 — public List<string> AssetWorkspaces()
+- WorkspaceFiles · method · L51-L61 — Dictionary<string,string> WorkspaceFiles(string folder)
+- AssetLock · method · L62-L62 — static FileStream AssetLock(string folder)=>new(Path.Combine(folder,".batch.lock"),FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+- AssetHash · method · L63-L67 — static async Task<string> AssetHash(string path,CancellationToken token)
+- CheckAssetGeneration · method · L68-L71 — void CheckAssetGeneration(long generation,CancellationToken token)
+- CopyAssets · method · L72-L135 — public async Task<string> CopyAssets(string folder,string[] names,CancellationToken token=default)
+- LastAssetBatch · method · L136-L144 — public AssetPlan? LastAssetBatch(string folder)
+- AssetDestination · method · L145-L150 — static string AssetDestination(string folder,string id,AssetMove row)
+- PreviewAssets · method · L151-L152 — public Task<AssetPlan> PreviewAssets(string folder,string[] names,bool quarantine,CancellationToken token=default)=>
+- PlanMoves · method · L153-L180 — async Task<AssetPlan> PlanMoves(string folder,string[] names,bool quarantine,string id,CancellationToken token)
+- SaveAssetBatch · method · L182-L188 — void SaveAssetBatch(AssetPlan plan,Dictionary<string,string> manifest)
+- AssetFailure · method · L189-L194 — static string AssetFailure(Exception error)=>error switch
+- RecheckAssetPlan · method · L195-L205 — async Task<AssetPlan> RecheckAssetPlan(AssetPlan plan,CancellationToken token)
+- ApplyAssets · method · L206-L249 — public async Task<AssetPlan> ApplyAssets(AssetPlan plan,CancellationToken token=default)
+- UndoAssets · method · L251-L295 — public async Task<AssetPlan> UndoAssets(string folder,CancellationToken token=default,string? expectedId=null,AssetPlan? reviewed=null)

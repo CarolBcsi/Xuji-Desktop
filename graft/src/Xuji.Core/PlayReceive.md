@@ -1,0 +1,24 @@
+# src/Xuji.Core/PlayReceive.cs
+
+- PlayPageRequest · class · L8-L8 — public sealed record PlayPageRequest(string Source,string Show,int Season,int Episode,Uri Page);
+- PlayMedia · class · L9-L14 — public sealed record PlayMedia(Uri Url,string Method,string? Body=null,Uri? Page=null)
+- RangedMp4Bytes · variable · L12-L12 — internal long? RangedMp4Bytes{get;init;}
+- PlayerSeconds · variable · L13-L13 — internal double? PlayerSeconds{get;init;}
+- PlayRateLimitedException · class · L15-L29 — public sealed class PlayRateLimitedException:InvalidOperationException
+- RetryAfter · variable · L16-L16 — public TimeSpan RetryAfter{get;}
+- PlayRateLimitedException · method · L17-L17 — public PlayRateLimitedException(TimeSpan retryAfter):this(retryAfter,429){}
+- PlayRateLimitedException · method · L18-L22 — PlayRateLimitedException(TimeSpan delay,int status):base(
+- FromHeader · method · L23-L28 — internal static PlayRateLimitedException FromHeader(int status,string? header,DateTimeOffset now)
+- IPlayResolver · interface · L30-L32 — public interface IPlayResolver
+- ResolveAsync · method · L31-L31 — Task<PlayMedia> ResolveAsync(PlayPageRequest request,CancellationToken token);
+- Store · class · L34-L247 — public sealed partial class Store
+- SupportsPlayPage · method · L36-L37 — public static bool SupportsPlayPage(string source)=>source=="FSDM"||source==FlowId("七色动漫")||
+- DirectCatalogMedia · method · L38-L47 — internal static PlayMedia? DirectCatalogMedia(PlayPageRequest request)
+- PlayOrigin · method · L49-L54 — public static Uri PlayOrigin(SourceRoute route)
+- ManualTransferGuard · method · L58-L88 — Action ManualTransferGuard(SourceRoute route,PlayMedia media,string encoder,int? subject,bool receive,CancellationToken token)
+- SavePlayAsync · method · L89-L90 — public Task<string> SavePlayAsync(SourceRoute route,PlayMedia media,string folder,IProgress<string>? progress,CancellationToken token)=>
+- SavePlayCoreAsync · method · L91-L115 — internal async Task<string> SavePlayCoreAsync(SourceRoute route,PlayMedia media,string folder,IProgress<string>? progress,CancellationToken token,
+- ResolvePlayPageAsync · method · L117-L121 — public async Task<Uri> ResolvePlayPageAsync(SourceRoute route,CancellationToken token=default,
+- ResolveBoundPage · method · L122-L200 — async Task<Uri> ResolveBoundPage(SourceRoute route,CancellationToken token,
+- ReceivePlayAsync · method · L202-L203 — public Task<string> ReceivePlayAsync(SourceRoute route,PlayMedia media,IProgress<string>? progress,CancellationToken token)=>
+- ReceivePlayCoreAsync · method · L204-L246 — internal async Task<string> ReceivePlayCoreAsync(SourceRoute route,PlayMedia media,IProgress<string>? progress,CancellationToken token,

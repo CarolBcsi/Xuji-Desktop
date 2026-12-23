@@ -1,0 +1,69 @@
+namespace Xuji.Core;
+
+// A single-use, in-process command. Tied to the exact account, directory,
+// collection, title, media digest and category shown by the native workspace.
+public sealed class NativeSubmission {
+    readonly NativeCreator creator;
+    readonly NativeIdentity account;
+    readonly CreatorDirectory snapshot;
+    readonly NativeCategory category;
+    readonly CreatorQueueItem item;
+    readonly string fingerprint,source;
+    readonly bool original;
+    int started;
+    internal NativeSubmission(NativeCreator creator,NativeIdentity account,CreatorDirectory snapshot,
+        NativeCategory category,CreatorQueueItem item,string fingerprint,bool original,string source){
+        this.creator=creator;this.account=account;this.snapshot=snapshot;this.category=category;
+        this.item=NativePartUpload.Freeze(item);this.fingerprint=fingerprint;this.original=original;this.source=source;
+    }
+    public Task<NativePost> SubmitAsync(string database,IProgress<NativeProgress> progress,CancellationToken token,byte[]? cover=null){
+        token.ThrowIfCancellationRequested();
+        if(Interlocked.Exchange(ref started,1)!=0)throw new InvalidOperationException("本条已执行，请查回执，不重复提交。");
+        if(!ReferenceEquals(snapshot,creator.Directory)||creator.Account!=account||!creator.Categories.Contains(category))
+            throw new InvalidDataException("账号、排片目录或分区已变化，请重新排片。");
+        return creator.PublishOne(database,item,account.Uid,category.Tid,original,source,fingerprint,progress,token,cover);
+    }
+}
+public sealed partial class NativeCreator {
+    public string? SubmissionBlock(CreatorQueueItem? item,NativeCategory? category,string? hash,bool original,string source){
+        if(Account==null)return "等待登录。";
+        if(Directory is not {} d)return "等待完整同步。";
+        var age=DateTimeOffset.UtcNow-d.Captured;
+        if(age<TimeSpan.Zero||age>TimeSpan.FromMinutes(40))return "目录已过期，请同步全部。";
+        if(item==null)return "等待排片或核对上一条回执。";
+        if(item.Revision is {CanSubmitRevision:false} prior&&
+            (!prior.CanSubmitLinked||item.LinkedGrant is not {Continuous:true} grant||!grant.ValidAt(DateTimeOffset.UtcNow)||
+             !grant.Includes(item)||!original))return "原稿仍公开或不允许修订，保留原稿，不重复投稿。";
+        if(!item.Enabled||item.Replacement||item.HasReceipt||item.Review||item.Throttled||
+            item.Upload!="pending"||item.Render!="done"||item.RetryAt>DateTimeOffset.UtcNow)
+            return "此条不符合普通投稿条件，检查名单、补档或回执。";
+        if(!long.TryParse(item.Collection,out var id)||!members.TryGetValue(id,out var group)||
+            group.OnlySection==null||group.Members==null)return "目标合集不是已核实的单小节，暂不传输。";
+        if(category==null||!Categories.Contains(category))return "请选定可用分区。";
+        if(!original&&(!Uri.TryCreate(source,UriKind.Absolute,out var link)||link.Scheme!="https"||
+            !string.IsNullOrEmpty(link.UserInfo)||source.Length>200))return "转载需填写有效的原始 HTTPS 出处。";
+        if(hash is not {Length:64}||!hash.All(char.IsAsciiHexDigit)||item.FreshSha256!=null&&item.FreshSha256!=hash)
+            return "等待成片指纹核验；失败时展开下方本地检查。";
+        return NativePartUpload.Issue(item,hash);
+    }
+    public NativeSubmission PrepareSubmission(CreatorQueueItem item,NativeCategory category,string hash,bool original,string source){
+        if(SubmissionBlock(item,category,hash,original,source) is {} reason)throw new InvalidDataException(reason);
+        return new(this,Account!,Directory!,category,item,hash,original,original?"":source);
+    }
+}
+
+public sealed record NativeReceiptView(string Title,string Stage,string Online,string Collection,int Episode,long Aid,string Bvid,DateTimeOffset Updated,string Message){
+    public static NativeReceiptView From(NativePost saved,CreatorDirectory? directory){
+        var season=directory?.Seasons.FirstOrDefault(x=>x.Id==saved.Collection);
+        var entry=saved.Aid<=0?null:directory?.Videos.FirstOrDefault(x=>x.Aid==saved.Aid);
+        var identity=entry!=null&&entry.Bvid==saved.Bvid&&entry.Title==saved.Title;
+        var state=saved.Aid<=0?"未确认受理":entry==null?"等待回查":!identity?"身份待核":entry.State switch{
+            0 when NativeReview.TrafficAffected(0,entry.Reason)=>season is {Complete:true}&&season.Members.Contains(saved.Aid)?
+                "公开限流 · 已入集":"公开限流 · 待核入集",
+            0 when season is {Complete:true}&&season.Members.Contains(saved.Aid)=>"已公开 · 已入集",
+            0=>"已公开 · 待核入集",-2=>"退回",-4=>"锁定",-50=>"仅自见",-30=>"审核中",-60=>"转码中",-6=>"处理中",_=>"状态待核"
+        };
+        return new(saved.Title,saved.Stage,state,season?.Title??"待核对",saved.Episode,saved.Aid,saved.Bvid,
+            saved.Updated.ToLocalTime(),identity?entry!.Reason:"");
+    }
+}

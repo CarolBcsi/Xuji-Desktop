@@ -1,0 +1,21 @@
+# src/Xuji.Desktop/CreatorRemoval.cs
+
+- CreatorWorkspace · class · L10-L60 — public sealed partial class CreatorWorkspace
+- RemovalReadback · method · L11-L25 — internal static (string State,string Detail) RemovalReadback(ArchiveRemoval target,long uid,CreatorDirectory? data,
+- RequestRemoval · method · L26-L59 — async Task RequestRemoval(NativeArchiveItem[] rows)
+- ArchiveRemovalWindow · class · L62-L320 — internal sealed partial class ArchiveRemovalWindow:UserControl,IDisposable
+- Finished · variable · L64-L64 — public Task<bool> Finished=>finished.Task;
+- Dispose · method · L65-L68 — public void Dispose()
+- ProfileRoot · variable · L69-L70 — static string ProfileRoot=>RuntimePaths.TestDirectory is {} test?Path.Combine(test,"RemovalTest"):
+- SavedRoot · variable · L71-L71 — static string SavedRoot=>Path.Combine(ProfileRoot,"Saved");
+- HasManagerProfile · method · L73-L78 — internal static bool HasManagerProfile(long uid)
+- ManagerBrowser · method · L81-L86 — static CoreWebView2CreationProperties ManagerBrowser(string profile,bool isPrivate=false)
+- ForgetSavedProfiles · method · L87-L98 — internal static void ForgetSavedProfiles()
+- Notes · variable · L107-L107 — internal string[] Notes {get;}
+- Position · variable · L110-L110 — internal int Position {get;private set;}
+- target · variable · L111-L111 — ArchiveRemoval target=>targets[Position];
+- ShowCurrent · method · L112-L117 — void ShowCurrent()
+- ArchiveRemovalWindow · method · L119-L178 — public ArchiveRemovalWindow(ArchiveRemoval[] selected)
+- ManualRemovalScript · method · L182-L273 — internal static string ManualRemovalScript(ArchiveRemoval item,bool open,string operation)
+- ManualNotice · method · L274-L286 — internal static string ManualNotice(string? outcome)=>outcome switch
+- Operate · method · L287-L319 — async Task Operate(bool open)

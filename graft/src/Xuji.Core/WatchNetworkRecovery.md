@@ -1,0 +1,22 @@
+# src/Xuji.Core/WatchNetworkRecovery.cs
+
+- WatchNetworkState · class · L8-L33 — internal readonly record struct WatchNetworkState(bool Online,bool? Proxy)
+- Available · method · L9-L12 — internal static bool Available()
+- Read · method · L14-L32 — internal static WatchNetworkState Read()
+- WatchNetworkChange · enum · L35-L35 — internal enum WatchNetworkChange { None,Starting,Offline,Restored,Direct,Proxy }
+- WatchNetworkRecovery · class · L37-L125 — internal sealed class WatchNetworkRecovery
+- Observe · method · L46-L70 — internal WatchNetworkChange Observe(WatchNetworkState state,long now)
+- Waiting · variable · L71-L71 — internal bool Waiting=>online==false;
+- Describe · method · L72-L78 — internal static string Describe(WatchNetworkState state,WatchNetworkChange change)=>change switch
+- ConnectionRefused · method · L82-L89 — internal static bool ConnectionRefused(Exception e)=>e switch
+- Temporary · method · L90-L101 — internal static bool Temporary(Exception e)=>e switch
+- Recoverable · method · L102-L104 — internal static bool Recoverable(OnlineWatchStatus row,DateTimeOffset now)=>
+- DelayMinutes · method · L105-L105 — internal static int DelayMinutes(int failures)=>Math.Min(30,2<<Math.Clamp(failures-1,0,4));
+- ReserveCalendar · method · L111-L115 — internal void ReserveCalendar(int day)
+- RetryCalendar · method · L116-L120 — internal bool RetryCalendar(DateTimeOffset now)
+- WakeCalendar · method · L121-L123 — internal void WakeCalendar(DateTimeOffset now)
+- CalendarReady · method · L124-L124 — internal bool CalendarReady(int day,DateTimeOffset now)=>day==calendarDay&&calendarDue<=now;
+- Store · class · L127-L170 — public sealed partial class Store
+- WatchConnectionIssue · method · L130-L133 — void WatchConnectionIssue(string host,Exception failure)
+- CanCheckFsdm · method · L135-L138 — bool CanCheckFsdm(ShowRow row,OnlineWatchStatus state)=>
+- CheckFsdmAfterSwitch · method · L142-L169 — internal async Task<string> CheckFsdmAfterSwitch(ShowRow row,OnlineWatchStatus state,CancellationToken token,

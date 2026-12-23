@@ -1,0 +1,23 @@
+# src/Xuji.Core/AnimeFlowUpstreamTracker.cs
+
+- AnimeFlowUpstreamItem · class · L9-L9 — public sealed record AnimeFlowUpstreamItem(string Name,string Version,string Path,long UpdateTime,string Api,string Sha256);
+- AnimeFlowUpstreamCheck · class · L10-L10 — public sealed record AnimeFlowUpstreamCheck(DateTimeOffset CheckedAt,string SnapshotId,int SourceCount,string[] ChangedSources,bool FirstSync);
+- AnimeFlowUpstreamPointer · class · L11-L11 — sealed record AnimeFlowUpstreamPointer(string SnapshotId,DateTimeOffset CheckedAt);
+- AnimeFlowUpstreamSnapshot · class · L12-L12 — sealed record AnimeFlowUpstreamSnapshot(string SnapshotId,DateTimeOffset CheckedAt,AnimeFlowUpstreamItem[] Sources);
+- AnimeFlowUpstreamTracker · class · L15-L189 — public static class AnimeFlowUpstreamTracker
+- DirectoryApi · method · L18-L18 — internal static bool DirectoryApi(string value)=>value is "1" or "2" or "3";
+- BundledSources · method · L19-L22 — public static AnimeFlowUpstreamItem[] BundledSources()
+- DisplaySources · method · L25-L32 — internal static AnimeFlowUpstreamItem[] DisplaySources(string root)
+- NeedsCheck · method · L40-L43 — public static bool NeedsCheck(string root,DateTimeOffset now,TimeSpan? interval=null)
+- ReadLatestSources · method · L46-L68 — public static AnimeFlowUpstreamItem[] ReadLatestSources(string root)
+- SyncAsync · method · L70-L73 — public static Task<AnimeFlowUpstreamCheck> SyncAsync(string root,CancellationToken token=default)
+- SyncAsync · method · L75-L126 — internal static async Task<AnimeFlowUpstreamCheck> SyncAsync(string root,HttpMessageHandler handler,CancellationToken token=default)
+- Fetch · method · L128-L139 — static async Task<byte[]> Fetch(HttpClient client,Uri uri,int limit,CancellationToken token)
+- ReadIndex · method · L141-L156 — static AnimeFlowUpstreamItem[] ReadIndex(byte[] bytes)
+- TryStamp · method · L157-L161 — static bool TryStamp(JsonElement stamp,out long value)
+- ReadRule · method · L162-L168 — static (string Name,string Version) ReadRule(byte[] bytes)
+- Field · method · L169-L169 — static string Field(JsonElement row,string key)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString()!.Trim():"";
+- RejectLink · method · L170-L170 — static void RejectLink(string path){if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("AnimeFlow 缓存路径不能是链接。");}
+- ReadPointer · method · L171-L176 — static AnimeFlowUpstreamPointer? ReadPointer(string root)
+- ReadCurrentSnapshot · method · L177-L184 — static AnimeFlowUpstreamSnapshot? ReadCurrentSnapshot(string root)
+- ReadSnapshotFile · method · L185-L188 — static AnimeFlowUpstreamSnapshot? ReadSnapshotFile(string path)

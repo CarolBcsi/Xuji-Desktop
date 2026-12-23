@@ -1,0 +1,21 @@
+# src/Xuji.Core/CaptureDesk.cs
+
+- CapturePosition · class · L7-L11 — public sealed record CapturePosition(string Collection,string SiteId,int Season,int Episode,long Aid,string Bvid,
+- Action · variable · L9-L9 — public string Action=>Proposed==null?"不参与排序":Current==null?"公开未入集":Current==Proposed?"顺序一致":"位置不符";
+- Part · variable · L10-L10 — public string Part=>$"S{Season} · 第 {Episode} 集";
+- CaptureView · class · L12-L16 — public sealed record CaptureView(CaptureSession Session,CaptureAssessment Assessment,CapturePosition[] Rows,int Blocked)
+- Changes · variable · L13-L13 — public CaptureDelta[] Changes{get;init;}=[];
+- Comparison · variable · L14-L14 — public string Comparison{get;init;}="";
+- Stamp · variable · L15-L15 — public string Stamp=>$"{Session.Id}:{Session.Revision}:{Blocked}";
+- FileCaptureResult · class · L17-L17 — public sealed record FileCaptureResult(CaptureView View,int Passed,string[] Failures);
+- Store · class · L18-L131 — public sealed partial class Store
+- InitCaptureFaults · method · L19-L21 — void InitCaptureFaults()=>Exec("""
+- SameCapture · method · L22-L23 — static bool SameCapture(CaptureSession? latest,CaptureSession expected)=>
+- ImportCaptureFiles · method · L26-L27 — public FileCaptureResult ImportCaptureFiles(CaptureSession expected,IReadOnlyList<string> files,bool collections,bool replace,CancellationToken token=default)
+- ImportCaptureFilesCore · method · L28-L57 — FileCaptureResult ImportCaptureFilesCore(CaptureSession expected,IReadOnlyList<string> files,bool collections,bool replace,CancellationToken token)
+- CaptureOverview · method · L58-L70 — public CaptureView CaptureOverview(string account)
+- Positions · method · L71-L95 — static CapturePosition[] Positions(string manifest)
+- CurrentManifest · method · L96-L101 — string CurrentManifest(string account,CaptureSession? expected=null)
+- CheckCapturedDraft · method · L102-L111 — public ArchiveGateReport CheckCapturedDraft(string account,string siteId,string collection,int season,int episode)
+- CompareCaptured · method · L112-L115 — public ArchiveReport CompareCaptured(ArchiveLedger ledger,string account)
+- ExportCapture · method · L116-L130 — public void ExportCapture(CaptureSession expected,string destination)

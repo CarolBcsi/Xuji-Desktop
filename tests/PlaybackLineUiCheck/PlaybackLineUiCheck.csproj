@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Xuji.UiTests</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StudioRoot)'==''">
+    <ProjectReference Include="../../src/Xuji.Desktop/Xuji.Desktop.csproj"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(StudioRoot)'!=''">
+    <Reference Include="Xuji.Core" HintPath="$(StudioRoot)/Xuji.Core.dll"/>
+    <Reference Include="Xuji.Desktop" HintPath="$(StudioRoot)/Xuji.Desktop.dll"/>
+    <Reference Include="Microsoft.Data.Sqlite" HintPath="$(StudioRoot)/Microsoft.Data.Sqlite.dll"/>
+    <Reference Include="SQLitePCLRaw.core" HintPath="$(StudioRoot)/SQLitePCLRaw.core.dll"/>
+    <Reference Include="SQLitePCLRaw.provider.winsqlite3" HintPath="$(StudioRoot)/SQLitePCLRaw.provider.winsqlite3.dll"/>
+    <Content Include="$(StudioRoot)/creator-*.json" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)"/>
+    <Content Include="$(StudioRoot)/WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" Link="WebView2Loader.dll"/>
+  </ItemGroup>
+</Project>

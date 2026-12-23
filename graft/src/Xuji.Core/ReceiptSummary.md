@@ -1,0 +1,22 @@
+# src/Xuji.Core/ReceiptSummary.cs
+
+- ReceiptLine · class · L7-L15 — public sealed record ReceiptLine(string Day,string Show,int? Season,int Episode,long Aid,string Bvid,
+- Reviewing · variable · L9-L9 — public bool Reviewing=>State=="在审";
+- Published · variable · L10-L10 — public bool Published=>State=="公开";
+- Joined · variable · L11-L11 — public bool Joined=>Published&&(Position=="顺序一致"||Position.StartsWith("位置 ",StringComparison.Ordinal));
+- Sorted · variable · L12-L12 — public bool Sorted=>Joined&&Position=="顺序一致";
+- Issue · variable · L13-L13 — public bool Issue=>Note!="";
+- AcceptedText · variable · L14-L14 — public string AcceptedText=>Accepted?"已受理":"未确认";
+- ReceiptDay · class · L16-L16 — public sealed record ReceiptDay(string Day,int Accepted,int Reviewing,int Published,int Joined,int Sorted,int Issues);
+- ReceiptOverview · class · L17-L19 — public sealed record ReceiptOverview(string Source,ReceiptLine[] Rows,ReceiptDay[] Days,int Duplicates)
+- Total · variable · L18-L18 — public ReceiptDay Total=>ReceiptSummary.Tally("全部",Rows);
+- ReceiptSummary · class · L21-L101 — public static class ReceiptSummary
+- ShanghaiDay · method · L22-L22 — public static string ShanghaiDay(DateTimeOffset completed)=>completed.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+- Tally · method · L23-L25 — public static ReceiptDay Tally(string day,IReadOnlyCollection<ReceiptLine> rows)=>new(day,
+- Valid · method · L26-L26 — static bool Valid(long aid,string bvid)=>aid is >0 and <=9007199254740991&&Regex.IsMatch(bvid??"",@"\ABV[A-Za-z0-9]{10}\z");
+- Build · method · L29-L42 — static ReceiptOverview Build(string source,IEnumerable<(string Account,ReceiptLine Line)> input)
+- FromHistory · method · L44-L61 — public static ReceiptOverview FromHistory(ArchiveLedger ledger,ArchiveReport? report=null)
+- FromJournal · method · L63-L100 — public static ReceiptOverview FromJournal(IEnumerable<(SubmissionRow Row,DateTimeOffset? At)> journal,
+- Store · class · L103-L137 — public sealed partial class Store
+- Store · method · L105-L105 — private Store(SqliteConnection summaryReader){db=summaryReader;}
+- SummarizeReceipts · method · L106-L136 — public ReceiptOverview SummarizeReceipts(DateTimeOffset now)

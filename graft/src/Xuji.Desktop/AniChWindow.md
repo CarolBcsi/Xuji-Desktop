@@ -1,0 +1,31 @@
+# src/Xuji.Desktop/AniChWindow.cs
+
+- AniChWindow · class · L9-L454 — public sealed class AniChWindow:Window
+- ActionButton · method · L18-L18 — static Button ActionButton(string caption)=>new(){Content=caption,Padding=new Thickness(10,5,10,5),Margin=new Thickness(0,4,6,4)};
+- Label · variable · L30-L30 — sealed record SearchRow(AniChItem Item){public string Label=>$"{LabelText(Item.Title)}  ·  AniCh ID {Item.Id}";}
+- SearchRow · class · L30-L30 — sealed record SearchRow(AniChItem Item){public string Label=>$"{LabelText(Item.Title)}  ·  AniCh ID {Item.Id}";}
+- EpisodeRow · class · L31-L34 — sealed record EpisodeRow(AniChEpisode Item)
+- Label · variable · L32-L33 — public string Label=>$"第 {Item.Number} 集"+(Item.Title.Length==0?"":$"  ·  {LabelText(Item.Title)}")+
+- LabelText · method · L35-L37 — static string LabelText(string value,string fallback="未命名")=>
+- AniChWindow · method · L52-L52 — public AniChWindow():this(AniChClient.LoginAsync,AniChClient.SearchAsync,AniChClient.EpisodesAsync,AniChClient.VodAsync,findPage:AniChClient.SearchPageAsync){}
+- AniChWindow · method · L53-L56 — internal AniChWindow(string title):this()
+- AniChWindow · method · L57-L130 — internal AniChWindow(Func<string,string,CancellationToken,Task<AniChLogin>> signIn,
+- Section · method · L132-L139 — static DockPanel Section(string label,Control control,UIElement? button=null)
+- UpdateButtons · method · L141-L157 — void UpdateButtons()
+- ClearLines · method · L159-L159 — void ClearLines(){routes=[];savedFolder=null;lines.ItemsSource=null;}
+- ClearResults · method · L160-L160 — void ClearResults(){searchItems.Clear();nextCursor=0;results.ItemsSource=null;episodes.ItemsSource=null;ClearLines();}
+- Refresh · method · L162-L183 — void Refresh()
+- SignIn · method · L185-L210 — async Task SignIn()
+- SignOut · method · L212-L232 — void SignOut()
+- SessionReady · method · L234-L243 — bool SessionReady()
+- Search · method · L245-L253 — async Task Search()
+- LoadMore · method · L255-L267 — async Task LoadMore()
+- LoadEpisodes · method · L269-L277 — async Task LoadEpisodes()
+- LoadLines · method · L279-L292 — async Task LoadLines()
+- LineLabel · method · L294-L295 — static string LineLabel(AniChLine line,int index,string state="未检查")=>
+- MeasureLines · method · L297-L321 — async Task MeasureLines()
+- CheckLines · method · L323-L355 — async Task CheckLines()
+- PickFolder · method · L357-L360 — string? PickFolder()
+- EnsureEncoder · method · L362-L393 — async Task<bool> EnsureEncoder(CancellationToken ct)
+- SaveEpisode · method · L395-L434 — async Task SaveEpisode(bool choose=false)
+- Request · method · L436-L453 — async Task Request<T>(string name,Func<CancellationToken,Task<T>> send,Action<T> apply)

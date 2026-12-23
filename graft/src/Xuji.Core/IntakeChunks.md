@@ -1,0 +1,28 @@
+# src/Xuji.Core/IntakeChunks.cs
+
+- ChunkPlan · class · L10-L12 — public record ChunkPlan(bool Enabled,int Minutes,long Revision,long Due,long Rounds)
+- Next · variable · L11-L11 — public string Next=>!Enabled?"已关闭":DateTimeOffset.FromUnixTimeMilliseconds(Due).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+- ChunkEntry · class · L13-L15 — public record ChunkEntry(long Intake,string Token,string Identity,string Digest,long Bytes,long Complete,string Result,string Reason,long Released,string Path)
+- Label · variable · L14-L14 — public string Label=>$"接收 #{Intake} · {Result} · 源大小 {Bytes:N0} B · 分配减少 {Released:N0} B · {Reason}";
+- Store · class · L17-L179 — public sealed partial class Store
+- ChunkFile · method · L18-L41 — string ChunkFile(string name,long? intake=null)
+- ChunkSettings · method · L42-L48 — public ChunkPlan ChunkSettings()
+- ConfigureChunkPlan · method · L49-L66 — public void ConfigureChunkPlan(bool enabled,int minutes=360)
+- ChunkEntries · method · L67-L81 — public List<ChunkEntry> ChunkEntries()
+- OpenIntakeCache · method · L82-L106 — ChunkCache? OpenIntakeCache(IntakeJob job,long generation)
+- CompleteIntakeCache · method · L107-L113 — void CompleteIntakeCache(IntakeJob job)
+- ChunkReference · method · L114-L121 — bool ChunkReference(ChunkEntry item,IntakeJob job)
+- RecycleChunks · method · L123-L178 — public bool RecycleChunks(DateTimeOffset now,CancellationToken ct,long? expectedGeneration=null)
+- ChunkCache · class · L183-L273 — sealed class ChunkCache:IDisposable
+- GetFileInformationByHandle · method · L184-L185 — [DllImport("kernel32.dll",SetLastError=true)]
+- GetFileInformationByHandleEx · method · L186-L187 — [DllImport("kernel32.dll",SetLastError=true)]
+- Identity · variable · L190-L190 — public string Identity {get;}
+- Allocated · variable · L191-L198 — public long Allocated
+- Query · method · L201-L204 — SqliteCommand Query(string sql,params object[] args)
+- Scalar · method · L205-L205 — object? Scalar(string sql,params object[] args){using var c=Query(sql,args);return c.ExecuteScalar();}
+- Run · method · L206-L206 — void Run(string sql,params object[] args){using var c=Query(sql,args);c.ExecuteNonQuery();}
+- ChunkCache · method · L207-L233 — public ChunkCache(ChunkEntry entry,bool create)
+- Stage · method · L234-L242 — public byte[] Stage(long offset,byte[] buffer,int n,CancellationToken token)
+- PrepareRelease · method · L243-L270 — public bool PrepareRelease(ChunkEntry entry,FileStream copy,Func<bool> active)
+- Commit · method · L271-L271 — public void Commit()=>Run("COMMIT");
+- Dispose · method · L272-L272 — public void Dispose(){try{cache.Dispose();}finally{pin.Dispose();}}

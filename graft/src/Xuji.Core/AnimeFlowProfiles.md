@@ -1,0 +1,65 @@
+# src/Xuji.Core/AnimeFlowProfiles.cs
+
+- AnimeProfile · class · L10-L49 — public sealed record AnimeProfile(string Name,string Search,string ListPath,string NamePath,string LinkPath)
+- BaseUrl · variable · L12-L12 — public string BaseUrl { get; init; } = "";
+- IsApi · variable · L13-L13 — public bool IsApi { get; init; }
+- Method · variable · L14-L14 — public string Method { get; init; } = "GET";
+- BodyTemplate · variable · L15-L15 — public string BodyTemplate { get; init; } = "";
+- BodyType · variable · L16-L16 — public string BodyType { get; init; } = "";
+- SearchQuery · variable · L17-L17 — public string SearchQuery { get; init; } = "";
+- SearchHeaders · variable · L18-L18 — public string SearchHeaders { get; init; } = "";
+- SourceTemplate · variable · L19-L19 — public string SourceTemplate { get; init; } = "";
+- ChapterUrl · variable · L20-L20 — public string ChapterUrl { get; init; } = "";
+- ChapterMethod · variable · L21-L21 — public string ChapterMethod { get; init; } = "";
+- ChapterBodyTemplate · variable · L22-L22 — public string ChapterBodyTemplate { get; init; } = "";
+- ChapterBodyType · variable · L23-L23 — public string ChapterBodyType { get; init; } = "";
+- ChapterQuery · variable · L24-L24 — public string ChapterQuery { get; init; } = "";
+- ChapterHeaders · variable · L25-L25 — public string ChapterHeaders { get; init; } = "";
+- ChapterFormat · variable · L26-L26 — public string ChapterFormat { get; init; } = "";
+- RoadsPath · variable · L27-L27 — public string RoadsPath { get; init; } = "";
+- RoadNamePath · variable · L28-L28 — public string RoadNamePath { get; init; } = "";
+- RoadCodePath · variable · L29-L29 — public string RoadCodePath { get; init; } = "";
+- EpisodesPath · variable · L30-L30 — public string EpisodesPath { get; init; } = "";
+- EpisodeNamePath · variable · L31-L31 — public string EpisodeNamePath { get; init; } = "";
+- EpisodeUrlPath · variable · L32-L32 — public string EpisodeUrlPath { get; init; } = "";
+- RoadNamesPath · variable · L33-L33 — public string RoadNamesPath { get; init; } = "";
+- RoadEpisodesPath · variable · L34-L34 — public string RoadEpisodesPath { get; init; } = "";
+- RoadSeparator · variable · L35-L35 — public string RoadSeparator { get; init; } = "";
+- EpisodeSeparator · variable · L36-L36 — public string EpisodeSeparator { get; init; } = "";
+- FieldSeparator · variable · L37-L37 — public string FieldSeparator { get; init; } = "";
+- ChapterVariables · variable · L38-L38 — public string ChapterVariables { get; init; } = "";
+- EpisodePageUrl · variable · L39-L39 — public string EpisodePageUrl { get; init; } = "";
+- EpisodePageQuery · variable · L40-L40 — public string EpisodePageQuery { get; init; } = "";
+- CaptchaEnabled · variable · L41-L41 — public bool CaptchaEnabled { get; init; }
+- CaptchaType · variable · L42-L42 — public int CaptchaType { get; init; }
+- CaptchaImage · variable · L43-L43 — public string CaptchaImage { get; init; } = "";
+- CaptchaInput · variable · L44-L44 — public string CaptchaInput { get; init; } = "";
+- CaptchaButton · variable · L45-L45 — public string CaptchaButton { get; init; } = "";
+- CaptchaDetectType · variable · L46-L46 — public int CaptchaDetectType { get; init; }
+- CaptchaDetectValue · variable · L47-L47 — public string CaptchaDetectValue { get; init; } = "";
+- CaptchaPageUrl · variable · L48-L48 — public string CaptchaPageUrl { get; init; } = "";
+- AnimeSearchHit · class · L52-L52 — public sealed record AnimeSearchHit(string Title,string Link);
+- AnimeFlowProfiles · class · L55-L384 — public static partial class AnimeFlowProfiles
+- KnownNames · variable · L59-L59 — public static string[] KnownNames => ["七色动漫","AGE动漫","girigiri愛動漫","xfdmnext"];
+- KnownTypes · variable · L60-L60 — public static string[] KnownTypes => ["XPath","XPath","GET JSON","POST JSON"];
+- UpstreamLayouts · variable · L63-L63 — internal static IReadOnlyDictionary<string,AnimeProfile> UpstreamLayouts => LayoutCache.Value;
+- LoadLayouts · method · L65-L80 — static IReadOnlyDictionary<string,AnimeProfile> LoadLayouts()
+- OfflineLayout · method · L82-L82 — internal static AnimeProfile? OfflineLayout(string name) => UpstreamLayouts.GetValueOrDefault(name);
+- Parse · method · L86-L96 — public static AnimeProfile[] Parse(string json)
+- ParseOne · method · L98-L139 — static AnimeProfile ParseOne(JsonElement item)
+- Keyword · method · L141-L142 — static string Keyword(string value) => value.Trim() is { Length: > 0 and <= 256 } text && !text.Any(char.IsControl)
+- WebUrl · method · L144-L152 — static Uri WebUrl(string value)
+- ReadResults · method · L154-L163 — public static AnimeSearchHit[] ReadResults(AnimeProfile source,string html)
+- Document · method · L165-L170 — static JsonDocument Document(string text,int max)
+- Child · method · L172-L173 — static JsonElement Child(JsonElement obj,string key) =>
+- Field · method · L174-L175 — static string Field(JsonElement obj,string key) =>
+- Required · method · L176-L178 — static string Required(JsonElement obj,string key) =>
+- TryGetPositive · method · L179-L183 — static bool TryGetPositive(this JsonElement field,out int value)
+- ValidateJsonPath · method · L184-L188 — static void ValidateJsonPath(string path,bool list)
+- At · method · L190-L194 — static JsonElement At(JsonElement item,string path)
+- ApiRows · method · L196-L224 — static IEnumerable<AnimeSearchHit> ApiRows(AnimeProfile source,string snapshot)
+- ValidateXPath · method · L228-L256 — static void ValidateXPath(string path,bool list)
+- Relative · method · L258-L258 — static string Relative(string path) => path.StartsWith('.') ? path : path.StartsWith('/') ? "." + path : "./" + path;
+- Value · method · L260-L275 — static string Value(XElement row,string path,bool link)
+- HtmlRows · method · L277-L301 — static IEnumerable<AnimeSearchHit> HtmlRows(AnimeProfile source,string html)
+- HtmlTree · method · L309-L383 — internal static XElement HtmlTree(string html,bool keepPageTitle=false)

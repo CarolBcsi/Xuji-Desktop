@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "subject": 380001,
+  "season": 1,
+  "inputs": [
+    {
+      "provider": "AniCh",
+      "search": "anich-search.json",
+      "detail": "anich-detail.json",
+      "line": "",
+      "offset": 0
+    },
+    {
+      "provider": "FSDM",
+      "search": "fsdm-search.json",
+      "detail": "fsdm-detail.json",
+      "line": "",
+      "offset": 0
+    },
+    {
+      "provider": "xfdmnext",
+      "search": "xfdmnext-search.json",
+      "detail": "xfdmnext-detail.json",
+      "line": "简中",
+      "offset": 0
+    },
+    {
+      "provider": "girigiri愛動漫",
+      "search": "giri.json",
+      "detail": "giri-detail.json",
+      "line": "主线",
+      "offset": 0
+    },
+    {
+      "provider": "AGE动漫",
+      "search": "age.html",
+      "detail": "age-detail.json",
+      "line": "主线",
+      "offset": 0
+    },
+    {
+      "provider": "七色动漫",
+      "search": "seven.html",
+      "detail": "seven-detail.json",
+      "line": "主线",
+      "offset": 0
+    }
+  ]
+}

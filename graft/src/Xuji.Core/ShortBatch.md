@@ -1,0 +1,28 @@
+# src/Xuji.Core/ShortBatch.cs
+
+- ShortBatchInfo · class · L6-L6 — public sealed record ShortBatchInfo(string Series,int Season,int Episode,string Title);
+- ShortBatchLine · class · L7-L11 — public sealed record ShortBatchLine(string Source,string Output,ShortBatchInfo Info,MediaInfo Media,string Digest)
+- Input · variable · L8-L8 — public string Input=>Path.GetFileName(Source);
+- FileName · variable · L9-L9 — public string FileName=>Path.GetFileName(Output);
+- Format · variable · L10-L10 — public string Format=>$"{Media.Width}×{Media.Height} · {Media.FrameRate} · {Media.AudioCodec} {Media.Channels}ch";
+- ShortBatchPlan · class · L12-L28 — public sealed class ShortBatchPlan
+- LibraryOwner · variable · L13-L13 — internal (ShowRow Show,int Subject,int Season)? LibraryOwner {get;init;}
+- Lines · variable · L14-L14 — public IReadOnlyList<ShortBatchLine> Lines {get;}
+- Tail · variable · L15-L15 — public string Tail {get;}
+- TailDigest · variable · L16-L16 — public string TailDigest {get;}
+- TailMedia · variable · L17-L17 — public MediaInfo TailMedia {get;}
+- Recipe · variable · L18-L18 — public RenderPreferences Recipe {get;}
+- Encoder · variable · L19-L19 — internal string Encoder {get;}
+- Database · variable · L20-L20 — internal string Database {get;}
+- Generation · variable · L21-L21 — internal long Generation {get;}
+- ShortBatchPlan · method · L22-L27 — internal ShortBatchPlan(List<ShortBatchLine> lines,string tail,string digest,MediaInfo media,
+- Store · class · L30-L203 — public sealed partial class Store
+- ShortBatchKey · method · L32-L33 — static string ShortBatchKey(string series)=>
+- IsOfflineSample · method · L34-L40 — public static bool IsOfflineSample(ShowRow row)
+- BatchOwner · method · L43-L59 — (ShowRow Show,int Subject,int Season)? BatchOwner(string[] input,CancellationToken ct)
+- InitShortBatch · method · L60-L64 — void InitShortBatch()=>Exec("""
+- ShortBatchItem · method · L65-L71 — public ShortBatchInfo? ShortBatchItem(long renderId)
+- ShortLocal · method · L72-L79 — static string ShortLocal(string path)
+- ShortProbe · method · L80-L80 — static string ShortProbe(string encoder)=>Path.Combine(Path.GetDirectoryName(encoder)!,"ffprobe.exe");
+- PreviewShortBatch · method · L81-L142 — public async Task<ShortBatchPlan> PreviewShortBatch(IEnumerable<string> files,string tail,string folder,
+- QueueShortBatch · method · L144-L202 — public async Task<long[]> QueueShortBatch(ShortBatchPlan plan,bool authorized,CancellationToken cancel=default,

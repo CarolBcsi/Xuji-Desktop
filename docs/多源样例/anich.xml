@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>飛龍車站</title>
+    <link>https://example.invalid/anich/station1</link>
+    <description>离线演示快照，附件是无效地址，不含媒体。</description>
+    <item>
+      <title>飛龍車站 第2集</title>
+      <enclosure url="https://example.invalid/anich/s1e2.mp4" length="0" type="video/mp4" />
+    </item>
+    <item>
+      <title>飛龍車站 第3集</title>
+      <enclosure url="https://example.invalid/anich/s1e3.mp4" length="0" type="video/mp4" />
+    </item>
+    <item>
+      <title>飛龍車站 第4集</title>
+      <enclosure url="https://example.invalid/anich/s1e4.mp4" length="0" type="video/mp4" />
+    </item>
+  </channel>
+</rss>

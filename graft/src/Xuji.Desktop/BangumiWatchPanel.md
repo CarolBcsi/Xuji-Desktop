@@ -1,0 +1,37 @@
+# src/Xuji.Desktop/BangumiWatchPanel.cs
+
+- BangumiWatchPanel · class · L9-L597 — public sealed class BangumiWatchPanel:UserControl
+- Row · class · L33-L56 — sealed record Row(BangumiWatchRow Item,string Result,string Due,WatchCount? Stats,string SearchTerms)
+- Day · variable · L34-L34 — public string Day=>Item.Weekday is >0 and <=7?"周"+"一二三四五六日"[Item.Weekday-1]:"—";
+- Subject · variable · L35-L35 — public string Subject=>Item.Subject==0?"待关联":Item.Subject.ToString();
+- Track · variable · L36-L36 — public bool Track=>Item.Tracking;
+- Download · variable · L37-L37 — public bool Download=>Item.Tracking&&Item.Download;
+- Upload · variable · L38-L38 — public bool Upload=>Download&&Item.Upload;
+- CanTrack · variable · L39-L39 — public bool CanTrack=>Track||Item.Status!="审核暂停";
+- CanDownload · variable · L40-L40 — public bool CanDownload=>Download||Track&&Item.Status!="审核暂停";
+- CanUpload · variable · L41-L41 — public bool CanUpload=>Upload||Download&&Item.Status is not ("旧上传排除" or "审核暂停");
+- Matches · method · L42-L46 — public bool Matches(int mode)=>mode switch
+- CanChange · method · L47-L52 — public bool CanChange(string key,bool value)=>key switch
+- Seen · variable · L53-L53 — public string Seen=>Stats is not {Episodes:>0}?"—":$"{Stats.Episodes} / {Stats.Latest}";
+- Gaps · variable · L54-L54 — public string Gaps=>Stats is {Gaps:>0}?Stats.Gaps.ToString():"—";
+- Progress · variable · L55-L55 — public string Progress=>Stats==null?"—":$"{Stats.Attachments} / {Stats.Received} / {Stats.Rendered}";
+- BangumiWatchPanel · method · L57-L311 — public BangumiWatchPanel()
+- ShowCover · method · L312-L350 — async Task ShowCover(BangumiWatchRow item)
+- Run · method · L351-L354 — void Run(Action<Store> action)
+- Change · method · L355-L384 — void Change(Store db,string key,bool enabled,BangumiWatchRow? single=null)
+- Reload · method · L385-L385 — internal void Reload()=>Run(db=>Refresh(db));
+- Outcome · method · L386-L391 — static string Outcome(BangumiWatchRow item,OnlineWatchStatus? state)
+- Refresh · method · L392-L416 — void Refresh(Store db,bool bind=false)
+- Filter · method · L419-L435 — void Filter()
+- ManageSubscriptions · method · L436-L487 — void ManageSubscriptions(Store db)
+- WorkflowStages · variable · L490-L502 — internal CreatorWorkflowStageSnapshot[] WorkflowStages
+- CanStartDownloads · variable · L503-L503 — internal bool CanStartDownloads=>cycle==null&&accepting==null&&AutomaticTail.Available();
+- DownloadsRunning · variable · L504-L504 — internal bool DownloadsRunning=>joined&&cycle is {IsCancellationRequested:false}&&accepting is {IsCancellationRequested:false};
+- FlowFailure · variable · L505-L505 — internal string? FlowFailure {get;private set;}
+- DescribeFailure · method · L506-L516 — string DescribeFailure(string stage,Exception error,bool integrated)
+- StartDownloads · method · L517-L519 — internal void StartDownloads()
+- Receive · method · L520-L565 — async Task Receive(bool integrated=false)
+- StopWork · method · L566-L566 — public void StopWork(){cycle?.Cancel();accepting?.Cancel();}
+- RefreshProgress · method · L568-L573 — void RefreshProgress()
+- BeginWatching · method · L574-L574 — public void BeginWatching(){if(cycle==null)_=Cycle();}
+- Cycle · method · L575-L596 — async Task Cycle(bool integrated=false)

@@ -1,0 +1,22 @@
+# src/Xuji.Desktop/CreatorCommandServer.cs
+
+- CreatorReply · class · L11-L16 — internal sealed record CreatorReply(bool Ok,string State,string Message,bool LoggedIn=false,bool Armed=false,
+- Workflow · variable · L13-L13 — public CreatorWorkflowRuntimeSnapshot? Workflow {get;init;}
+- Identity · variable · L14-L14 — public CreatorProcessIdentity Identity {get;init;}=CreatorProcessIdentity.Current;
+- Line · method · L15-L15 — internal string Line()=>JsonSerializer.Serialize(this,JsonSerializerOptions.Web);
+- CreatorCommandServer · class · L20-L139 — internal sealed class CreatorCommandServer : IDisposable
+- QueueMutation · class · L22-L22 — internal sealed record QueueMutation(string Kind,string ItemKey,string NeighborKey="",int Direction=0,string Value="");
+- Completion · variable · L26-L26 — internal Task Completion{get;}
+- CreatorCommandServer · method · L27-L30 — internal CreatorCommandServer(Dispatcher owner,Func<string,Task<CreatorReply>> callback)
+- Dispose · method · L31-L31 — public void Dispose(){stop.Cancel();}
+- Listen · method · L32-L64 — async Task Listen(CancellationToken token)
+- Read · method · L65-L82 — static async Task<string?> Read(Stream pipe,CancellationToken token)
+- commandIsLongRunning · method · L83-L83 — static bool commandIsLongRunning(string? command)=>command?.StartsWith("desktop-control-v1:",StringComparison.Ordinal)==true;
+- TryParseQueueSnapshot · method · L84-L95 — internal static bool TryParseQueueSnapshot(string command,out int itemOffset,out int itemLimit,
+- IsWorkflowControl · method · L96-L96 — internal static bool IsWorkflowControl(string command)=>command is "start-workflow" or "stop-workflow";
+- TryParseQueueMutation · method · L97-L113 — internal static bool TryParseQueueMutation(string command,out QueueMutation? mutation)
+- SafeQueueSnapshot · method · L114-L125 — internal static CreatorQueueWorkflowSnapshot SafeQueueSnapshot(CreatorQueueWorkflowSnapshot snapshot)=>snapshot with
+- ClientMain · method · L126-L138 — internal static int ClientMain(string[] args)
+- MainWindow · class · L141-L169 — public partial class MainWindow
+- StartCreatorCommands · method · L143-L147 — void StartCreatorCommands(object sender,System.Windows.RoutedEventArgs e)
+- HandleCreatorCommandAsync · method · L148-L168 — internal async Task<CreatorReply> HandleCreatorCommandAsync(string command)

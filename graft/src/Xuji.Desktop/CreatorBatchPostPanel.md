@@ -1,0 +1,21 @@
+# src/Xuji.Desktop/CreatorBatchPostPanel.cs
+
+- BatchPostMode · enum · L10-L10 — internal enum BatchPostMode { Independent, Split, Combined }
+- BatchPostRequest · class · L11-L11 — internal sealed record BatchPostRequest(CreatorQueueItem[] Items,BatchPostMode Mode,int Parallelism,EpisodeSplit? Split);
+- CreatorBatchPostPanel · class · L14-L227 — internal sealed class CreatorBatchPostPanel:UserControl
+- Mode · variable · L38-L38 — BatchPostMode Mode=>(BatchPostMode)mode.SelectedIndex;
+- Active · variable · L39-L39 — bool Active=>busy||sending;
+- ActionButton · method · L40-L41 — static Button ActionButton(string name,string title)=>new(){Name=name,Content=title,Margin=new(6,0,0,0),
+- CreatorBatchPostPanel · method · L43-L84 — internal CreatorBatchPostPanel()
+- ConfigureRows · method · L85-L108 — void ConfigureRows()
+- SetItems · method · L110-L120 — internal void SetItems(IEnumerable<CreatorQueueItem> items)
+- SetState · method · L121-L126 — internal void SetState(bool available,bool busy,string reason="")
+- Report · method · L127-L133 — internal void Report(string message,double? fraction=null)
+- Filter · method · L134-L140 — void Filter()
+- ShowRows · method · L141-L148 — void ShowRows(CreatorQueueItem[] items,bool restore)
+- Adjust · method · L149-L153 — void Adjust()
+- Describe · method · L154-L172 — string Describe(out EpisodeSplit? recipe,out bool valid)
+- Update · method · L173-L201 — void Update()
+- Preview · method · L202-L210 — void Preview()
+- Edit · method · L211-L215 — void Edit()
+- Submit · method · L216-L226 — async Task Submit()

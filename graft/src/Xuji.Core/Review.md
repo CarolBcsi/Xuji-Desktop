@@ -1,0 +1,34 @@
+# src/Xuji.Core/Review.cs
+
+- ReviewEvidence · class · L6-L7 — public sealed record ReviewEvidence(SubmissionRow Receipt,int? State,string Reason,string Recipe,
+- ReviewEvent · class · L8-L10 — public sealed record ReviewEvent(long Id,string At,ReviewEvidence Evidence,string Result,bool Archived)
+- Label · variable · L9-L9 — public string Label => $"{(Archived?"[已归档] ":"")}{At[..19]} · {Evidence.Receipt.Show} S{Evidence.Receipt.Season}E{Evidence.Receipt.Episode} · {Evidence.Receipt.Bvid} · {Result} · {Evidence.Reason}";
+- ReviewBlock · class · L11-L13 — public sealed record ReviewBlock(string Show,string Name,int Season,int Episode,string Reason,string At)
+- Label · variable · L12-L12 — public string Label=>$"{Name} ({Show}) · {(Season==0?"整番":$"S{Season}E{Episode}")} · {At[..10]} · {Reason}";
+- ReviewQueueItem · class · L14-L14 — public sealed record ReviewQueueItem(string Show,int Season,int Episode,bool Traffic);
+- ReviewDecision · class · L15-L15 — public sealed record ReviewDecision(string Result,int Failures,int TrafficAttempts,bool Candidate=false,bool Traffic=false,bool Block=false);
+- ReviewPolicy · class · L17-L42 — public static class ReviewPolicy
+- Traffic · method · L18-L19 — public static bool Traffic(ReviewEvidence item)=>item.State==0 && item.Reason.Contains("稿件流量受影响",StringComparison.Ordinal)
+- RequiresManual · method · L20-L21 — public static bool RequiresManual(ReviewEvidence item)=>string.IsNullOrWhiteSpace(item.Reason) ||
+- Correctable · method · L22-L25 — public static bool Correctable(ReviewEvidence item)=>item.State is -2 or -50 or -4 &&
+- TrafficReady · method · L26-L26 — public static bool TrafficReady(int higherPending,int? quotaLeft,bool held)=>higherPending==0 && quotaLeft>0 && !held;
+- SameEpisode · method · L27-L28 — public static bool SameEpisode(SubmissionRow a,SubmissionRow b)=>
+- Cleanup · method · L30-L41 — public static string Cleanup(SubmissionRow old,SubmissionRow replacement,SubmissionRow? observedOld,
+- Store · class · L44-L257 — public sealed partial class Store
+- InitReview · method · L45-L53 — void InitReview()=>Exec("""
+- IsReviewBlocked · method · L54-L58 — public bool IsReviewBlocked(string show,int season=0,int episode=0)
+- ReviewBlocks · method · L59-L66 — public List<ReviewBlock> ReviewBlocks()
+- ReviewHistory · method · L67-L74 — public List<ReviewEvent> ReviewHistory()
+- ReviewReceipts · method · L75-L81 — public List<SubmissionRow> ReviewReceipts()
+- IntakeSubmissionGuards · method · L84-L98 — IEnumerable<SubmissionRow> IntakeSubmissionGuards()
+- Rejected · method · L99-L99 — static bool Rejected(ReviewEvidence x)=>x.State is -2 or -50&&x.Terminal&&ReviewPolicy.Correctable(x);
+- ChainFailures · method · L103-L113 — static int ChainFailures(ReviewEvidence item,Dictionary<string,ReviewEvidence> latest)
+- Decide · method · L114-L138 — static ReviewDecision Decide(ReviewEvidence item,List<ReviewEvidence> history,bool enabled)
+- ReviewQueue · method · L139-L156 — public IReadOnlyList<ReviewQueueItem> ReviewQueue()
+- PreviewReview · method · L157-L157 — public ReviewDecision PreviewReview(ReviewEvidence item)=>ReviewCore(item,false);
+- RecordReview · method · L158-L158 — public ReviewDecision RecordReview(ReviewEvidence item)=>Atomic(()=>ReviewCore(item,true));
+- ReviewCore · method · L159-L208 — ReviewDecision ReviewCore(ReviewEvidence item,bool save)
+- ReviewRestores · method · L209-L219 — public List<string> ReviewRestores()
+- RestoreReviewEpisode · method · L220-L223 — public void RestoreReviewEpisode(ReviewBlock expected)
+- RestoreReview · method · L224-L224 — public void RestoreReview(string show,IReadOnlyList<ReviewBlock>? expected=null)=>RestoreScope(show,null,expected);
+- RestoreScope · method · L225-L256 — void RestoreScope(string show,ReviewBlock? episode,IReadOnlyList<ReviewBlock>? expected)=>Atomic(()=>

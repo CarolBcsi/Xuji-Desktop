@@ -1,0 +1,35 @@
+# src/Xuji.Core/Store.cs
+
+- DisplayAliases · variable · L5-L5 — public sealed record ShowRow(string Id,string Site,string Local,bool Tracking,bool Download,bool Upload,string Aliases,string Season){ [System.Text.Json.Serialization.JsonIgnore] public bool Full {get;init;} [System.Text.Json.Serialization.JsonIgnore] public string DisplayAliases=>string.Join("、",Store.AliasNames(Aliases).Concat(Store.AliasNames(Aliases,"localAliases")).Distinct()); }
+- Full · variable · L5-L5 — public sealed record ShowRow(string Id,string Site,string Local,bool Tracking,bool Download,bool Upload,string Aliases,string Season){ [System.Text.Json.Serialization.JsonIgnore] public bool Full {get;init;} [System.Text.Json.Serialization.JsonIgnore] public string DisplayAliases=>string.Join("、",Store.AliasNames(Aliases).Concat(Store.AliasNames(Aliases,"localAliases")).Distinct()); }
+- ShowRow · class · L5-L5 — public sealed record ShowRow(string Id,string Site,string Local,bool Tracking,bool Download,bool Upload,string Aliases,string Season){ [System.Text.Json.Serialization.JsonIgnore] public bool Full {get;init;} [System.Text.Json.Serialization.JsonIgnore] public string DisplayAliases=>string.Join("、",Store.AliasNames(Aliases).Concat(Store.AliasNames(Aliases,"localAliases")).Distinct()); }
+- JobRow · class · L6-L6 — public sealed record JobRow(long Id,string Content,string Stage,string State,long Generation);
+- EventRow · class · L7-L7 — public sealed record EventRow(long Id,string At,string Kind,string Detail);
+- FieldsText · variable · L8-L8 — public sealed record ImportConflict(string Id,string[] Fields,ShowRow Current,ShowRow Incoming) { public string FieldsText => string.Join(", ",Fields); }
+- ImportConflict · class · L8-L8 — public sealed record ImportConflict(string Id,string[] Fields,ShowRow Current,ShowRow Incoming) { public string FieldsText => string.Join(", ",Fields); }
+- Conflicts · variable · L9-L9 — public sealed record ImportReport(int Source,int Added,int Existing,string Hash) { public ImportConflict[] Conflicts {get;init;}=[]; public string[] DestinationOnly {get;init;}=[]; }
+- DestinationOnly · variable · L9-L9 — public sealed record ImportReport(int Source,int Added,int Existing,string Hash) { public ImportConflict[] Conflicts {get;init;}=[]; public string[] DestinationOnly {get;init;}=[]; }
+- ImportReport · class · L9-L9 — public sealed record ImportReport(int Source,int Added,int Existing,string Hash) { public ImportConflict[] Conflicts {get;init;}=[]; public string[] DestinationOnly {get;init;}=[]; }
+- Store · class · L10-L111 — public sealed partial class Store : IDisposable
+- Store · method · L11-L11 — static Store(){SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());}
+- Store · method · L14-L14 — public Store(string path){db=OpenStore(path);}
+- Cmd · method · L15-L19 — StoreCommand Cmd(string sql,params object[] values)
+- Exec · method · L20-L20 — void Exec(string sql,params object[] values){using var c=Cmd(sql,values);c.ExecuteNonQuery();}
+- Dispose · method · L21-L21 — public void Dispose()=>db.Dispose();
+- Control · method · L22-L22 — public (string Intent,long Generation) Control(){using var c=Cmd("SELECT intent,generation FROM control");using var r=c.ExecuteReader();r.Read();return(r.GetString(0),r.GetInt64(1));}
+- Event · method · L23-L23 — void Event(string kind,string detail)=>Exec("INSERT INTO events(at,kind,detail) VALUES($0,$1,$2)",DateTimeOffset.UtcNow.ToString("O"),kind,detail);
+- Atomic · method · L24-L28 — T Atomic<T>(Func<T> action){Exec("BEGIN IMMEDIATE");try{var v=action();Exec("COMMIT");return v;}catch
+- StartDrill · method · L29-L29 — public void StartDrill()=>StartOffline(null,false);
+- StartOffline · method · L30-L39 — public bool StartOffline(long? expected,bool seed)=>Atomic(()=>
+- SeedDrill · method · L40-L40 — public void SeedDrill()=>Atomic(()=>{SeedInsideTransaction();return true;});
+- SeedInsideTransaction · method · L41-L44 — void SeedInsideTransaction()
+- Tick · method · L45-L45 — public bool Tick(long expected)=>Atomic(()=>{var s=Control();if(s.Intent!="simulation"||s.Generation!=expected||Dispatch().Mode!=WorkMode.Auto)return false;var job=Jobs().FirstOrDefault(x=>x.State=="ready" && CanRunScope(x.Stage is "发现" or "权限核对" or "下载（模拟）" ? "preparation" : "upload",""));if(job is null)return false;string[] stages=["发现","权限核对","下载（模拟）","出片（模拟）","受理（模拟）","公开回查（模拟）","入集排序（模拟）","完成（模拟）"];var index=Array.IndexOf(stages,job.Stage)+1;var next=stages[Math.Min(index,stages.Length-1)];Exec("UPDATE jobs SET stage=$0,state=$1,generation=$2 WHERE id=$3",next,index==stages.Length-1?"done":"ready",expected,job.Id);Event("SIMULATION_STEP",job.Content+" → "+next);return true;});
+- Shows · method · L46-L46 — public List<ShowRow> Shows(){var list=new List<ShowRow>();using var c=Cmd("SELECT * FROM shows ORDER BY site,id");using var r=c.ExecuteReader();while(r.Read())list.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5),r.GetString(6),r.GetString(7)));return list;}
+- Jobs · method · L47-L47 — public List<JobRow> Jobs(){var list=new List<JobRow>();using var c=Cmd("SELECT * FROM jobs ORDER BY id");using var r=c.ExecuteReader();while(r.Read())list.Add(new(r.GetInt64(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt64(4)));return list;}
+- Events · method · L48-L48 — public List<EventRow> Events()=>RecentEvents(500);
+- RecentEvents · method · L49-L56 — public List<EventRow> RecentEvents(int count)
+- SetPermission · method · L57-L57 — public void SetPermission(string id,string key,bool value)=>ApplyPermission(id,key,value,null);
+- SetWatchPermission · method · L58-L59 — public void SetWatchPermission(BangumiWatchRow expected,string key,bool value)=>
+- ApplyPermission · method · L60-L84 — void ApplyPermission(string id,string key,bool value,BangumiWatchRow? expected)=>Atomic(()=>
+- Import · method · L85-L109 — public ImportReport Import(string file)
+- LastImportReport · method · L110-L110 — public ImportReport? LastImportReport(){using var c=Cmd("SELECT payload FROM import_reports ORDER BY id DESC LIMIT 1");var json=c.ExecuteScalar() as string;return json==null?null:JsonSerializer.Deserialize<ImportReport>(json);}

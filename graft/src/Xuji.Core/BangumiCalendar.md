@@ -1,0 +1,23 @@
+# src/Xuji.Core/BangumiCalendar.cs
+
+- BangumiEntry · class · L8-L8 — public sealed record BangumiEntry(int Id,string Name,string Chinese,int Weekday,int Year);
+- BangumiCalendar · class · L10-L113 — public static class BangumiCalendar
+- Invalid · method · L12-L12 — static InvalidDataException Invalid(string why)=>new("Bangumi 名单："+why);
+- Check · method · L14-L23 — static void Check(BangumiEntry item)
+- Unique · method · L25-L34 — internal static BangumiEntry[] Unique(IEnumerable<BangumiEntry> items)
+- Number · method · L36-L40 — static int Number(JsonElement value)
+- Numeric · method · L41-L45 — static int Numeric(JsonElement item,string key)
+- Text · method · L46-L51 — static string Text(JsonElement item,string key)
+- Year · method · L52-L62 — static int Year(JsonElement item)
+- Merged · method · L63-L66 — static int Merged(int a,int b)
+- Title · method · L67-L72 — static string Title(JsonElement item,string key,string alt)
+- Read · method · L73-L98 — static IEnumerable<BangumiEntry> Read(JsonElement array)
+- Parse · method · L101-L112 — public static BangumiEntry[] Parse(string json)
+- Store · class · L115-L194 — public sealed partial class Store
+- InitBangumi · method · L116-L121 — void InitBangumi()=>Exec("""
+- BangumiEntries · method · L123-L130 — public BangumiEntry[] BangumiEntries()
+- SaveBangumiCalendar · method · L131-L164 — public void SaveBangumiCalendar(BangumiEntry[] entries)
+- BangumiFor · method · L166-L170 — public int? BangumiFor(string show)
+- BindBangumi · method · L171-L171 — public void BindBangumi(string show,int subject)=>Atomic(()=>BindBangumiCore(show,subject));
+- BindBangumiCore · method · L172-L184 — bool BindBangumiCore(string show,int subject)
+- UnbindBangumi · method · L185-L193 — public void UnbindBangumi(string show)=>Atomic(()=>

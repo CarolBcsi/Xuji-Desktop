@@ -1,0 +1,21 @@
+# src/Xuji.Desktop/NativeArchivePanel.cs
+
+- NativeArchivePanel · class · L11-L339 — public sealed class NativeArchivePanel:UserControl
+- AllowRemoval · variable · L17-L19 — internal bool AllowRemoval
+- NeedsReview · method · L31-L31 — internal static bool NeedsReview(int? state,string reason)=>state is -4 or -2||state==0&&NativeReview.TrafficAffected(0,reason);
+- Text · method · L40-L41 — static TextBlock Text(string text="")=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(3,4,3,4),
+- Table · method · L42-L55 — static DataGrid Table(params (string Caption,string Property,int Width)[] fields)
+- Act · method · L56-L59 — static Button Act(string text,Action click)
+- NativeArchivePanel · method · L61-L61 — public NativeArchivePanel():this(false){}
+- Browse · method · L62-L71 — internal void Browse(bool group,string state="全部状态",string text="")
+- Locate · method · L72-L76 — internal void Locate(string id)
+- NativeArchivePanel · method · L77-L188 — NativeArchivePanel(bool history)
+- SetDirectory · method · L189-L192 — public void SetDirectory(CreatorDirectory? directory)
+- SetVideos · method · L193-L193 — public void SetVideos(DirectoryVideo[] rows)=>Show(NativeArchive.List(rows),"已同步账号可见稿件，未返回合集关系。");
+- SetOpenVideos · method · L194-L194 — public void SetOpenVideos(CreatorOpenVideo[] rows)=>Show(NativeArchive.Open(rows),"开放平台 · 只显示账号可见稿件，未返回合集关系；编号缺失仍保留该行。");
+- Show · method · L195-L213 — void Show(NativeArchive next,string caption,bool full=false)
+- Filter · method · L214-L259 — void Filter()
+- Details · method · L260-L294 — void Details()
+- SelectedCodes · method · L295-L298 — internal string[] SelectedCodes(bool aid)
+- Copy · method · L299-L304 — void Copy(bool aid)
+- History · method · L307-L338 — void History()

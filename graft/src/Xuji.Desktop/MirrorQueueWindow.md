@@ -1,0 +1,26 @@
+# src/Xuji.Desktop/MirrorQueueWindow.cs
+
+- MirrorQueueWindow · class · L11-L200 — public sealed class MirrorQueueWindow : Window
+- Row · class · L12-L18 — sealed record Row(MirrorJob Item)
+- Episode · variable · L13-L13 — public string Episode=>$"{Item.Offer.Route.Title} · S{Item.Offer.Route.Season} E{Item.Offer.Route.Episode}";
+- Progress · variable · L14-L14 — public string Progress=>Item.Offer.Bytes>0?$"{(double)Item.Received/Item.Offer.Bytes:P1} · {Size(Item.Received)}":"—";
+- Retry · variable · L15-L15 — public string Retry=>Item.Retry?.ToLocalTime().ToString("MM-dd HH:mm:ss")??"—";
+- Target · variable · L16-L16 — public string Target=>Item.Bind?"模拟投递":"仅出片";
+- Intake · variable · L17-L17 — public string Intake=>Item.IntakeId>0?$"#{Item.IntakeId}":"—";
+- Size · method · L19-L19 — static string Size(long n)=>n<1024?$"{n:N0} B":n<1048576?$"{n/1024d:N1} KiB":$"{n/1048576d:N1} MiB";
+- ActionButton · method · L20-L20 — static Button ActionButton(string name,string caption)=>new(){Name=name,Content=caption,Padding=new Thickness(12,5,12,5)};
+- Note · method · L21-L21 — static TextBlock Note(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5)};
+- Line · method · L22-L28 — static WrapPanel Line(params FrameworkElement[] items)
+- Selected · variable · L46-L46 — MirrorJob? Selected=>(jobs.SelectedItem as Row)?.Item;
+- MirrorQueueWindow · method · L48-L92 — public MirrorQueueWindow(SourceRoute? route)
+- PathRow · method · L93-L104 — void PathRow(string label,TextBox input)
+- Reset · method · L105-L109 — void Reset()
+- UpdateActions · method · L110-L120 — void UpdateActions()
+- Query · method · L121-L124 — static Task<T> Query<T>(Func<Store,T> action)=>Task.Run(()=>
+- Run · method · L125-L137 — async void Run(Func<Task> action)
+- ResumeTimer · method · L138-L140 — void ResumeTimer()
+- MonitorJobs · method · L143-L151 — async void MonitorJobs()
+- Reload · method · L152-L168 — async Task Reload(string? message,long? select=null)
+- PreviewFiles · method · L169-L186 — async Task PreviewFiles()
+- Enqueue · method · L187-L194 — async Task Enqueue()
+- ChangeJob · method · L195-L199 — async Task ChangeJob(bool again)

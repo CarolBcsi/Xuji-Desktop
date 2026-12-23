@@ -1,0 +1,28 @@
+# src/Xuji.Desktop/Workspace.cs
+
+- WorkspacePages · class · L10-L13 — public sealed class WorkspacePages:TabControl
+- OnCreateAutomationPeer · method · L11-L12 — protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer()=>
+- MainWindow · class · L14-L393 — public partial class MainWindow
+- ShowCurrentEpisodes · method · L66-L66 — internal void ShowCurrentEpisodes()=>NavigatePage("实际逐集进度");
+- GoLocalRender · method · L67-L67 — void GoLocalRender(object sender,RoutedEventArgs e)=>NavigatePage("后台渲染");
+- GoLocalAssets · method · L68-L68 — void GoLocalAssets(object sender,RoutedEventArgs e)=>NavigatePage("素材盘点");
+- ManageAutoTails · method · L69-L72 — void ManageAutoTails(object sender,RoutedEventArgs e)
+- ShowMediaLocations · method · L73-L86 — void ShowMediaLocations()
+- InspectEpisodes · method · L87-L91 — void InspectEpisodes(object sender,RoutedEventArgs args)
+- ViewTitleHistory · method · L92-L96 — void ViewTitleHistory(object sender,RoutedEventArgs e)
+- FitShell · method · L98-L120 — void FitShell()
+- SetupWorkspace · method · L121-L188 — void SetupWorkspace()
+- NavigatePage · method · L189-L198 — void NavigatePage(string key)
+- RevealDestination · method · L202-L217 — void RevealDestination()
+- ActiveKey · variable · L218-L218 — string ActiveKey=>(Pages.SelectedItem as TabItem)?.Header as string??"工作台";
+- IsPrimary · method · L219-L219 — static bool IsPrimary(string group)=>group is "日常工作" or "运行与设置";
+- SyncPage · method · L221-L257 — void SyncPage()
+- FindTerms · method · L258-L268 — static string FindTerms(string key)=>key switch
+- BuildMenu · method · L269-L326 — void BuildMenu()
+- StartSaved · method · L327-L333 — void StartSaved(object sender,RoutedEventArgs args)
+- ShowWatchLibrary · method · L334-L337 — void ShowWatchLibrary()
+- ShowBangumi · method · L338-L341 — void ShowBangumi()
+- UpdateShell · method · L342-L392 — void UpdateShell(Store store)
+- StatusLabel · class · L394-L402 — public sealed class StatusLabel : System.Windows.Data.IValueConverter
+- Convert · method · L395-L400 — public object Convert(object value,Type target,object parameter,System.Globalization.CultureInfo culture)=>value switch
+- ConvertBack · method · L401-L401 — public object ConvertBack(object value,Type target,object parameter,System.Globalization.CultureInfo culture)=>System.Windows.Data.Binding.DoNothing;

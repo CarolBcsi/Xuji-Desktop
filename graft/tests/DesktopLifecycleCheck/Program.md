@@ -1,0 +1,24 @@
+# tests/DesktopLifecycleCheck/Program.cs
+
+- Program · class · L10-L345 — internal static class Program
+- Check · method · L12-L15 — static void Check(bool value,string label)
+- Request · method · L16-L17 — static CreatorControlRequest Request(string operation,object arguments)=>
+- Raw · method · L18-L21 — static CreatorControlRequest Raw(string operation,string arguments)
+- Snapshot · method · L22-L22 — static JsonElement Snapshot(CreatorReply reply)=>JsonSerializer.SerializeToElement(reply.Snapshot,JsonSerializerOptions.Web);
+- Call · method · L23-L24 — static async Task<CreatorReply> Call(MainWindow window,string operation,object arguments)=>
+- Guard · method · L25-L28 — static object Guard(JsonElement snapshot)=>new
+- Main · method · L30-L53 — [STAThread] static int Main(string[] args)
+- RunShutdownChild · method · L55-L72 — static int RunShutdownChild(Application app)
+- Verify · method · L74-L158 — static async Task Verify(MainWindow window,bool stopOnly)
+- StorageReadFailureCheck · method · L160-L169 — static async Task StorageReadFailureCheck(MainWindow window)
+- ShutdownGuardChecks · method · L171-L217 — static async Task ShutdownGuardChecks(MainWindow window)
+- ReplyHookChecks · method · L219-L260 — static async Task ReplyHookChecks(MainWindow window)
+- SendPipe · method · L262-L270 — static async Task<string> SendPipe(string database,string command)
+- ShutdownProcessCheck · method · L272-L307 — static async Task ShutdownProcessCheck()
+- ShutdownObservationChecks · method · L309-L323 — static async Task ShutdownObservationChecks()
+- WorkerFixture · class · L325-L344 — sealed class WorkerFixture:IDisposable
+- Completion · variable · L328-L328 — internal Task Completion{get;}
+- Command · variable · L329-L329 — internal string? Command{get;private set;}
+- WorkerFixture · method · L330-L330 — internal WorkerFixture(){Completion=Run();}
+- Run · method · L331-L342 — async Task Run()
+- Dispose · method · L343-L343 — public void Dispose(){stop.Cancel();mutex.Dispose();stop.Dispose();}

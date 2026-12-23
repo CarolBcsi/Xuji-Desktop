@@ -1,0 +1,27 @@
+# src/Xuji.Core/ArchiveReconcile.cs
+
+- ArchiveLegacy · class · L6-L9 — public sealed record ArchiveLegacy(long Index,string SiteId,int? Season,string Collection,int Episode,long Aid,
+- Day · variable · L8-L8 — public string Day=>SubmittedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)??"";
+- ArchiveLedger · class · L10-L10 — public sealed record ArchiveLedger(ArchiveLegacy[] Rows,string Summary);
+- ArchiveResult · class · L11-L12 — public sealed record ArchiveResult(long? Index,string SiteId,int? Season,string Collection,int Episode,long Aid,
+- ArchiveReport · class · L13-L13 — public sealed record ArchiveReport(ArchiveResult[] Rows,string Summary,bool Complete);
+- ArchiveReconcile · class · L15-L164 — public static partial class ArchiveReconcile
+- Entry · class · L24-L24 — sealed record Entry(long Aid,string Bvid,string Site,int? Season,int Episode,string Collection,string State);
+- Open · method · L25-L41 — static JsonDocument Open(string path)
+- Field · method · L42-L42 — static JsonElement Field(JsonElement row,string key)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(key,out var value)?value:default;
+- Text · method · L43-L45 — static string Text(JsonElement value)=>value.ValueKind switch
+- Get · method · L46-L46 — static string Get(JsonElement row,string key)=>Text(Field(row,key));
+- Num · method · L47-L50 — static long Num(JsonElement value)
+- N · method · L51-L51 — static long N(JsonElement row,string key)=>Num(Field(row,key));
+- Positive · method · L52-L52 — static int Positive(JsonElement row,string key)=>N(row,key) is >0 and <=99999?(int)N(row,key):0;
+- Identifier · method · L53-L53 — static string Identifier(JsonElement row,string key)=>N(row,key)>0?Get(row,key):"";
+- Site · method · L54-L54 — static string Site(JsonElement row)=>Regex.IsMatch(Get(row,"siteId"),@"\A[A-Za-z0-9_-]{1,64}\z")?Get(row,"siteId"):"";
+- Bv · method · L55-L55 — static string Bv(JsonElement row)=>Regex.IsMatch(Get(row,"bvid"),@"\ABV[A-Za-z0-9]{10}\z")?Get(row,"bvid"):"";
+- Stamp · method · L56-L60 — static DateTimeOffset? Stamp(JsonElement row,string key)
+- ListOf · method · L61-L64 — static JsonElement[]? ListOf(JsonElement row,string key)
+- Repeated · method · L65-L65 — static HashSet<T> Repeated<T>(IEnumerable<T> input)=>input.GroupBy(x=>x).Where(x=>x.Count()>1).Select(x=>x.Key).ToHashSet();
+- ReadLegacy · method · L66-L90 — public static ArchiveLedger ReadLegacy(string path)
+- Result · method · L91-L92 — static ArchiveResult Result(ArchiveLegacy x,string status,string next,string state="待查",string order="待查")=>
+- Preview · method · L93-L94 — public static ArchiveReport Preview(ArchiveLedger ledger)=>new(ledger.Rows.Select(x=>Result(x,x.Problem==""?"仅历史":x.Problem,
+- Compare · method · L96-L99 — public static ArchiveReport Compare(ArchiveLedger ledger,string manifestPath,string expectedAccount,DateTimeOffset now)
+- CompareDocument · method · L100-L163 — internal static ArchiveReport CompareDocument(ArchiveLedger ledger,JsonElement root,string expectedAccount,DateTimeOffset now)

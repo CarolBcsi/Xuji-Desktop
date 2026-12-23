@@ -1,0 +1,22 @@
+# src/Xuji.Desktop/CreatorAutomation.cs
+
+- CreatorWorkspace · class · L9-L398 — public sealed partial class CreatorWorkspace
+- ReadDeferredException · class · L23-L23 — sealed class ReadDeferredException:Exception {}
+- CurrentQuota · variable · L26-L26 — DateTimeOffset? CurrentQuota=>CurrentUid==quotaOwner&&quotaUntil>DateTimeOffset.UtcNow?quotaUntil:null;
+- QuotaLabel · method · L27-L27 — static string QuotaLabel(DateTimeOffset until)=>$"投稿额度已满 · {until.ToLocalTime():MM-dd HH:mm:ss} 后重新核对";
+- FrequencyHoldLabel · method · L28-L28 — static string FrequencyHoldLabel(DateTimeOffset until)=>$"平台返回投稿频率限制；仅暂停投稿，{until.ToLocalTime():MM-dd HH:mm:ss} 后自动复查。下载、出片和回执/合集核对继续运行。待核稿件不会自动重投。";
+- MarkQuota · method · L29-L29 — void MarkQuota(long uid,DateTimeOffset? until){quotaOwner=uid;quotaUntil=until;}
+- WaitForQuota · method · L30-L38 — void WaitForQuota(NativeAutoSlot permit,NativeIdentity owner,DateTimeOffset until)
+- NextReadAt · variable · L42-L43 — DateTimeOffset? NextReadAt=>nextAfterReceipt is {} receipt&&(retryDirectoryAt==null||receipt>retryDirectoryAt)
+- ScheduleDirectoryRetry · method · L44-L50 — void ScheduleDirectoryRetry(DateTimeOffset due)
+- AddAutomation · method · L51-L80 — void AddAutomation(StackPanel panel)
+- AutoControls · method · L81-L110 — void AutoControls()
+- Disarm · method · L111-L130 — void Disarm(string state,string message)
+- CancelAutomation · method · L131-L131 — void CancelAutomation()=>StopAutomaticRun("本次自动任务已取消，已提交的稿件不会撤回。");
+- CancelForScopePause · method · L132-L140 — internal bool CancelForScopePause(string message,string show="")
+- StopAutomaticRun · method · L141-L147 — void StopAutomaticRun(string message)
+- CheckLocal · method · L148-L148 — Task CheckLocal(bool publish,bool forceRefresh=false)=>ScanQueue(publish,forceRefresh,false);
+- ScanQueue · method · L149-L223 — async Task ScanQueue(bool publish,bool forceRefresh,bool starting)
+- TryAutoSubmit · method · L224-L364 — async Task TryAutoSubmit(CancellationToken ct)
+- ShouldPrepareLocal · method · L365-L366 — internal static bool ShouldPrepareLocal(PriorityMode priority,string localKind,string? readyKind,bool postingHeld)=>
+- HandleCommand · method · L367-L397 — internal CreatorReply HandleCommand(string command)

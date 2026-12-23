@@ -1,0 +1,24 @@
+# src/Xuji.Core/NativeArchive.cs
+
+- NativeArchiveItem · class · L10-L32 — public sealed record NativeArchiveItem(long? Aid,string Bvid,string ResourceId,string Title,
+- Label · variable · L12-L12 — public string Label=>State.HasValue?$"{Status} ({State})":Status;
+- Matches · method · L13-L31 — public bool Matches(string filter,string text)
+- NativeArchiveMember · class · L34-L34 — public sealed record NativeArchiveMember(int Position,long Aid,string Title,string Bvid,string Status);
+- NativeArchiveGroup · class · L35-L41 — public sealed record NativeArchiveGroup(long Id,string Title,int? State,int? Count,bool Complete,NativeArchiveMember[] Members)
+- Check · variable · L36-L36 — public string Check=>Complete?"已核对":"待核";
+- Size · variable · L37-L37 — public string Size=>$"{Members.Length} / {Count?.ToString()??"?"}";
+- Matches · method · L38-L40 — public bool Matches(string text)=>text.Length==0||Id.ToString().Contains(text)||Check.Contains(text)||
+- NativeArchive · class · L43-L95 — public sealed record NativeArchive(NativeArchiveItem[] Videos,NativeArchiveGroup[] Groups)
+- Status · method · L44-L47 — static string Status(int code,string reason)=>code switch
+- Open · method · L48-L49 — public static NativeArchive Open(CreatorOpenVideo[] data)=>new(data.Select(v=>new NativeArchiveItem(
+- List · method · L50-L51 — public static NativeArchive List(DirectoryVideo[] data)=>new(data.Select(v=>new NativeArchiveItem(
+- Key · method · L55-L55 — static string Key(string name)=>Noise.Replace(name.Normalize(NormalizationForm.FormKC),"");
+- Directory · method · L57-L94 — public static NativeArchive Directory(CreatorDirectory data)
+- NativeArchiveHistory · class · L99-L175 — public sealed record NativeArchiveHistory(long Uid,DateTimeOffset Captured,NativeArchive View)
+- Envelope · class · L100-L100 — sealed record Envelope(long Uid,CreatorDirectory Snapshot);
+- SaveChangedAsync · method · L101-L126 — internal static async Task<bool> SaveChangedAsync(string root,long uid,CreatorDirectory data,CancellationToken ct)
+- Root · variable · L127-L127 — static string Root=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji","CreatorReports");
+- Name · method · L128-L133 — static bool Name(string name,out long uid)
+- Reports · method · L134-L141 — public static string[] Reports()
+- Load · method · L142-L146 — public static NativeArchiveHistory Load(string name)
+- Read · method · L147-L174 — internal static NativeArchiveHistory Read(Stream input,long expected)

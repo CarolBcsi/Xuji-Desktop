@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="CheckStudioPublish" BeforeTargets="PrepareForPublish"
+          Condition="$([System.String]::Copy('$(PublishDir)').Contains('Creator-')) and ('$(MSBuildProjectName)' == 'Xuji.Desktop' or '$(MSBuildProjectName)' == 'Xuji.Worker')">
+    <Error Condition="'$(XujiStudioSeedSha)' == ''" Text="Creator packages require XujiStudioSeedSha. Use scripts/Publish-Studio.ps1." />
+  </Target>
+</Project>

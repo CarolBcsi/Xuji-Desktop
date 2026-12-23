@@ -1,0 +1,32 @@
+# src/Xuji.Core/SourceSweep.cs
+
+- SweepRow · class · L6-L10 — public sealed record SweepRow(string Source,string Provider,string Status,string Note,string Title,string Line,int Offset,int Candidates,int[] Episodes,int Added,bool Write,bool Schedule)
+- Work · variable · L7-L7 — public string Work{get;init;}="";
+- SearchFile · variable · L8-L8 — public string SearchFile{get;init;}="";
+- DetailFile · variable · L9-L9 — public string DetailFile{get;init;}="";
+- SweepRoute · class · L11-L11 — public sealed record SweepRoute(int Episode,string Source,string Provider,int Original,string Line,int Alternatives);
+- SweepPreview · class · L12-L12 — public sealed record SweepPreview(string Show,int Season,int Subject,string File,string Stamp,long Generation,string Intent,string Pin,SweepRow[] Rows,SweepRoute[] Routes,bool CanApply,bool CanArm);
+- SweepRecord · class · L14-L18 — public sealed record SweepRecord(long Id,string Show,int Season,int Subject,string File,DateTimeOffset At,
+- FileName · variable · L16-L16 — public string FileName=>Path.GetFileName(File);
+- LocalTime · variable · L17-L17 — public string LocalTime=>At.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+- Store · class · L20-L262 — public sealed partial class Store
+- LogSweep · method · L21-L34 — void LogSweep(SweepPreview preview,bool arm,string schedule="")
+- SweepHistory · method · L35-L45 — public SweepRecord[] SweepHistory(string show,int season)
+- SweepFiles · class · L47-L70 — sealed class SweepFiles(string folder,CancellationToken token):IDisposable
+- Length · variable · L51-L51 — public long Length=>bytes;
+- Count · variable · L52-L52 — public int Count=>pins.Count;
+- OverLimit · variable · L53-L53 — public bool OverLimit=>bytes>32L*1024*1024;
+- Digest · variable · L54-L54 — public string Digest=>string.Join(";",hashes);
+- Pin · method · L55-L64 — public void Pin(string name)
+- Read · method · L65-L68 — public string Read(string name)
+- Dispose · method · L69-L69 — public void Dispose(){foreach(var file in pins)file.Dispose();}
+- SweepStep · class · L71-L71 — sealed record SweepStep(SweepInput Input,AnimeSearchHit[] Hits,SourceCandidate? Choice,FeedReport? Report);
+- SweepState · class · L72-L72 — sealed record SweepState(string Provider,string Hits,string Chosen,string Revision,string Episodes);
+- SweepHash · method · L73-L73 — static string SweepHash<T>(T value)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+- SweepFolder · method · L74-L77 — static string SweepFolder(string file)
+- PreviewSweep · method · L78-L82 — public SweepPreview PreviewSweep(string show,int season,string file,CancellationToken token=default)
+- InspectSweep · method · L83-L203 — SweepPreview InspectSweep(string show,int season,string file,SweepFiles files,Dictionary<string,SweepStep> steps,CancellationToken token)
+- ApplySweep · method · L205-L216 — public int ApplySweep(SweepPreview preview,CancellationToken token=default)
+- WriteSweep · method · L217-L235 — int WriteSweep(SweepPreview current,Dictionary<string,SweepStep> steps,CancellationToken token)
+- ArmSweep · method · L236-L248 — public long[] ArmSweep(SweepPreview preview,int weekday,int hour,int minute,CancellationToken token=default)
+- ScheduleSweep · method · L249-L261 — long[] ScheduleSweep(SweepPreview current,Dictionary<string,SweepStep> steps,string folder,int weekday,int hour,int minute,CancellationToken token)

@@ -1,0 +1,50 @@
+# src/Xuji.Core/SourceShelf.cs
+
+- SourceProvider · class · L6-L12 — public sealed record SourceProvider(string Id,string Name,string Family,int Rank,bool Enabled,AnimeProfile? Profile)
+- DownloadAllowed · variable · L7-L7 — public bool DownloadAllowed {get;init;}
+- UpstreamVersion · variable · L8-L8 — public string UpstreamVersion {get;init;}="";
+- UpstreamApi · variable · L9-L9 — public string UpstreamApi {get;init;}="";
+- Format · variable · L10-L10 — public string Format=>UpstreamVersion!=""?(Profile==null?$"AnimeFlow 上游 v{UpstreamVersion} · API {UpstreamApi}（待适配/验证）":$"{(Profile.IsApi?Profile.Method+" JSON":"XPath")} · 上游 v{UpstreamVersion}（使用内置或本地配置）"):Family=="AniCh"?"标准 / 解码搜索 JSON":Family!="AnimeFlow"?"标准结果 JSON":Profile==null?"待导入搜索规则":Profile.IsApi?Profile.Method+" JSON":"XPath";
+- Active · variable · L11-L11 — public string Active=>Enabled?"已启用":"停用";
+- SourceCandidate · class · L13-L15 — public sealed record SourceCandidate(string Show,int Season,string Source,string Provider,string Title,string Link,string Verdict,bool Bound)
+- Binding · variable · L14-L14 — public string Binding=>Bound?"已选":"";
+- DownloadPreview · class · L18-L18 — internal sealed record DownloadPreview(SourceRoute Visible,string Status,string Candidate);
+- SourceRoute · class · L19-L31 — public sealed record SourceRoute(string Show,int Season,int Episode,string Source,string Provider,string Title,string Revision,int Alternatives,bool Attachment)
+- BatchPolicy · variable · L21-L23 — [System.Text.Json.Serialization.JsonInclude]
+- Edition · variable · L24-L26 — [System.Text.Json.Serialization.JsonInclude]
+- Line · variable · L27-L27 — public string Line{get;init;}="";
+- Original · variable · L28-L28 — public int Original{get;init;}
+- OriginalLabel · variable · L29-L29 — public string OriginalLabel=>Original>0?Original.ToString():"—";
+- Kind · variable · L30-L30 — public string Kind=>Attachment?"已见附件 · 未下载":"仅观察";
+- Store · class · L33-L403 — public sealed partial class Store
+- FlowId · method · L34-L34 — internal static string FlowId(string name)=>"AF"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())))[..16];
+- InitShelf · method · L35-L52 — void InitShelf()
+- ShelfStopped · method · L53-L55 — void ShelfStopped()
+- StoredSourceProviders · method · L56-L80 — SourceProvider[] StoredSourceProviders()
+- RefreshAnimeFlowDirectory · method · L82-L115 — public int RefreshAnimeFlowDirectory(AnimeFlowUpstreamItem[] items)=>Atomic(()=>
+- SourceDownloadAllowed · method · L116-L116 — public bool SourceDownloadAllowed(string source)=>SourceProviders().Any(p=>p.Id==source&&p.Enabled&&p.DownloadAllowed);
+- SetSourceDownload · method · L117-L125 — public void SetSourceDownload(string id,bool allow)=>Atomic(()=>
+- WriteSourceDownload · method · L126-L130 — void WriteSourceDownload(string id,bool allow)
+- Provider · method · L131-L131 — SourceProvider Provider(string id)=>SourceProviders().SingleOrDefault(x=>x.Id==id)??throw new ArgumentException("来源不存在");
+- ImportAnimeProfiles · method · L132-L157 — public int ImportAnimeProfiles(string json)
+- RankSources · method · L158-L160 — void RankSources(List<SourceProvider> all)
+- MoveSource · method · L161-L170 — public void MoveSource(string id,int delta)=>Atomic(()=>
+- EnableSource · method · L171-L179 — public void EnableSource(string id,bool enabled)=>Atomic(()=>
+- ShelfShow · method · L180-L185 — ShowRow ShelfShow(string show,int season)
+- PinSource · method · L186-L192 — public void PinSource(string show,int season,string id)=>Atomic(()=>
+- SourcePolicyEpoch · method · L193-L200 — long SourcePolicyEpoch()
+- PinnedSource · method · L201-L205 — public string PinnedSource(string show,int season)
+- ImportSourcePage · method · L206-L216 — public int ImportSourcePage(string id,string show,int season,string content)
+- ReadSourceHits · method · L217-L224 — internal static AnimeSearchHit[] ReadSourceHits(SourceProvider p,string content)
+- SaveSourceHits · method · L225-L234 — void SaveSourceHits(string id,string show,int season,AnimeSearchHit[] hits)
+- CandidateNames · method · L235-L242 — (string[] Names,int Year) CandidateNames(string show,int season)
+- SourceCandidates · method · L243-L260 — public SourceCandidate[] SourceCandidates(string show,int season,string keyword="")
+- BindSource · method · L261-L270 — public void BindSource(SourceCandidate hit,bool bind)=>Atomic(()=>
+- ImportSourceEpisodes · method · L271-L286 — public FeedReport ImportSourceEpisodes(SourceCandidate hit,string data,bool authorized)
+- SourceRoutes · method · L287-L288 — public SourceRoute[] SourceRoutes(string show,int season)=>SourceOptions(show,season)
+- SourceOptions · method · L289-L290 — public SourceRoute[] SourceOptions(string show,int season)=>
+- DownloadRestriction · method · L291-L293 — internal string DownloadRestriction(SourceProvider p)=>!p.Enabled?"已停用":
+- PreviewDownloads · method · L298-L302 — internal DownloadPreview[] PreviewDownloads(string show,int season)
+- ReadDownloadPreview · method · L303-L349 — DownloadPreview[] ReadDownloadPreview(string show,int season)
+- RawSourceOptions · method · L350-L384 — SourceRoute[] RawSourceOptions(string show,int season)
+- QueueSourceSample · method · L385-L402 — public long QueueSourceSample(SourceRoute route,string file,string tail)

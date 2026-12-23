@@ -1,0 +1,21 @@
+# src/Xuji.Core/NativeDirectoryPrefetch.cs
+
+- NativeDirectoryPrefetch · class · L7-L40 — internal sealed class NativeDirectoryPrefetch(
+- Copy · method · L12-L15 — internal static CreatorDirectory Copy(CreatorDirectory source)=>source with
+- Same · method · L16-L19 — internal static bool Same(CreatorDirectory a,CreatorDirectory b)=>a.Captured==b.Captured&&a.Pages==b.Pages&&
+- Directory · variable · L20-L20 — internal CreatorDirectory Directory=>Copy(NeedsFullSync?baseline:result);
+- NeedsFullSync · variable · L21-L21 — internal bool NeedsFullSync=>issue.Length!=0;
+- Reason · variable · L22-L22 — internal string Reason=>NeedsFullSync?issue:PendingAids.Count>0?$"{PendingAids.Count} 份稿件尚未显示，等待定点回查。":"";
+- PendingAids · variable · L23-L23 — internal IReadOnlyList<long> PendingAids{get;}=pending.AsReadOnly();
+- CheckedAids · variable · L24-L24 — internal IReadOnlyList<long> CheckedAids{get;}=Array.AsReadOnly(issue.Length==0?patches.Keys.ToArray():[]);
+- Patches · variable · L25-L25 — internal IReadOnlyDictionary<long,(NativeDetail Detail,long Collection,long Page)> Patches{get;}=patches.AsReadOnly();
+- Groups · variable · L26-L27 — internal IReadOnlyDictionary<long,NativeMembers> Groups=>groups.ToDictionary(p=>p.Key,
+- CheckedGroup · method · L28-L28 — internal bool CheckedGroup(long id)=>groups.ContainsKey(id);
+- MatchesResult · method · L29-L29 — internal bool MatchesResult(CreatorDirectory active)=>Same(active,result);
+- Started · variable · L30-L30 — internal DateTimeOffset Started=>started;
+- Owns · method · L31-L31 — internal bool Owns(object key,NativeIdentity? user)=>ReferenceEquals(owner,key)&&ReferenceEquals(user,account);
+- Take · method · L32-L39 — internal bool Take(CreatorDirectory? active,CancellationToken ct)
+- NativeCreator · class · L42-L236 — public sealed partial class NativeCreator
+- VerifiedSince · method · L47-L55 — internal bool VerifiedSince(CreatorDirectory batch,long aid,DateTimeOffset since,long collection=0)
+- PrefetchDirectoryAsync · method · L57-L195 — internal async Task<NativeDirectoryPrefetch> PrefetchDirectoryAsync(CreatorDirectory expected,long uid,
+- AdoptPrefetch · method · L198-L235 — internal bool AdoptPrefetch(NativeDirectoryPrefetch prefetch,CancellationToken ct)

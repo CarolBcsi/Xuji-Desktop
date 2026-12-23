@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Xuji.UiTests</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(StudioRoot)'!=''">
+    <DefineConstants>$(DefineConstants);STUDIO</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup><Using Include="System.IO" /><Using Include="System.Net.Http" /></ItemGroup>
+  <ItemGroup Condition="'$(StudioRoot)'==''">
+    <ProjectReference Include="../../src/Xuji.Desktop/Xuji.Desktop.csproj"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(StudioRoot)'!=''">
+    <Reference Include="Xuji.Core" HintPath="$(StudioRoot)/Xuji.Core.dll"/>
+    <Reference Include="Xuji.Desktop" HintPath="$(StudioRoot)/Xuji.Desktop.dll"/>
+    <Reference Include="Microsoft.Data.Sqlite" HintPath="$(StudioRoot)/Microsoft.Data.Sqlite.dll"/>
+    <Reference Include="SQLitePCLRaw.core" HintPath="$(StudioRoot)/SQLitePCLRaw.core.dll"/>
+    <Reference Include="SQLitePCLRaw.provider.winsqlite3" HintPath="$(StudioRoot)/SQLitePCLRaw.provider.winsqlite3.dll"/>
+    <Content Include="$(StudioRoot)/creator-*.json" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)"/>
+    <Content Include="$(StudioRoot)/WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" Link="WebView2Loader.dll"/>
+  </ItemGroup>
+</Project>

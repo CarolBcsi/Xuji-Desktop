@@ -1,0 +1,43 @@
+# src/Xuji.Core/AniChClient.cs
+
+- AniChItem · class · L8-L8 — public sealed record AniChItem(long Id,string Title,long Episode);
+- AniChLine · class · L9-L28 — public sealed record AniChLine(string Caption,string Url,string Source,long Episode,string Type="",int Sort=0)
+- WorkTitle · variable · L10-L10 — public string WorkTitle{get;init;}="";
+- LineIndex · variable · L11-L11 — public int LineIndex{get;init;}
+- SubtitleLabel · method · L12-L12 — internal string SubtitleLabel()=>EpisodeFile.Version("",Caption+" "+Source+" "+Type);
+- ForEpisode · method · L13-L23 — internal static AniChLine[] ForEpisode(IEnumerable<AniChLine> lines,long number)
+- Media · variable · L24-L27 — public Uri? Media{get
+- AniChEpisode · class · L29-L29 — public sealed record AniChEpisode(long Number,double Seconds,string Title);
+- AniChLogin · class · L30-L30 — public sealed record AniChLogin(bool Ok,string Message,string Token,string User);
+- Proto · class · L33-L71 — static class Proto
+- Strings · method · L34-L43 — public static byte[] Strings(params (int Field,string Value)[] fields)
+- Varint · method · L44-L47 — static void Varint(List<byte> output,uint value)
+- Read · method · L48-L69 — public static IEnumerable<(int Field,int Wire,uint Number,byte[] Bytes)> Read(byte[] b)
+- Text · method · L70-L70 — public static string Text(byte[] b)=>Encoding.UTF8.GetString(b);
+- AniChClient · class · L73-L296 — public static class AniChClient
+- Client · method · L76-L78 — static HttpClient Client()=>new(new SocketsHttpHandler{AllowAutoRedirect=false,UseCookies=false})
+- Csv · method · L79-L79 — static string Csv(byte[] b)=>string.Join(",",b);
+- Header · method · L80-L81 — static string? Header(string? token)=>string.IsNullOrEmpty(token)?null:
+- Send · method · L82-L93 — static async Task<(HttpStatusCode Status,byte[] Body,string Type)> Send(HttpMethod method,string path,string? token,
+- Json · method · L94-L103 — static bool Json(byte[] body,out JsonElement root)
+- Str · method · L104-L108 — static string Str(JsonElement obj,params string[] names)
+- LoginAsync · method · L110-L117 — public static async Task<AniChLogin> LoginAsync(string user,string password,CancellationToken token)
+- ParseLogin · method · L119-L149 — internal static AniChLogin ParseLogin(byte[] body,string typed)
+- Display · method · L150-L151 — static string Display(string name,string typed)=>
+- RequireSuccess · method · L152-L156 — static void RequireSuccess(HttpStatusCode status,string operation)
+- QueryJson · method · L157-L168 — static bool QueryJson(byte[] body,out JsonElement root)
+- SearchAsync · method · L169-L169 — public static Task<AniChItem[]> SearchAsync(string keyword,string? token,CancellationToken cancellation)=>SearchPageAsync(keyword,0,token,cancellation);
+- SearchPageAsync · method · L170-L176 — public static async Task<AniChItem[]> SearchPageAsync(string keyword,long skip,string? token,CancellationToken cancellation)
+- ParseSearch · method · L177-L200 — internal static AniChItem[] ParseSearch(byte[] body)
+- EpisodesAsync · method · L202-L207 — public static async Task<AniChEpisode[]> EpisodesAsync(long id,string? token,CancellationToken cancellation)
+- RejectHtml · method · L208-L211 — static void RejectHtml(byte[] body)
+- ParseEpisodes · method · L212-L238 — internal static AniChEpisode[] ParseEpisodes(byte[] body)
+- VodAsync · method · L240-L245 — public static async Task<AniChLine[]> VodAsync(long id,long episode,string? token,CancellationToken cancellation)
+- RawAsync · method · L248-L249 — public static Task<(HttpStatusCode Status,byte[] Body)> RawAsync(string path,string? token,CancellationToken cancellation)=>
+- Lines · method · L251-L287 — public static AniChLine[] Lines(byte[] body)
+- DecodeUrl · method · L287-L295 — }    public static string DecodeUrl(string value)
+- Store · class · L298-L323 — public sealed partial class Store
+- InitAniCh · method · L299-L299 — void InitAniCh()=>Exec("CREATE TABLE IF NOT EXISTS anich_account(id INTEGER PRIMARY KEY CHECK(id=1),token TEXT NOT NULL,user TEXT NOT NULL,saved INTEGER NOT NULL)");
+- AniChAccount · method · L300-L309 — public (string Token,string User,DateTimeOffset Saved)? AniChAccount()
+- SaveAniChAccount · method · L310-L316 — public void SaveAniChAccount(string token,string user)=>Atomic(()=>
+- ClearAniChAccount · method · L317-L322 — public void ClearAniChAccount()=>Atomic(()=>

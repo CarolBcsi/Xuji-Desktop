@@ -1,0 +1,23 @@
+{
+  "Id": "Batch36",
+  "Title": "星河",
+  "Season": 1,
+  "Region": "日本",
+  "Weekday": 2,
+  "Status": "ok",
+  "Episodes": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "Local": [
+    1,
+    2,
+    4
+  ],
+  "Rendered": [],
+  "Published": [],
+  "Review": []
+}

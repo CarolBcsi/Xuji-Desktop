@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Xuji.Tests</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StudioRoot)'==''">
+    <ProjectReference Include="../../src/Xuji.Core/Xuji.Core.csproj"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(StudioRoot)'!=''">
+    <Reference Include="Xuji.Core" HintPath="$(StudioRoot)/Xuji.Core.dll"/>
+    <Reference Include="Microsoft.Data.Sqlite" HintPath="$(StudioRoot)/Microsoft.Data.Sqlite.dll"/>
+    <Reference Include="SQLitePCLRaw.core" HintPath="$(StudioRoot)/SQLitePCLRaw.core.dll"/>
+    <Reference Include="SQLitePCLRaw.provider.winsqlite3" HintPath="$(StudioRoot)/SQLitePCLRaw.provider.winsqlite3.dll"/>
+  </ItemGroup>
+</Project>

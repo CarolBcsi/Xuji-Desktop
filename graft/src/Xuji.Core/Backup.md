@@ -1,0 +1,23 @@
+# src/Xuji.Core/Backup.cs
+
+- BackupFile · class · L7-L7 — public sealed record BackupFile(string Name,long Bytes,string Sha256,string Intent,long Generation,Dictionary<string,long> Tables);
+- BackupResult · class · L8-L8 — public sealed record BackupResult(string Directory,DateTimeOffset Created,BackupFile[] Files);
+- OfflineBackup · class · L9-L183 — public static class OfflineBackup
+- OfflineBackup · method · L14-L14 — static OfflineBackup()=>RuntimeHelpers.RunClassConstructor(typeof(Store).TypeHandle);
+- Local · method · L15-L21 — static string Local(string path)
+- Open · method · L22-L32 — static SqliteConnection Open(string file,SqliteOpenMode mode)
+- Exec · method · L33-L37 — static object? Exec(SqliteConnection db,string sql)
+- Describe · method · L38-L67 — static BackupFile Describe(SqliteConnection db,string name,bool hash)
+- Inspect · method · L68-L72 — public static BackupFile Inspect(string database)
+- Frozen · method · L73-L78 — static BackupFile Frozen(string file)
+- SameRows · method · L79-L79 — static bool SameRows(BackupFile a,BackupFile b)=>a.Tables.Count==b.Tables.Count&&a.Tables.All(x=>b.Tables.TryGetValue(x.Key,out var n)&&x.Value==n);
+- ListSnapshots · method · L81-L87 — public static string[] ListSnapshots(string root)
+- Verify · method · L88-L102 — public static BackupResult Verify(string folder)
+- Publish · method · L103-L125 — static BackupResult Publish(string root,string kind,long bytes,long reserve,Func<string,BackupFile[]> write)
+- Pin · method · L126-L129 — static void Pin(SqliteConnection db)
+- ByteEstimate · method · L130-L130 — static long ByteEstimate(SqliteConnection db)=>checked(Convert.ToInt64(Exec(db,"PRAGMA page_size"))*Convert.ToInt64(Exec(db,"PRAGMA page_count")));
+- CopyPinned · method · L131-L141 — static BackupFile CopyPinned(SqliteConnection source,string dest)
+- Create · method · L142-L142 — public static BackupResult Create(string database,string root,long reserve=8*1024*1024)=>CreateCore(database,root,reserve,false);
+- CreateCore · method · L143-L161 — internal static BackupResult CreateCore(string database,string root,long reserve,bool trial)
+- Restore · method · L162-L162 — public static BackupResult Restore(string snapshot,string root)=>RestoreCore(snapshot,root,false);
+- RestoreCore · method · L163-L182 — internal static BackupResult RestoreCore(string snapshot,string root,bool baseline)

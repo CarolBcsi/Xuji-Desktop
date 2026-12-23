@@ -1,0 +1,60 @@
+# src/Xuji.Desktop/CreatorMcpServer.cs
+
+- CreatorMcpServer · class · L14-L584 — internal static class CreatorMcpServer
+- Run · method · L25-L113 — internal static async Task<int> Run()
+- ToolDefinitions · method · L115-L129 — static object[] ToolDefinitions()=>[
+- DesktopTool · class · L131-L131 — sealed record DesktopTool(string Name,string Description,bool ReadOnly,object Schema,string Scope="local",bool ChangesAccount=false,bool Destructive=false);
+- NativeDesktopTools · method · L132-L136 — static object[] NativeDesktopTools()=>NativeDesktopToolSpecs().Select(tool=>(object)new
+- NativeDesktopToolSpecs · method · L137-L171 — static DesktopTool[] NativeDesktopToolSpecs()=>[
+- Props · method · L172-L172 — static Dictionary<string,object> Props(params (string Name,object Schema)[] properties)=>properties.ToDictionary(x=>x.Name,x=>x.Schema,StringComparer.Ordinal);
+- ObjectSchema · method · L173-L176 — static object ObjectSchema(Dictionary<string,object>? properties=null,params string[] required)
+- StringSchema · method · L177-L180 — static object StringSchema(int? min=null,int? max=null,string? pattern=null)
+- StringEnum · method · L181-L181 — static object StringEnum(params string[] values)=>new{type="string",@enum=values};
+- IntegerSchema · method · L182-L182 — static object IntegerSchema(long min,long max)=>new{type="integer",minimum=min,maximum=max};
+- BoolSchema · method · L183-L183 — static object BoolSchema()=>new{type="boolean"};
+- ArraySchema · method · L184-L184 — static object ArraySchema(object items,int maxItems)=>new{type="array",items,maxItems};
+- LifecycleMutationSchema · method · L185-L187 — static object LifecycleMutationSchema()=>ObjectSchema(Props(
+- DesktopPreferencesSchema · method · L188-L195 — static object DesktopPreferencesSchema()=>new
+- BuildQueueMutationCommand · method · L197-L220 — static string BuildQueueMutationCommand(string name,JsonElement call)
+- BuildWorkflowCommand · method · L221-L226 — static string BuildWorkflowCommand(string name,JsonElement call)
+- BuildDesktopControlCommand · method · L227-L238 — static string BuildDesktopControlCommand(JsonElement call)
+- BuildDesktopOperationCommand · method · L239-L245 — static string BuildDesktopOperationCommand(string operation,JsonElement call)
+- DesktopControlCallAsync · method · L246-L251 — static async Task<object> DesktopControlCallAsync(JsonElement call)
+- StartTrackedOperation · method · L252-L259 — static object StartTrackedOperation(string operation,string command)
+- OperationDedupeKey · method · L260-L270 — static string OperationDedupeKey(string operation,string command)
+- ReadOperationStatus · method · L271-L282 — static object ReadOperationStatus(JsonElement call)
+- DesktopCapabilities · method · L283-L292 — static object DesktopCapabilities()=>new
+- PriorityCommand · method · L293-L294 — static string PriorityCommand(string priority)=>priority is "normal" or "gaps" or "repairs"
+- BuildMoveCommand · method · L295-L299 — static string BuildMoveCommand(string itemKey,string neighborKey,string direction)
+- MutationArguments · method · L300-L310 — static JsonElement MutationArguments(JsonElement call,string[] expected)
+- QueueMutationAsync · method · L311-L333 — static async Task<object> QueueMutationAsync(string command,bool includeSnapshot=false)
+- ReadLine · method · L335-L343 — static string? ReadLine(StreamReader reader)
+- Write · method · L344-L344 — static void Write(StreamWriter output,object message)=>output.WriteLine(JsonSerializer.Serialize(message,Json));
+- ServerInfo · method · L345-L345 — static object ServerInfo()=>new{name="xuji-desktop-control",version=CreatorProcessIdentity.Current.AppVersion};
+- Success · method · L346-L357 — static object Success(JsonElement? id,object result,bool modern=false)
+- Error · method · L358-L358 — static object Error(JsonElement? id,int code,string message,object? data=null)=>new{jsonrpc="2.0",id,error=new{code,message,data}};
+- TryModernMeta · method · L359-L366 — static bool TryModernMeta(JsonElement root,out string? version)
+- Arguments · method · L367-L375 — static EventArgs Arguments(JsonElement call)
+- QueueArguments · method · L376-L386 — static QueueArgs QueueArguments(JsonElement call)
+- EventArgs · class · L387-L387 — sealed record EventArgs(long AfterId,int Limit);
+- QueueArgs · class · L388-L388 — sealed record QueueArgs(int ItemOffset,int ItemLimit,int GroupOffset,int GroupLimit);
+- McpCallException · class · L389-L389 — sealed class McpCallException(string message):Exception(message);
+- ValidateNoArguments · method · L390-L393 — static void ValidateNoArguments(JsonElement call)
+- StatusAsync · method · L394-L421 — static async Task<object> StatusAsync()
+- ProcessIdentity · method · L422-L427 — static object? ProcessIdentity(JsonElement root)
+- QueueSnapshotAsync · method · L428-L464 — static async Task<object> QueueSnapshotAsync(QueueArgs args)
+- WorkflowRuntime · method · L467-L493 — static object? WorkflowRuntime(JsonElement root)
+- QueueGroup · method · L494-L497 — static object QueueGroup(JsonElement x)=>new{collection=Sanitize(Text(x,"collection")),show=Sanitize(Text(x,"show")),
+- QueueItem · method · L498-L505 — static object QueueItem(JsonElement x)=>new{index=Int(x,"index"),show=Sanitize(Text(x,"show")),episode=Int(x,"episode"),
+- QueueControlKey · method · L506-L510 — static string? QueueControlKey(JsonElement x)
+- SanitizeLeaf · method · L511-L514 — static string SanitizeLeaf(string value)
+- NullableDate · method · L515-L516 — static DateTimeOffset? NullableDate(JsonElement x,string name)=>
+- Date · method · L517-L517 — static DateTimeOffset? Date(JsonElement x,string name)=>NullableDate(x,name);
+- NullableInt · method · L521-L522 — static int? NullableInt(JsonElement x,string name)=>x.TryGetProperty(name,out var value)&&
+- ReadControlSnapshot · method · L523-L546 — static object ReadControlSnapshot()
+- ReadEvents · method · L547-L562 — static object ReadEvents(EventArgs args)
+- OpenReadonly · method · L563-L567 — static SqliteConnection OpenReadonly(string path)
+- Sanitize · method · L568-L579 — static string Sanitize(string value)
+- Text · method · L580-L580 — static string Text(JsonElement x,string name)=>x.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()!:"";
+- Bool · method · L581-L581 — static bool Bool(JsonElement x,string name)=>x.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.True;
+- Int · method · L582-L583 — static int Int(JsonElement x,string name)=>x.TryGetProperty(name,out var v)&&

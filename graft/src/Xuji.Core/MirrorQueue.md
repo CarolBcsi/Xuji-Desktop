@@ -1,0 +1,31 @@
+# src/Xuji.Core/MirrorQueue.cs
+
+- MirrorOffer · class · L5-L12 — public sealed record MirrorOffer(SourceRoute Route,DiscoveryEpisode Gap,long Generation,string File,string Tail,
+- FullRevision · variable · L7-L8 — [System.Text.Json.Serialization.JsonInclude]
+- Review · variable · L9-L9 — public long Review {get;init;}
+- PermissionRevision · variable · L10-L10 — public long PermissionRevision {get;init;}
+- UploadRevision · variable · L11-L11 — public long UploadRevision {get;init;}
+- MirrorJob · class · L13-L14 — public sealed record MirrorJob(long Id,MirrorOffer Offer,bool Bind,string State,string Note,long Received,long Resumed,
+- Store · class · L16-L280 — public sealed partial class Store
+- InitMirrors · method · L17-L26 — void InitMirrors()=>Exec("""
+- MirrorRevision · method · L27-L30 — long MirrorRevision(string show)
+- MirrorUploadRevision · method · L31-L35 — long MirrorUploadRevision(string show)
+- RevokeMirrors · method · L36-L46 — void RevokeMirrors(string show,bool uploadOnly=false)
+- MirrorPending · method · L47-L54 — bool MirrorPending(string show,int season,int episode,long? except=null)
+- MirrorJobs · method · L55-L55 — public MirrorJob[] MirrorJobs()=>ReadMirrors(null);
+- ReadMirrors · method · L56-L73 — MirrorJob[] ReadMirrors(long? id,bool activeOnly=false)
+- MirrorUri · method · L74-L80 — Uri MirrorUri(SourceRoute route)
+- MirrorGap · method · L81-L85 — DiscoveryEpisode MirrorGap(SourceRoute route)
+- CheckMirror · method · L86-L102 — Uri CheckMirror(MirrorOffer offer,bool bind,long? own=null)
+- MirrorHash · method · L103-L114 — static async Task<string> MirrorHash(FileStream stream,CancellationToken token,Action? guard=null)
+- CheckPair · method · L115-L118 — static void CheckPair(string file,string tail)
+- PreviewMirror · method · L119-L120 — public Task<MirrorOffer> PreviewMirror(SourceRoute route,string file,string tail,CancellationToken token=default)=>
+- PreviewMirrorCore · method · L121-L138 — async Task<MirrorOffer> PreviewMirrorCore(SourceRoute route,string file,string tail,CancellationToken token,string? pinnedTail)
+- QueueMirror · method · L139-L143 — public long QueueMirror(MirrorOffer offer,bool bind)
+- InsertMirror · method · L144-L158 — long InsertMirror(MirrorOffer offer,bool bind)
+- CancelMirror · method · L159-L169 — public bool CancelMirror(long id)
+- RetryMirror · method · L170-L175 — public bool RetryMirror(long id,long generation)=>Atomic(()=>
+- RecoverMirrors · method · L177-L185 — public void RecoverMirrors(long generation)
+- InlineMirrorProgress · class · L186-L188 — sealed class InlineMirrorProgress(Action<long> report):IProgress<long>
+- Report · method · L187-L187 — public void Report(long bytes)=>report(bytes);
+- ProcessMirror · method · L189-L279 — public async Task<bool> ProcessMirror(CancellationToken token,long generation)

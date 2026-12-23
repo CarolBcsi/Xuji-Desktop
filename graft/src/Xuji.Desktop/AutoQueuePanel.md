@@ -1,0 +1,65 @@
+# src/Xuji.Desktop/AutoQueuePanel.cs
+
+- AutoQueuePanel · class · L9-L945 — public sealed class AutoQueuePanel : UserControl
+- Current · variable · L11-L11 — public CreatorQueueItem? Current { get; private set; }
+- Scope · variable · L13-L28 — internal NativeAutoSlot? Scope
+- BatchChoices · variable · L33-L33 — internal CreatorQueueItem[] BatchChoices {get;private set;}=[];
+- ClearChoices · method · L34-L39 — void ClearChoices()
+- ShowChoices · method · L40-L49 — void ShowChoices(CreatorPick pick,bool manual)
+- NativePlan · variable · L50-L50 — internal NativeQueuePlan? NativePlan {get;private set;}
+- NextLocal · variable · L51-L51 — internal LocalQueueEntry? NextLocal=>NativePlan?.Next(Priority,Ascending,Scope);
+- QueueRow · class · L71-L71 — sealed record QueueRow(CreatorQueueItem Item,string Show,int Episode,string BangumiCollection,string File);
+- PlanRow · class · L72-L74 — sealed record PlanRow(CreatorQueueItem Item,int Index,string Show,int Episode,string Collection,string Title,
+- LocalActivitySnapshot · variable · L82-L82 — internal CreatorQueueWorkflowItem? LocalActivitySnapshot=>localActivity;
+- WorkflowSnapshot · variable · L84-L84 — public CreatorQueueWorkflowSnapshot WorkflowSnapshot=>GetWorkflowSnapshot(0,CreatorQueueWorkflowSnapshot.MaxPageSize,0,CreatorQueueWorkflowSnapshot.MaxPageSize);
+- GetWorkflowSnapshot · method · L85-L100 — internal CreatorQueueWorkflowSnapshot GetWorkflowSnapshot(int itemOffset,int itemLimit,int groupOffset,int groupLimit)
+- ConfigurationLocked · variable · L102-L102 — internal bool ConfigurationLocked {get;set;}
+- UpdateLiveControls · method · L103-L109 — internal void UpdateLiveControls()
+- ResetLocal · method · L110-L122 — void ResetLocal()
+- RankingFailed · variable · L123-L123 — internal bool RankingFailed {get;private set;}
+- CurrentKind · variable · L124-L124 — internal string CurrentKind {get;private set;}="";
+- Ascending · variable · L125-L125 — internal bool Ascending=>episodeOrder.SelectedIndex==1;
+- Priority · variable · L126-L126 — internal PriorityMode Priority=>priority.SelectedIndex switch{1=>PriorityMode.Gaps,2=>PriorityMode.Repairs,_=>PriorityMode.Normal};
+- ChoosePriority · method · L127-L131 — internal void ChoosePriority(PriorityMode mode)
+- SelectedPreferences · variable · L134-L134 — internal PostingPreferences SelectedPreferences=>new(Priority,Ascending,(PostingCoverMode)coverMode.SelectedIndex);
+- ShowPreferenceState · method · L142-L146 — void ShowPreferenceState()
+- LoadPreferences · method · L147-L160 — void LoadPreferences()
+- SavePreferences · method · L161-L178 — void SavePreferences()
+- Actions · variable · L179-L179 — public StackPanel Actions { get; }=new();
+- InvalidateDirectory · method · L194-L205 — internal void InvalidateDirectory()
+- BeginSync · method · L206-L210 — internal void BeginSync()
+- BeginRecheck · method · L213-L220 — internal void BeginRecheck()
+- RetainPlanForRecheck · method · L221-L260 — void RetainPlanForRecheck(CreatorQueueWorkflowSnapshot previous,PlanRow[] previousRows,QueueRow[] previousParked)
+- ShowReceipt · method · L261-L267 — internal void ShowReceipt(NativeReceiptView receipt)
+- EndSession · method · L268-L273 — internal void EndSession()
+- SelectRevision · method · L275-L287 — internal void SelectRevision(CreatorQueueItem item)
+- UseDirectory · method · L288-L293 — internal Task UseDirectory(CreatorDirectory verified,long account)
+- Note · method · L294-L295 — static TextBlock Note(string name)=>new(){Name=name,TextWrapping=TextWrapping.Wrap,FontSize=13,
+- AutoQueuePanel · method · L297-L375 — public AutoQueuePanel()
+- Reload · method · L377-L496 — async Task Reload(CreatorQueueItem? requested=null)
+- UploadColumns · method · L498-L503 — static void UploadColumns(DataGrid grid)
+- Display · method · L504-L504 — QueueRow Display(CreatorQueueItem item)=>new(item,item.Show,item.Episode,item.Collection,Path.GetFileName(item.File));
+- QueueKey · method · L505-L505 — static string QueueKey(string collection,int episode)=>collection+"/"+episode;
+- Leaf · method · L506-L509 — static string Leaf(string? path)
+- ClipField · method · L510-L515 — static string ClipField(string? value,int maxLength)
+- CapWorkflowItem · method · L516-L521 — static CreatorQueueWorkflowItem CapWorkflowItem(CreatorQueueWorkflowItem item)=>item with
+- CapWorkflowGroup · method · L522-L524 — static CreatorQueueWorkflowGroup CapWorkflowGroup(CreatorQueueWorkflowGroup group)=>group with
+- PostWorkflowState · method · L525-L534 — static (string State,string Stage) PostWorkflowState(NativePost post)=>post.Stage switch
+- NeedsWorkflowReview · method · L535-L536 — static bool NeedsWorkflowReview(CreatorQueueWorkflowItem item)=>
+- IsObservedPostStage · method · L538-L539 — static bool IsObservedPostStage(string stage)=>stage is "传输中" or "提交待核" or "已受理" or
+- ShowFullPlan · method · L540-L635 — void ShowFullPlan(CreatorQueueIndex index,CreatorPick pick)
+- RefreshPlanRows · method · L636-L653 — void RefreshPlanRows()
+- ShowManualQueue · method · L655-L666 — void ShowManualQueue(CreatorPick pick)
+- BuildWorkflowGroups · method · L669-L695 — internal static CreatorQueueWorkflowGroup[] BuildWorkflowGroups(CreatorQueueWorkflowItem[] items)
+- PublishWorkflowSnapshot · method · L696-L818 — void PublishWorkflowSnapshot()
+- SetLocalActivity · method · L819-L824 — internal void SetLocalActivity(LocalQueueEntry task,string state,string stage,string reason="")
+- ClearLocalActivity · method · L825-L829 — internal void ClearLocalActivity(LocalQueueEntry task)
+- QueueEditBlock · method · L830-L832 — string QueueEditBlock()=>closed?"工作台已关闭。":ranking!=null||queueEditBusy?"正在重排，请稍后。":
+- UpdateQueueEditControls · method · L833-L842 — void UpdateQueueEditControls()
+- ReorderSelected · method · L843-L849 — async Task ReorderSelected(int delta)
+- ChangeQueueState · method · L850-L854 — async Task ChangeQueueState(bool restore)
+- MoveQueueItemAsync · method · L855-L869 — internal async Task<CreatorQueueControlResult> MoveQueueItemAsync(string itemKey,string neighborKey,int direction)
+- ChangeQueueItemStateAsync · method · L870-L898 — internal Task<CreatorQueueControlResult> ChangeQueueItemStateAsync(string itemKey,bool restore)
+- SetPriorityFromCommand · method · L899-L926 — internal CreatorQueueControlResult SetPriorityFromCommand(PriorityMode mode)
+- IsCurrentTask · method · L927-L928 — bool IsCurrentTask(CreatorQueueItem item)=>Scope!=null&&Current is {} current&&
+- SaveQueueOrder · method · L929-L944 — Task<CreatorQueueControlResult> SaveQueueOrder(List<QueueRow> rows)

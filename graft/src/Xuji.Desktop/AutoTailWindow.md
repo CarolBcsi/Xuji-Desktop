@@ -1,0 +1,26 @@
+# src/Xuji.Desktop/AutoTailWindow.cs
+
+- AutoTailWindow · class · L15-L266 — internal sealed class AutoTailWindow : Window
+- Segment · class · L18-L22 — sealed record Segment(string Path,long Bytes)
+- Name · variable · L19-L19 — public string Name=>System.IO.Path.GetFileName(Path);
+- Folder · variable · L20-L20 — public string Folder=>System.IO.Path.GetDirectoryName(Path)??"";
+- Size · variable · L21-L21 — public string Size=>Bytes<=0?"缺失或不可用":DisplaySize(Bytes);
+- Row · class · L24-L24 — sealed record Row(int Number,Segment File);
+- DisplaySize · method · L25-L27 — static string DisplaySize(double bytes)=>bytes switch
+- Current · variable · L45-L45 — List<Segment> Current=>lists[active];
+- Dirty · method · L46-L46 — bool Dirty(int i)=>cleared[i]||!lists[i].Select(x=>x.Path).SequenceEqual(saved.Files((AutoTailKind)i));
+- Changed · variable · L47-L47 — bool Changed=>Kinds.Any(k=>Dirty((int)k));
+- ActionButton · method · L48-L52 — static Button ActionButton(string name,string text,Action action,string? tip=null)
+- AutoTailWindow · method · L53-L136 — public AutoTailWindow()
+- ReadFile · method · L137-L144 — static Segment ReadFile(string path)
+- LoadSaved · method · L145-L158 — void LoadSaved()
+- Status · method · L159-L159 — void Status(string message,Brush? color=null){note.Text=message;note.Foreground=color??SourceUi.Secondary;}
+- Refresh · method · L160-L191 — void Refresh(IEnumerable<int>? selected=null)
+- Selection · method · L192-L192 — int[] Selection()=>grid.SelectedItems.Cast<Row>().Select(x=>x.Number-1).Order().ToArray();
+- UpdateButtons · method · L193-L201 — void UpdateButtons()
+- Pick · method · L202-L206 — void Pick()
+- AcceptDrop · method · L207-L213 — internal void AcceptDrop(IDataObject data)
+- AddFiles · method · L214-L226 — internal void AddFiles(string[] paths)
+- Remove · method · L227-L232 — void Remove()
+- Move · method · L233-L247 — void Move(int direction)
+- Save · method · L248-L265 — async Task Save()

@@ -1,0 +1,51 @@
+# src/Xuji.Core/NativeCreator.cs
+
+- NativeIdentity · class · L7-L7 — public sealed record NativeIdentity(long Uid,string Name);
+- NativeScan · class · L8-L8 — public sealed record NativeScan(string? Code,string Message);
+- NativeDetail · class · L9-L13 — public sealed record NativeDetail(long Aid,string Bvid,string Title,int State,string Status,string Reason,
+- DescriptionReceived · variable · L12-L12 — public bool DescriptionReceived {get;init;}
+- NativeCreator · class · L17-L331 — public sealed partial class NativeCreator : IDisposable
+- site · variable · L23-L23 — NativeCreatorTransport.Endpoint site=>transport.Site;
+- storage · variable · L24-L24 — NativeCreatorTransport.Endpoint storage=>transport.Storage;
+- Account · variable · L29-L29 — public NativeIdentity? Account{get;private set;}
+- SubmissionFrequencyRestricted · method · L35-L35 — internal static bool SubmissionFrequencyRestricted(Exception error)=>error.Data.Contains(submissionFrequencyKey);
+- ResponseCode · method · L36-L36 — internal static long? ResponseCode(Exception error)=>error.Data[responseCodeKey] is long code?code:null;
+- ResponseEndpoint · method · L37-L37 — internal static string? ResponseEndpoint(Exception error)=>error.Data[responseEndpointKey] as string;
+- RequiresPause · method · L38-L38 — internal static bool RequiresPause(Exception ex)=>ex.Data.Contains(holdKey);
+- RetryMembershipItem · method · L39-L40 — internal static bool RetryMembershipItem(Exception ex)=>!RequiresPause(ex)&&!NeedsLogin(ex)&&
+- DailyQuotaReached · method · L41-L41 — internal static bool DailyQuotaReached(Exception ex)=>ex.Data.Contains(uploadQuotaKey);
+- PlatformPause · method · L42-L42 — static InvalidDataException PlatformPause()=>AutomationPause("平台要求验证或限流，本次连接已停止，不自动重试。");
+- AutomationPause · method · L43-L43 — internal static InvalidDataException AutomationPause(string reason)=>new(reason){Data={[holdKey]=true}};
+- Directory · variable · L44-L44 — public CreatorDirectory? Directory{get;private set;}
+- MemberChecks · variable · L45-L45 — internal (int Read,int Reused)? MemberChecks{get;private set;}
+- DirectoryTiming · variable · L46-L46 — internal string DirectoryTiming {get;private set;}="";
+- Details · variable · L47-L47 — public NativeDetail[] Details=>details.Values.ToArray();
+- NativeCreator · method · L48-L48 — public NativeCreator():this(null,null){}
+- NativeCreator · method · L49-L52 — internal NativeCreator(HttpMessageHandler? service,HttpMessageHandler? upload)
+- Dispose · method · L53-L53 — public void Dispose(){Account=null;Directory=null;verifiedSlice=null;MemberChecks=null;details.Clear();detailPages.Clear();members.Clear();transport.Dispose();}
+- S · method · L54-L54 — static string S(JsonElement row,string name)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(name,out var x)&&x.ValueKind==JsonValueKind.String?x.GetString()??"":"";
+- N · method · L55-L55 — static long? N(JsonElement row,string name)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(name,out var x)&&x.ValueKind==JsonValueKind.Number&&x.TryGetInt64(out var n)?n:null;
+- Field · method · L56-L56 — static JsonElement Field(JsonElement row,string name)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(name,out var x)?x:default;
+- Send · method · L57-L66 — static async Task<JsonElement> Send(NativeCreatorTransport.Endpoint client,HttpRequestMessage request,CancellationToken ct,bool allowMissing=false)
+- SafeEndpoint · method · L67-L72 — static string SafeEndpoint(string endpoint)
+- Data · method · L73-L105 — static JsonElement Data(JsonElement root,string endpoint="未知接口")
+- IsSubmissionFrequencyLimit · method · L106-L114 — static bool IsSubmissionFrequencyLimit(string message)
+- IsDailyUploadLimit · method · L115-L128 — static bool IsDailyUploadLimit(string message)
+- Get · method · L129-L134 — async Task<JsonElement> Get(string url,CancellationToken ct)
+- Login · method · L135-L162 — public async Task<NativeIdentity> Login(IProgress<NativeScan> progress,CancellationToken ct)
+- Identity · method · L163-L171 — async Task<NativeIdentity> Identity(CancellationToken ct)
+- Check · method · L172-L174 — void Check(JsonElement item)
+- Count · method · L175-L175 — static int? Count(JsonElement row)=>(int?)(N(row,"epCount")??N(row,"ep_count")??N(row,"episode_count"));
+- ArchiveExplanation · method · L176-L180 — static string ArchiveExplanation(JsonElement archive,JsonElement envelope)
+- ArchiveReason · method · L181-L183 — internal static string ArchiveReason(string status,string explanation)=>
+- ProjectVideos · method · L184-L208 — internal string ProjectVideos(JsonElement data)
+- Section · method · L209-L212 — async Task<JsonElement> Section(long id,CancellationToken ct)
+- ReadMembers · method · L213-L214 — async Task<NativeMembers> ReadMembers(long id,CancellationToken ct)=>
+- DirectoryPause · method · L217-L218 — internal static int DirectoryPause(double sinceLastStartMs)=>double.IsFinite(sinceLastStartMs)&&sinceLastStartMs>=0
+- DirectoryClock · class · L219-L230 — sealed class DirectoryClock
+- Requests · variable · L221-L221 — internal int Requests {get;private set;}
+- Wait · method · L222-L229 — internal async Task Wait(CancellationToken ct)
+- Page · method · L231-L258 — async Task<string> Page(string kind,int page,long id,CancellationToken ct,Dictionary<long,NativeMembers>? recent=null,DirectoryClock? clock=null)
+- Sync · method · L259-L260 — public Task<CreatorDirectory> Sync(IProgress<string>? progress,CancellationToken ct)=>
+- SyncForStart · method · L265-L280 — internal Task<CreatorDirectory> SyncForStart(CreatorDirectory expected,long owner,long target,
+- ReadDirectory · method · L281-L330 — async Task<CreatorDirectory> ReadDirectory(IProgress<string>? progress,CancellationToken ct,

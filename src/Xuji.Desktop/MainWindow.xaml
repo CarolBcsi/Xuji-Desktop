@@ -1,0 +1,578 @@
+<Window xmlns:local="clr-namespace:Xuji.Desktop" x:Class="Xuji.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="序集 · 桌面工作台" Width="1240" Height="810" MinWidth="900" MinHeight="600" WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#19253D" Background="#F3F5FB" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+<Window.Resources>
+ <ResourceDictionary>
+  <ResourceDictionary.MergedDictionaries>
+   <ResourceDictionary Source="/Xuji.Desktop;component/WorkspaceTheme.xaml"/>
+  </ResourceDictionary.MergedDictionaries>
+  <local:StatusLabel x:Key="StatusLabel"/>
+  <Style TargetType="ButtonBase" x:Key="NavButton">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#41516A"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="HorizontalContentAlignment" Value="Left"/>
+   <Setter Property="Margin" Value="0,1"/><Setter Property="MinHeight" Value="34"/>
+   <Setter Property="Padding" Value="12,5"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ButtonBase">
+     <Border x:Name="Fill" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Fill" Property="Background" Value="{DynamicResource Workspace.Hover}"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Fill" Property="Background" Value="{DynamicResource Workspace.Current}"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Fill" Property="Background" Value="{DynamicResource Workspace.Current}"/></Trigger>
+     </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </ResourceDictionary>
+</Window.Resources>
+<Grid x:Name="ShellRoot" Background="#F0F3FB">
+ <Grid.ColumnDefinitions><ColumnDefinition x:Name="RailWidth" Width="192"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+ <DockPanel Background="Transparent" LastChildFill="True">
+  <StackPanel x:Name="RailTop" DockPanel.Dock="Top" Margin="16,19,16,10">
+   <DockPanel Margin="1,1,0,3">
+    <Button x:Name="OpenDeskStyle" DockPanel.Dock="Right" Content="&#xE790;" Click="Appearance" ToolTip="外观与布局 · Ctrl+," AutomationProperties.Name="外观与布局" Margin="0" VerticalAlignment="Center" FontFamily="Segoe MDL2 Assets" FontSize="16" Padding="6" Background="#80FFFFFF"/>
+    <Border x:Name="BrandMark" Width="38" Height="38" CornerRadius="11">
+     <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#777BF6" Offset="0"/><GradientStop Color="#474DCA" Offset="1"/></LinearGradientBrush>
+     </Border.Background>
+     <Grid>
+      <Path Fill="#99FFFFFF" Data="M8,11 Q8,9 10,10 L24,18 Q26,19 24,20 L10,28 Q8,29 8,27 Z"/>
+      <Path Fill="#FFFFFFFF" Data="M15,10 Q15,8 17,9 L31,18 Q33,19 31,20 L17,29 Q15,30 15,28 Z"/>
+     </Grid>
+    </Border>
+    <TextBlock Text="序集" FontWeight="Bold" FontSize="22" Margin="10,0,0,0" VerticalAlignment="Center"/>
+    <TextBlock x:Name="BrandSuffix" Text="STUDIO" FontFamily="Segoe UI Semibold" FontSize="10" Foreground="#687397" Margin="7,5,0,0" VerticalAlignment="Center"/>
+   </DockPanel>
+   <Button x:Name="StudioAccount" Content="B 站扫码登录" Click="LoginStudio" Foreground="#414AA9" Background="#CCFFFFFF" BorderBrush="#D7DFF2" Padding="6,7" Margin="0,11,0,0" ToolTip="进入 B 站账号及投稿管理"/>
+   <Grid Margin="0,10,0,0">
+    <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" AutomationProperties.Name="查找功能" ToolTip="键入页面名称，回车打开。Esc 清空。"/>
+    <TextBlock Text="查找功能    Ctrl + K" FontSize="13" Margin="9,0" VerticalAlignment="Center" Foreground="#727E94" IsHitTestVisible="False">
+     <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=PageFilter}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+    </TextBlock>
+   </Grid>
+  </StackPanel>
+  <StackPanel x:Name="RailBottom" DockPanel.Dock="Bottom" Margin="12,10,12,12">
+   <Button x:Name="AniChEntry" Content="AniCh 登录与线路" Click="OpenAniCh" Padding="8,6" Margin="0,0,0,6"/>
+   <Button x:Name="MediaFoldersEntry" Content="下载与出片目录…" Click="OpenMediaFolders" Padding="8,6" Margin="0,0,0,6"/>
+   <TextBlock x:Name="TrayHint" Foreground="#65738C" Text="关闭窗口会收起到托盘" FontSize="12" HorizontalAlignment="Center" Margin="0,0,0,7"/>
+   <Button Content="退出并停止后台" Click="Shutdown" Padding="8,6" ToolTip="持久化停止，退出窗口及后台"/>
+  </StackPanel>
+  <ScrollViewer x:Name="NavScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+   <ScrollViewer.Resources>
+    <Style TargetType="ScrollBar">
+     <Setter Property="Width" Value="7"/>
+     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+      <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+       <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+        <Border Margin="0,2,2,2" Background="#B0BAD0" CornerRadius="3"/>
+       </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      </Track>
+     </ControlTemplate></Setter.Value></Setter>
+    </Style>
+   </ScrollViewer.Resources>
+   <StackPanel x:Name="Navigation" Margin="10,0,6,8"/>
+  </ScrollViewer>
+ </DockPanel>
+ <DockPanel Grid.Column="1" Background="#84F5F7FC">
+  <Border x:Name="ShellHeading" DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Padding="18,14,18,11">
+   <StackPanel>
+    <DockPanel>
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+      <Button x:Name="StartQueueButton" Content="启动 Bangumi 全流程…" Click="StartSaved" FontWeight="SemiBold" Background="#5158D6" BorderBrush="#434AC8" Foreground="White" Padding="13,7" ToolTip="进入 B 站工作台，核对账号、名单和授权后开始"/>
+      <Button Content="全部停止" Click="Stop" Background="#FFFAFB" Padding="13,7" Margin="7,0,0,0" Foreground="#AF3144" BorderBrush="#EAD4D9" ToolTip="停止新任务、取消当前工作并退出后台"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal">
+      <Button x:Name="BackPage" Click="PreviousPage" ToolTip="后退 · Alt+←" AutomationProperties.Name="返回上一页" Content="&#xE72B;" FontFamily="Segoe MDL2 Assets" Padding="5" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"/>
+      <Button x:Name="ForwardPage" Click="NextPage" ToolTip="前进 · Alt+→" AutomationProperties.Name="前进一页" Content="&#xE72A;" FontFamily="Segoe MDL2 Assets" Padding="5" Margin="0,0,8,0" Background="Transparent" BorderThickness="0"/>
+      <TextBlock x:Name="PageTitle" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="22"/>
+      <Button x:Name="PinPage" Click="TogglePin" FontFamily="Segoe MDL2 Assets" Padding="5" Margin="4,0,0,0" Background="Transparent" BorderThickness="0"/>
+      <Border CornerRadius="5" Padding="7,3" x:Name="StudioBadgePlate" Background="#E8EBF7" VerticalAlignment="Center" Margin="12,0,0,0">
+       <TextBlock x:Name="StudioBadge" Text="本地队列" FontSize="12" Foreground="#515D75"/>
+      </Border>
+     </StackPanel>
+    </DockPanel>
+    <DockPanel x:Name="ShellState" Margin="0,9,0,0">
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <Button x:Name="UploadPauseButton" Content="暂停上传" Click="PauseUpload" Padding="7,3" FontSize="12"/>
+      <Button x:Name="PreparationPauseButton" Content="暂停准备" Click="PausePreparation" Padding="7,3" FontSize="12" Margin="6,0,0,0"/>
+     </StackPanel>
+     <TextBlock x:Name="RunState" VerticalAlignment="Center" Foreground="#536580" TextTrimming="CharacterEllipsis" FontSize="13" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+    </DockPanel>
+    <TextBlock x:Name="PauseSummary" Margin="0,5,0,0" FontSize="13" Foreground="#945300" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+   </StackPanel>
+  </Border>
+  <Border x:Name="ShellFooter" DockPanel.Dock="Bottom" Background="Transparent" BorderThickness="0" Padding="16,8">
+   <DockPanel>
+    <TextBlock x:Name="VersionText" DockPanel.Dock="Right" FontSize="12" Foreground="#6B7791" Margin="10,0,0,0" VerticalAlignment="Center"/>
+    <TextBlock x:Name="Status" Text="正在读取本机记录…" Foreground="#4C5D78" FontSize="13" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+   </DockPanel>
+  </Border>
+  <Border x:Name="ShellBody" CornerRadius="13" BorderThickness="1" BorderBrush="#DFE5F0" Background="White" Margin="14">
+   <local:WorkspacePages x:Name="Pages" Background="Transparent" BorderThickness="0" Margin="1">
+    <TabControl.Template><ControlTemplate TargetType="{x:Type TabControl}">
+     <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" Margin="1" />
+    </ControlTemplate></TabControl.Template>
+    <TabItem Header="工作台"><local:HomePanel x:Name="Home"/></TabItem>
+    <TabItem Header="B站投稿与扫码登录"><ContentControl x:Name="StudioHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/></TabItem>
+    <TabItem Header="多源追番与自动下载"><DockPanel>
+     <ContentControl x:Name="SourceHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    </DockPanel></TabItem>
+    <TabItem Header="实际逐集进度"><local:LiveEpisodesPanel x:Name="LiveEpisodes"/></TabItem>
+    <TabItem Header="剪辑与投稿工具"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="20" MaxWidth="1080">
+      <DockPanel Margin="0,0,0,12">
+       <Button DockPanel.Dock="Right" Content="管理目录…" Click="OpenMediaFolders" Padding="12,6" Margin="0"/>
+       <TextBlock Text="本机制作" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Border Background="#F4F6FD" CornerRadius="10" Padding="16,12" Margin="0,0,0,16">
+       <StackPanel>
+        <TextBlock x:Name="MediaMode" Foreground="#404CA9" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="RawLocation" Margin="0,7,0,4" Foreground="#465978" TextWrapping="Wrap"/>
+        <TextBlock x:Name="OutputLocation" Foreground="#465978" TextWrapping="Wrap"/>
+        <Border BorderThickness="0,1,0,0" BorderBrush="#DFE4F0" Margin="0,11,0,0" Padding="0,10,0,0">
+         <DockPanel>
+          <Button x:Name="EditAutoTails" DockPanel.Dock="Right" Content="自动拼接素材…" Click="ManageAutoTails" Padding="14,7" Margin="12,0,0,0" Background="#5158D6" BorderBrush="#5158D6" Foreground="White"/>
+          <StackPanel VerticalAlignment="Center">
+           <TextBlock x:Name="AutoTailsInfo" Foreground="#25395D" FontWeight="SemiBold" TextWrapping="Wrap"/>
+           <TextBlock FontSize="13" Margin="0,4,0,0" Foreground="#586982" TextWrapping="Wrap" Text="各档独立保存，支持多段排序。已生成的成片会保留。"/>
+          </StackPanel>
+         </DockPanel>
+        </Border>
+       </StackPanel>
+      </Border>
+       <Button Content="剪辑与拼接" AutomationProperties.Name="剪辑与拼接" Click="OpenCut" Padding="15,13" Margin="0,0,0,9" HorizontalContentAlignment="Stretch">
+        <Button.ContentTemplate><DataTemplate>
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" Foreground="#717C99" Margin="12,0,2,0" VerticalAlignment="Center"/>
+           <Border Background="#ECEFFF" Width="40" Height="40" CornerRadius="10" Margin="0,0,14,0">
+            <TextBlock Text="&#xE8C6;" Foreground="#5158D6" FontSize="19" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+           </Border>
+           <StackPanel><TextBlock Text="{Binding}" FontWeight="SemiBold" FontSize="16"/>
+            <TextBlock Text="选择本地正片和尾段，预览拼接顺序并输出新文件。" TextWrapping="Wrap" Foreground="#596982" FontSize="13" Margin="0,4,0,0"/></StackPanel>
+          </DockPanel>
+        </DataTemplate></Button.ContentTemplate>
+       </Button>
+       <Button Content="成片检索" AutomationProperties.Name="成片检索" Click="OpenCatalog" Padding="15,13" Margin="0,0,0,9" HorizontalContentAlignment="Stretch">
+        <Button.ContentTemplate><DataTemplate>
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" Foreground="#717C99" Margin="12,0,2,0" VerticalAlignment="Center"/>
+           <Border Background="#ECEFFF" Width="40" Height="40" CornerRadius="10" Margin="0,0,14,0">
+            <TextBlock Text="&#xE8B7;" Foreground="#5158D6" FontSize="19" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+           </Border>
+           <StackPanel><TextBlock Text="{Binding}" FontWeight="SemiBold" FontSize="16"/>
+            <TextBlock Text="查找已生成的成片，核对文件与番剧、分集的对应关系。" TextWrapping="Wrap" Foreground="#596982" FontSize="13" Margin="0,4,0,0"/></StackPanel>
+          </DockPanel>
+        </DataTemplate></Button.ContentTemplate>
+       </Button>
+       <Button Content="标题与模板" AutomationProperties.Name="标题与模板" Click="OpenTitles" Padding="15,13" Margin="0,0,0,9" HorizontalContentAlignment="Stretch">
+        <Button.ContentTemplate><DataTemplate>
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" Foreground="#717C99" Margin="12,0,2,0" VerticalAlignment="Center"/>
+           <Border Background="#ECEFFF" Width="40" Height="40" CornerRadius="10" Margin="0,0,14,0">
+            <TextBlock Text="&#xE8D2;" Foreground="#5158D6" FontSize="19" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+           </Border>
+           <StackPanel><TextBlock Text="{Binding}" FontWeight="SemiBold" FontSize="16"/>
+            <TextBlock Text="编辑命名规则，预览用于投稿的标题。" TextWrapping="Wrap" Foreground="#596982" FontSize="13" Margin="0,4,0,0"/></StackPanel>
+          </DockPanel>
+        </DataTemplate></Button.ContentTemplate>
+       </Button>
+      <WrapPanel Margin="0,7,0,2">
+       <Button Content="进入投稿工作台" Click="GoCreator" Padding="16,8" Background="#5158D6" BorderBrush="#5158D6" Foreground="White"/>
+       <Button Content="出片设置与任务" Click="GoLocalRender" Padding="16,8"/>
+       <Button Content="盘点本地文件" Click="GoLocalAssets" Padding="16,8"/>
+      </WrapPanel>
+      <TextBlock Text="手动剪辑不会自动投稿。全流程会单独核对追番开关、成片和账号目录。" Foreground="#586982" TextWrapping="Wrap" FontSize="13" Margin="0,10,0,2"/>
+    </StackPanel></ScrollViewer></TabItem>
+<TabItem Header="总览 / 演练任务"><DockPanel Margin="12"><TextBlock DockPanel.Dock="Top" Margin="0,0,0,12" TextWrapping="Wrap" Text="「离线实训」在独立临时库里使用合成视频。「离线演练」会启动本地队列，已有的收件和渲染任务也会继续。两者均不向 B 站投稿。要停止后台请点「全部停止」。"/>
+<WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+<Button Content="离线实训…" Click="ShowWeekLab" Padding="15,6" Margin="0,0,10,0" ToolTip="在独立临时库里用两部合成片试跑：联搜、核对缺集、收件、拼接与可选模拟回查。"/>
+<Button Content="离线演练" Click="Drill" Padding="15,6" ToolTip="在本地队列模拟投稿，并继续已排队的本机收件和渲染。只想试用合成样片请选择「离线实训」。"/>
+</WrapPanel><Grid><DataGrid x:Name="Jobs" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns><DataGridTextColumn Header="任务" Binding="{Binding Content}" Width="*"/><DataGridTextColumn Header="进度" Binding="{Binding Stage}" Width="175"/><DataGridTextColumn Header="状态" Binding="{Binding State,Converter={StaticResource StatusLabel}}" Width="120"/><DataGridTextColumn Header="运行批次" Binding="{Binding Generation}" Width="98"/></DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="没有演练任务。只想试用合成视频时，请打开「离线实训」。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Jobs}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="队列调度"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<TextBlock x:Name="AppliedMode" FontWeight="SemiBold" Margin="0,0,0,6"/>
+<WrapPanel>
+<ComboBox x:Name="ModeChoice" Width="116" SelectedIndex="0" Padding="6">
+<ComboBoxItem Content="正常自动"/><ComboBoxItem Content="仅投库存"/><ComboBoxItem Content="仅准备"/><ComboBoxItem Content="仅渲染"/>
+</ComboBox>
+<ComboBox x:Name="PriorityChoice" Width="116" Margin="8,0" SelectedIndex="0" Padding="6">
+<ComboBoxItem Content="常规顺序"/><ComboBoxItem Content="优先补档"/><ComboBoxItem Content="优先缺集"/>
+</ComboBox>
+<Button Content="只看计划" Click="ViewDispatch" Padding="10,5"/>
+<Button Content="保存模式" Click="SaveDispatch" Padding="10,5"/>
+<Button Content="启动已保存的离线队列" Click="RunDispatch" Padding="10,5"/>
+</WrapPanel>
+<TextBlock Margin="0,7" TextWrapping="Wrap" Text="本页处理本地收件、渲染和模拟投稿。真实投稿请到「B 站投稿与回查」。只看计划不会启动队列，停机后可切换模式。"/>
+<TextBlock x:Name="RepairSummary" TextWrapping="Wrap" Margin="0,0,0,6" Foreground="#08685F"/>
+<TextBlock x:Name="DispatchSummary" TextWrapping="Wrap" Margin="0,0,0,8" Text="预览基于当前停止状态、授权与额度；本机独立通道可并行。"/>
+</StackPanel>
+<Grid><DataGrid x:Name="DispatchRows" MinColumnWidth="64" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns>
+<DataGridTextColumn Header="阶段" Binding="{Binding Stage}"/>
+<DataGridTextColumn Header="任务" Binding="{Binding TaskId}"/>
+<DataGridTextColumn Header="番 ID" Binding="{Binding Show}" Width="132"/>
+<DataGridTextColumn Header="季" Binding="{Binding Season}"/>
+<DataGridTextColumn Header="集" Binding="{Binding Episode}"/>
+<DataGridTextColumn Header="分类" Binding="{Binding Kind}" Width="110"/>
+<DataGridTextColumn Header="当前依据" Binding="{Binding Reason}" Width="*"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="当前没有可执行的本地任务。更改模式后点「只看计划」重新核对。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=DispatchRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="发现与差集"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<WrapPanel>
+<Button Content="每轮扫描统计" Click="ShowScanHistory" Padding="10,5"/>
+<Button Content="主线读取目录" Click="ReadCatalog" Tag="main" Padding="10,5"/>
+<Button Content="当日快线" Click="ReadCatalog" Tag="today" Padding="10,5"/>
+<Button Content="取消读取" Click="StopDiscovery" Padding="10,5"/>
+<Button Content="载入演示目录" Click="DemoDiscovery" Padding="10,5"/>
+<Button Content="核准选中条目" Click="ConfirmDiscovered" Padding="10,5"/>
+<Button Content="刷新差集" Click="RefreshDiscovery" Padding="10,5"/>
+<Button Content="逐集核对" Click="InspectEpisodes" Padding="10,5"/>
+</WrapPanel>
+<WrapPanel Margin="0,6">
+<Button Content="启动离线队列" Click="RunRenderQueue" Padding="10,4"/>
+<TextBlock Text="  集号 " VerticalAlignment="Center"/><TextBox x:Name="IntakeEpisode" Width="62" MaxLength="5"/>
+<CheckBox Content="出片后绑定模拟投稿（需三开）" x:Name="IntakeBind" VerticalAlignment="Center" Margin="12,0"/>
+<Button Content="为选中缺集接收本机样片" Click="QueueIntake" Padding="10,4"/>
+</WrapPanel>
+<TextBlock x:Name="DiscoverySummary" Margin="0,8,0,4" TextWrapping="Wrap" Text="离线目录核对。不会联网下载、自动开权限或执行队列。"/>
+<TextBlock x:Name="DiscoveryTotals" Margin="0,0,0,6" TextWrapping="Wrap"/>
+</StackPanel>
+<Grid><DataGrid x:Name="DiscoveryGrid" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single" FrozenColumnCount="2">
+<DataGrid.Columns>
+<DataGridTextColumn Header="标题" Binding="{Binding Title}"/>
+<DataGridTextColumn Header="状态" Binding="{Binding Status}"/>
+<DataGridTextColumn Header="季" Binding="{Binding Season}"/>
+<DataGridTextColumn Header="地区" Binding="{Binding Region}"/>
+<DataGridTextColumn Header="缺口" Binding="{Binding Gaps}" MaxWidth="200"/>
+<DataGridTextColumn Header="新增" Binding="{Binding Tail}" MaxWidth="200"/>
+<DataGridTextColumn Header="可准备" Binding="{Binding Eligible}"/>
+<DataGridTextColumn Header="站点" Binding="{Binding Source}"/>
+<DataGridTextColumn Header="本地" Binding="{Binding Local}"/>
+<DataGridTextColumn Header="成片" Binding="{Binding Rendered}"/>
+<DataGridTextColumn Header="公开" Binding="{Binding Published}"/>
+<DataGridTextColumn Header="在审" Binding="{Binding Review}"/>
+<DataGridTextColumn Header="可信时间（上海）" Binding="{Binding Checked}"/>
+<DataGridTextColumn Header="来源" Binding="{Binding Site}"/>
+<DataGridTextColumn Header="稳定 ID" Binding="{Binding Id}"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="当前没有快照记录。选择本地目录读取，或前往「逐集进度」查看实际追番。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=DiscoveryGrid}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="样片接收" x:Name="IntakeTab"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<WrapPanel>
+<Button Content="复核到件档案" Click="RecheckArrivalClick" Padding="10,5" Margin="0,0,8,0"/>
+<Button Content="核实后重试接收" Click="RetryIntakeClick" Padding="10,5"/>
+<TextBlock Margin="10,0" VerticalAlignment="Center" Text="“ready” 表示素材已验收并排入「本地渲染任务」，尚未投稿。"/>
+</WrapPanel>
+<TextBlock x:Name="IntakeSummary" TextWrapping="Wrap" Margin="0,8" Text="从「快照缺集对照」选择已授权缺集，指定自制正片和尾段。不会从网络下载。"/>
+</StackPanel>
+<Grid><DataGrid x:Name="IntakeRows" AutoGenerateColumns="False" SelectionMode="Single" IsReadOnly="True" FrozenColumnCount="2">
+<DataGrid.Columns>
+<DataGridTextColumn Header="编号" Binding="{Binding Id}"/>
+<DataGridTextColumn Header="番 ID" Binding="{Binding Show}"/>
+<DataGridTextColumn Header="季" Binding="{Binding Season}"/>
+<DataGridTextColumn Header="集" Binding="{Binding Episode}"/>
+<DataGridTextColumn Header="阶段" Binding="{Binding State,Converter={StaticResource StatusLabel}}"/>
+<DataGridTextColumn Header="首次等待" Binding="{Binding First}"/>
+<DataGridTextColumn Header="总字节" Binding="{Binding Size}"/>
+<DataGridTextColumn Header="复用字节" Binding="{Binding Resumed}"/>
+<DataGridTextColumn Header="渲染号" Binding="{Binding RenderId}"/>
+<DataGridTextColumn Header="失败" Binding="{Binding Failures}"/>
+<DataGridTextColumn Header="下次重试" Binding="{Binding Retry}"/>
+<DataGridTextColumn Header="原因" Binding="{Binding Error}"/>
+<DataGridTextColumn Header="本机素材" Binding="{Binding Local}"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="尚未登记收件任务。请先在「快照缺集对照」选择分集。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=IntakeRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="追番库"><DockPanel Margin="12"><StackPanel DockPanel.Dock="Top"><WrapPanel Margin="0,0,0,8"><Button Content="导入旧名单…" ToolTip="只读原 JSON，向本机资料库补入缺少的条目" Click="Import"/>
+<CheckBox x:Name="Archived" Content="查看已移出" Click="LibraryFilter" VerticalAlignment="Center" Margin="0,0,12,0"/>
+<Button Content="从 Bangumi 添加" Click="AddShow" Padding="10,5"/>
+<Button Content="编辑" Click="EditShow" Padding="10,5"/>
+<Button Content="素材对账" Click="OpenMaterialAudit" Padding="10,5" ToolTip="单选一部番剧，核对新增和原有文件；关闭权限不删除文件"/>
+<Button Content="移出 / 恢复" Click="ArchiveShow" Padding="10,5"/>
+<Button Content="复核迁移排除" Click="ClearImportedHold" Padding="10,5"/>
+<Button Content="查看名称记录" Click="ViewTitleHistory" Padding="10,5"/>
+<Button Content="加入 / 取消整部补全" ToolTip="移除将取消尚未交接的整部单，不影响普通收件及已有素材" Click="FullShow" Padding="10,5"/>
+</WrapPanel>
+<WrapPanel Margin="0,0,0,8">
+ <Button Content="管理追踪、下载和投稿" Click="WatchStudio" Padding="10,5"/>
+ <Button Content="暂停/恢复选中番" Click="PauseShow" Padding="10,5"/>
+ <TextBlock Text="绑定与改名保留历史记录。移出名单不会删除媒体。" VerticalAlignment="Center" TextWrapping="Wrap" Margin="6,0"/>
+</WrapPanel>
+<TextBlock x:Name="LibrarySummary" TextWrapping="Wrap" Foreground="#486577" Margin="0,0,0,5"/>
+<TextBox x:Name="Search" TextChanged="SearchChanged" Margin="0,0,0,8" ToolTip="按 Bangumi 条目编号、名称、别名、本机编号或合集 ID 查找" AutomationProperties.Name="查找番剧档案"/>
+</StackPanel>
+<Grid><DataGrid x:Name="Shows" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Extended"><DataGrid.Columns>
+<DataGridTextColumn x:Name="LibrarySubject" Header="Bangumi ID" Width="112"/>
+<DataGridTextColumn Header="番剧名称" Binding="{Binding Site}" Width="2*" MinWidth="152"/>
+<DataGridTextColumn Header="本地名" Binding="{Binding Local}" Width="*" MinWidth="120"/>
+<DataGridTextColumn Header="B 站合集 ID" Binding="{Binding Season}" Width="114"/>
+<DataGridCheckBoxColumn Header="整部补全" Binding="{Binding Full}" Width="86"/>
+<DataGridTextColumn Header="别名" Binding="{Binding DisplayAliases}" Width="*" MinWidth="120"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="没有符合当前条件的番剧。请检查筛选或从 Bangumi 添加。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=Shows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="导入冲突"><DockPanel Margin="12"><TextBlock DockPanel.Dock="Top" Text="同ID字段变化保留新端当前值，不自动覆盖；原始导入报告持久化保存。" Margin="0,0,0,10"/><Grid><DataGrid x:Name="ImportConflicts" MinColumnWidth="95" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns><DataGridTextColumn Header="ID" Binding="{Binding Id}"/><DataGridTextColumn Header="新端站名" Binding="{Binding Current.Site}" Width="*"/><DataGridTextColumn Header="源站名" Binding="{Binding Incoming.Site}" Width="*"/><DataGridTextColumn Header="新端合集" Binding="{Binding Current.Season}"/><DataGridTextColumn Header="源合集" Binding="{Binding Incoming.Season}"/><DataGridTextColumn Header="差异字段" Binding="{Binding FieldsText}" Width="*"/></DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="当前没有导入冲突。只有同一条目出现资料差异时才会列在这里。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=ImportConflicts}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="投稿准备"><local:PostCheckPanel x:Name="PostPanel"/></TabItem><TabItem Header="传输进度"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<TextBlock TextWrapping="Wrap" Text="仅本机模拟：逐块读取成片，模拟端保存分块摘要，不复制视频。100% 仅代表传输校验完成，不等于受理。复用时仍核对本地内容。"/>
+<WrapPanel Margin="0,8">
+<Button x:Name="TransferHold" Click="ToggleTransfer" Padding="12,5" Content="仅传输，暂缓新提交"/>
+<TextBlock Margin="12,4" x:Name="TransferSummary"/>
+</WrapPanel></StackPanel>
+<Grid><DataGrid x:Name="TransferRows" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns>
+<DataGridTextColumn Header="任务" Binding="{Binding RenderId}"/>
+<DataGridTextColumn Header="传输阶段" Binding="{Binding State,Converter={StaticResource StatusLabel}}"/>
+<DataGridTextColumn Header="进度 %" Binding="{Binding Percent}"/>
+<DataGridTextColumn Header="已处理字节" Binding="{Binding Bytes}"/>
+<DataGridTextColumn Header="总字节" Binding="{Binding Total}"/>
+<DataGridTextColumn Header="复用字节" Binding="{Binding Reused}"/>
+<DataGridTextColumn Header="处理 B/s" Binding="{Binding Speed}"/>
+<DataGridTextColumn Header="剩余秒" Binding="{Binding EtaSeconds}"/>
+<DataGridTextColumn Header="最后进展" Binding="{Binding LocalTime}"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="没有模拟传输任务。请先在「模拟投稿准备」检查样片。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=TransferRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="离线投稿账本"><DockPanel Margin="12"><StackPanel DockPanel.Dock="Top">
+<TextBlock x:Name="QuotaSummary" Margin="0,0,0,6"/>
+<WrapPanel Margin="0,0,0,8">
+<Button Padding="10,5" Content="模拟频控 -702" Click="QuotaFixture" Tag="-702"/>
+<Button Padding="10,5" Content="模拟限额 137022" Click="QuotaFixture" Tag="137022"/>
+<Button Padding="10,5" Content="模拟平台恢复" Click="QuotaFixture" Tag="0"/>
+<Button Padding="10,5" Content="请求立即校验" Click="QuotaProbe"/>
+<Button Padding="10,5" Content="查看提交轨迹" Click="ShowSubmissionTrace"/>
+</WrapPanel></StackPanel><TextBlock DockPanel.Dock="Top" Text="仅离线模拟回执，非真实平台受理；未知结果不得盲目重投。" Margin="0,0,0,10"/><Grid><DataGrid x:Name="SubmissionRows" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns><DataGridTextColumn Header="番剧 ID" Binding="{Binding Show}" Width="148"/><DataGridTextColumn Header="季" Binding="{Binding Season}" Width="48"/><DataGridTextColumn Header="集" Binding="{Binding Episode}" Width="48"/><DataGridTextColumn Header="状态" Binding="{Binding State,Converter={StaticResource StatusLabel}}" Width="110"/><DataGridTextColumn Header="受理日" Binding="{Binding AcceptedDay}" Width="115"/><DataGridTextColumn Header="稿件编号" Binding="{Binding Bvid}" Width="145"/><DataGridTextColumn Header="数字编号" Binding="{Binding Aid}" Width="110"/><DataGridTextColumn Header="提交记录" Binding="{Binding Attempt}" Width="240"/><DataGridTextColumn Header="版本" Binding="{Binding Version}" Width="220"/><DataGridTextColumn Header="演练账号" Binding="{Binding Account}" Width="180"/></DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="暂无模拟投稿。真实稿件请在「B 站投稿与回查」查看。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=SubmissionRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="模拟复核"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<TextBlock TextWrapping="Wrap" Text="仅核对本机模拟库，不自动改动成员。变更后约 5、15、30 分钟核对，之后每 30 分钟复查。停止或暂停时保留计划。"/>
+<Button HorizontalAlignment="Left" Margin="0,8" Padding="10,5" Content="请求立即核对选中季" Click="RequestAudit"/>
+</StackPanel>
+<Grid><DataGrid x:Name="AuditRows" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single"><DataGrid.Columns>
+<DataGridTextColumn Header="番 ID" Binding="{Binding Show}"/>
+<DataGridTextColumn Header="季" Binding="{Binding Season}"/>
+<DataGridTextColumn Header="状态" Binding="{Binding Display}"/>
+<DataGridTextColumn Header="在审" Binding="{Binding Pending}"/>
+<DataGridTextColumn Header="公开" Binding="{Binding Published}"/>
+<DataGridTextColumn Header="入集" Binding="{Binding Members}"/>
+<DataGridTextColumn Header="上次核对" Binding="{Binding Last}"/>
+<DataGridTextColumn Header="计划时间" Binding="{Binding Next}"/>
+<DataGridTextColumn Header="连续失败" Binding="{Binding Failures}"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="暂无需要复核的模拟回执。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=AuditRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem><TabItem x:Name="CollectionTab" Header="合集核对"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<WrapPanel>
+<Button Content="载入离线快照" Click="OpenCollection" Padding="12,6"/>
+<Button Content="核对第二份快照" Click="CheckCollection" Padding="12,6"/>
+<Button x:Name="ApplySampleButton" IsEnabled="False" Content="模拟入集排序并回读" Click="ApplySample" Padding="12,6"/>
+<Button Content="导出核对结果" Click="ExportCollection" Padding="12,6"/>
+</WrapPanel>
+<WrapPanel Margin="0,5,0,0">
+<ComboBox x:Name="OrderHistory" Width="345" DisplayMemberPath="Display" ToolTip="模拟排序任务与回读记录"/>
+<Button Content="刷新排序任务" Click="ShowOrderWork" Padding="8,4"/>
+<Button Content="取消待排序" Click="CancelOrderWork" Padding="8,4"/>
+</WrapPanel>
+<TextBlock Margin="0,8" TextWrapping="Wrap" x:Name="CollectionSummary" Text="仅对照离线 JSON，不登录、不修改平台。快照需来自同账号、同番、同季、同合集。"/>
+</StackPanel>
+<Grid><DataGrid x:Name="CollectionRows" IsReadOnly="True" AutoGenerateColumns="False">
+<DataGrid.Columns>
+<DataGridTextColumn Header="集号" Binding="{Binding Episode}" Width="80"/>
+<DataGridTextColumn Header="稿件 AID" Binding="{Binding Aid}" Width="*"/>
+<DataGridTextColumn Header="判断" Binding="{Binding Status}" Width="*"/>
+<DataGridTextColumn Header="现有顺序" Binding="{Binding Current}" Width="110"/>
+<DataGridTextColumn Header="建议顺序" Binding="{Binding Proposed}" Width="110"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="还未载入可核对的合集。请先选择本地合集快照。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=CollectionRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="档案汇总"><local:CapturePanel x:Name="CaptureViewPanel"/></TabItem>
+<TabItem Header="档案查重"><local:ArchiveGatePanel x:Name="ArchiveGateView"/></TabItem>
+<TabItem Header="回账等待">
+<DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+<TextBlock Text="已保存的提交意图与回执" FontSize="18" FontWeight="SemiBold"/>
+<TextBlock Text="仅查询本机模拟平台。不重新传输、不重投。已受理仍需核对账号、尝试编号、完成时间、AID 和 BVID，核实后才进入合集复核。" TextWrapping="Wrap" Margin="0,6,0,8"/>
+<WrapPanel><Button x:Name="RecheckReceipt" Click="RecheckReceipt_Click" Content="仅重新回查" ToolTip="仅在离线队列运行时，可申请提前回查正在退避的记录。"/>
+<TextBlock x:Name="ReceiptHint" TextWrapping="Wrap" VerticalAlignment="Center" Margin="12,0,0,0"/></WrapPanel>
+</StackPanel>
+<Grid><DataGrid x:Name="RecoveryRows" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single"><DataGrid.Columns>
+<DataGridTextColumn Header="状态" Binding="{Binding Kind}" Width="156"/>
+<DataGridTextColumn Header="番剧 ID" Binding="{Binding Show}" Width="185"/>
+<DataGridTextColumn Header="季集" Binding="{Binding Part}" Width="110"/>
+<DataGridTextColumn Header="复查时间（本机）" Binding="{Binding Next}" Width="150"/>
+<DataGridTextColumn Header="次数" Binding="{Binding Failures}" Width="55"/>
+<DataGridTextColumn Header="原因" Binding="{Binding Detail}" Width="220"/>
+<DataGridTextColumn Header="模拟账号" Binding="{Binding Account}" Width="166"/>
+<DataGridTextColumn Header="尝试编号" Binding="{Binding Attempt}" Width="275"/>
+</DataGrid.Columns></DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="暂时没有需要回查的模拟投稿。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=RecoveryRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid></DockPanel></TabItem>
+<TabItem Header="素材盘点">
+ <ScrollViewer x:Name="InventoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Loaded="InventoryLoaded">
+  <DockPanel Height="{Binding ViewportHeight,ElementName=InventoryScroll}" MinHeight="360">
+   <DockPanel DockPanel.Dock="Bottom" Margin="12,6,10,10">
+    <Button DockPanel.Dock="Right" x:Name="AssetStop" Content="取消当前操作" Click="StopScan" IsEnabled="False"/>
+    <StackPanel VerticalAlignment="Center">
+     <ProgressBar x:Name="AssetBusy" IsIndeterminate="True" Height="3" Visibility="Collapsed" Margin="0,0,10,4"/>
+     <TextBlock x:Name="AssetSummary" Text="仅读取当前目录的 MP4/MKV。按文件名判断身份，不验证可播放性。" TextWrapping="Wrap" MaxHeight="60" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+    </StackPanel>
+   </DockPanel>
+   <Grid Margin="12,10,12,0">
+    <DockPanel x:Name="AssetScanPane">
+     <StackPanel DockPanel.Dock="Top">
+      <DockPanel>
+       <TextBlock x:Name="AssetMode" Text="只读盘点" VerticalAlignment="Center" FontSize="18" Foreground="#087F73" FontWeight="SemiBold" Margin="0,0,12,0"/>
+       <TextBlock x:Name="AssetPath" Text="原文件始终只读，改名和隔离仅作用于工作副本。" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+      </DockPanel>
+      <DockPanel Margin="0,6,0,2">
+       <Button Content="选择目录并只读盘点" Click="ScanAssets"/>
+       <Button DockPanel.Dock="Right" x:Name="AssetOpen" Content="打开工作副本" Click="OpenAssetWorkspace" IsEnabled="False"/>
+       <ComboBox x:Name="AssetWorkspaceList" SelectionChanged="AssetSelectionChanged" Margin="4,2,6,2" ToolTip="选择已有副本后点击右侧按钮，只能操作在本机登记的副本。"/>
+      </DockPanel>
+      <TextBlock x:Name="AssetAdvice" Text="勾选素材后建立工作副本。重复组须同时选择保留项和副本；禁止复制内容冲突或受保护项。" TextWrapping="Wrap" Foreground="#536E7D" Margin="0,3"/>
+      <WrapPanel Margin="0,2,0,4">
+       <Button x:Name="AssetCopy" Content="建立工作副本" Click="CopySelectedAssets" IsEnabled="False"/>
+       <Button x:Name="AssetRename" Content="预览批量改名" Click="PreviewAssetRename" IsEnabled="False"/>
+       <Button x:Name="AssetQuarantine" Content="预览隔离重复" Click="PreviewAssetQuarantine" IsEnabled="False"/>
+       <Button x:Name="AssetUndo" Content="撤销上一批" Click="PreviewAssetUndo" IsEnabled="False"/>
+      </WrapPanel>
+      <WrapPanel Margin="0,0,0,5">
+       <CheckBox x:Name="OnlyIssues" Content="仅看冲突、重复、待核或受保护" VerticalAlignment="Center" Click="FilterAssets" Margin="0,0,14,0"/>
+       <Button Content="全选当前列表" Click="SelectVisibleAssets"/>
+       <Button Content="清空选择" Click="DeselectAssets"/>
+       <TextBlock x:Name="AssetCount" VerticalAlignment="Center" Text="已选 0 项" Margin="4,0,0,0"/>
+      </WrapPanel>
+     </StackPanel>
+     <Grid><DataGrid x:Name="AssetRows" HorizontalScrollBarVisibility="Auto" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Extended" SelectionUnit="FullRow"
+       SelectionChanged="AssetSelectionChanged" CanUserAddRows="False">
+      <DataGrid.Columns>
+       <DataGridTemplateColumn Header="勾选" Width="52" MinWidth="52" CanUserSort="False">
+        <DataGridTemplateColumn.CellTemplate><DataTemplate>
+         <Border Background="Transparent" PreviewMouseLeftButtonDown="ToggleAssetRow">
+          <CheckBox IsHitTestVisible="False" Focusable="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+             IsChecked="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=DataGridRow},Mode=OneWay}"/>
+         </Border>
+        </DataTemplate></DataGridTemplateColumn.CellTemplate>
+       </DataGridTemplateColumn>
+       <DataGridTextColumn Header="文件名" Binding="{Binding Name}" Width="2*" MinWidth="160"/>
+       <DataGridTextColumn Header="判断" Binding="{Binding Status}" Width="92" MinWidth="92"/>
+       <DataGridTextColumn Header="建议名称" Binding="{Binding Target}" Width="2*" MinWidth="155"/>
+       <DataGridTextColumn Header="名称保护" Binding="{Binding Protection}" Width="145" MinWidth="145"/>
+       <DataGridTextColumn Header="字节" Binding="{Binding Size}" Width="98" MinWidth="98"/>
+       <DataGridTextColumn Header="同组同大小 SHA-256" Binding="{Binding Digest}" Width="180" MinWidth="180"/>
+      </DataGrid.Columns>
+     </DataGrid>
+<TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="请选择原片目录进行只读盘点。这里不会移动原件。">
+ <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=AssetRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+</TextBlock></Grid>
+    </DockPanel>
+    <DockPanel x:Name="AssetPlanPane" Visibility="Collapsed">
+     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock x:Name="AssetPlanTitle" FontSize="18" FontWeight="SemiBold" Foreground="#087F73" TextWrapping="Wrap"/>
+      <TextBlock x:Name="AssetPlanPath" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="44" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+     </StackPanel>
+     <StackPanel DockPanel.Dock="Bottom">
+      <TextBlock x:Name="AssetPlanDetail" FontSize="13" Margin="0,6" TextWrapping="Wrap" MaxHeight="122" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+      <WrapPanel>
+       <CheckBox x:Name="AssetConfirm" VerticalAlignment="Center" Margin="0,0,12,0" Content="我已核对路径和摘要，确认仅修改工作副本" Checked="ConfirmAssets" Unchecked="ConfirmAssets"/>
+       <Button x:Name="AssetApply" Content="确认执行" IsEnabled="False" Click="ApplySelectedAssets"/>
+       <Button x:Name="AssetCancelPreview" Content="取消预览" Click="CancelAssetPreview"/>
+      </WrapPanel>
+     </StackPanel>
+     <DataGrid x:Name="AssetPlanRows" HorizontalScrollBarVisibility="Auto" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" SelectionChanged="AssetPlanSelectionChanged">
+      <DataGrid.Columns>
+       <DataGridTextColumn Header="原路径（相对）" Binding="{Binding Name}" Width="*" MinWidth="155"/>
+       <DataGridTextColumn Header="新路径（相对）" Binding="{Binding Target}" Width="*" MinWidth="155"/>
+       <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="100" MinWidth="100"/>
+       <DataGridTextColumn Header="SHA-256" Binding="{Binding Digest}" Width="145" MinWidth="145"/>
+       <DataGridTextColumn Header="字节" Binding="{Binding Size}" Width="96" MinWidth="96"/>
+       <DataGridTextColumn Header="保留文件" Binding="{Binding Keeper}" Width="170" MinWidth="170"/>
+      </DataGrid.Columns>
+     </DataGrid>
+    </DockPanel>
+   </Grid>
+  </DockPanel>
+ </ScrollViewer>
+</TabItem>
+<TabItem Header="后台渲染"><ScrollViewer x:Name="RenderScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><DockPanel Margin="12"><StackPanel DockPanel.Dock="Top"><local:RenderPreferencesPanel x:Name="OutputSettings"/><TextBlock Text="自制样片实际出片；关闭UI后后台继续。失败或中断需核实后重试，不覆盖已有输出。" Margin="0,0,0,8"/><WrapPanel><Button Content="批量出片与配方" ToolTip="默认短版；长版与历史补档需手动选择并确认" Click="OpenShortBatch" Padding="12,6"/><Button Content="生成样片并入队" Click="RenderFixture"/><Button Content="取消出片" Click="CancelRender"/><Button Content="启动后台队列" Click="RunRenderQueue" Padding="12,6"/><Button Content="取消选中任务" Click="CancelSelectedRender" Padding="12,6"/><Button Content="核实后重试选中任务" Click="RetrySelectedRender" Padding="12,6"/><Button Content="投稿前检查" Click="OpenPreflight" ToolTip="带入选中的成片，不登录或提交"/><Button Content="查看完成证据" Click="ShowRenderEvidence" Padding="12,6"/></WrapPanel>
+<WrapPanel Margin="0,8">
+<TextBlock Text="季 "/><TextBox x:Name="SampleSeason" Width="52"/>
+<TextBlock Text="  集 "/><TextBox x:Name="SampleEpisode" Width="52"/>
+<Button Content="绑定选中成片至模拟投稿" Click="BindSample" Padding="10,3"/>
+<TextBlock Text="  仅离线。需在番库开启三项权限并启动队列；回读一致不代表公开。" TextWrapping="Wrap"/>
+</WrapPanel>
+<WrapPanel Margin="0,0,0,6">
+<Button Content="模拟选中稿件审核通过" Click="ApproveSample" Padding="10,3"/>
+<Button Content="预览选中稿件所在季" Click="PreviewSample" Padding="10,3"/>
+<TextBlock Text="  仅操作本机模拟库，请选择下表已回读的记录。"/>
+</WrapPanel>
+<DataGrid x:Name="DeliveryRows" SelectionMode="Single" IsReadOnly="True" AutoGenerateColumns="False" Height="125" Margin="0,0,0,8"><DataGrid.Columns>
+<DataGridTextColumn Header="任务" Binding="{Binding RenderId}"/>
+<DataGridTextColumn Header="季" Binding="{Binding Season}"/>
+<DataGridTextColumn Header="集" Binding="{Binding Episode}"/>
+<DataGridTextColumn Header="模拟投稿状态" Binding="{Binding State,Converter={StaticResource StatusLabel}}" Width="*"/>
+<DataGridTextColumn Header="模拟 AID" Binding="{Binding Aid}"/>
+<DataGridTextColumn Header="尝试 ID" Binding="{Binding Attempt}" Width="2*"/>
+</DataGrid.Columns></DataGrid></StackPanel><DataGrid x:Name="RenderRows" MinColumnWidth="85" MinHeight="130" MaxHeight="600" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single"><DataGrid.Columns><DataGridTextColumn Header="任务" Binding="{Binding Id}"/><DataGridTextColumn Header="番ID" Binding="{Binding Show}"/><DataGridTextColumn Header="状态" Binding="{Binding State,Converter={StaticResource StatusLabel}}"/><DataGridTextColumn Header="输出路径" Binding="{Binding Output}" Width="*"/><DataGridTextColumn Header="失败原因" Binding="{Binding Error}" Width="*"/></DataGrid.Columns></DataGrid></DockPanel></ScrollViewer></TabItem><TabItem Header="运行记录"><DockPanel><Button DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="12,0,12,10" Content="导出运行记录" ToolTip="导出未脱敏的最近 500 条原始事件，仅供自己核查" Click="Export"/><local:EventLogPanel x:Name="LogPanel"/></DockPanel></TabItem>
+<TabItem Header="环境与路径"><DockPanel Margin="12">
+<StackPanel DockPanel.Dock="Top">
+<WrapPanel>
+<Button Content="只读检查" Click="InspectTools" Padding="12,6"/>
+<Button Content="原片与出片目录…" Click="OpenMediaFolders" Padding="12,6" ToolTip="设置原片、成片和大文件工作区的存储位置"/>
+<Button Content="选择旧根目录" Click="CheckLegacy" Padding="12,6"/>
+<Button Content="指定 FFmpeg" Click="SetTools" Padding="12,6"/>
+<Button Content="清除指定路径" Click="ClearTools" Padding="12,6"/>
+<Button Content="媒体工具诊断" Click="DiagnoseMedia" Padding="12,6"/>
+<Button Content="安装核对" Click="InspectInstallation" Padding="12,6"/>
+</WrapPanel>
+<local:EncoderPairBar x:Name="HealthEncoder" Margin="0,8,0,0" Adopted="InspectTools"/>
+<TextBlock x:Name="HealthSummary" Margin="0,8" TextWrapping="Wrap" Text="仅检查本机文件位置。旧目录可不选，不会执行其中的脚本。"/>
+</StackPanel>
+<DataGrid x:Name="HealthRows" MinColumnWidth="105" IsReadOnly="True" AutoGenerateColumns="False">
+<DataGrid.Columns>
+<DataGridTextColumn Header="项目" Binding="{Binding Name}"/>
+<DataGridTextColumn Header="状态" Binding="{Binding Status}"/>
+<DataGridTextColumn Header="位置 / 结果" Binding="{Binding Detail}" Width="*"/>
+<DataGridTextColumn Header="处理方式" Binding="{Binding Action}" Width="*"/>
+</DataGrid.Columns></DataGrid></DockPanel></TabItem>
+<TabItem Header="合集修复" Tag="{x:Type local:SeasonRepairPanel}"/>
+<TabItem Header="审核中心" Tag="{x:Type local:ReviewPanel}"/>
+<TabItem Header="迁移预检" Tag="{x:Type local:MigrationPanel}"/>
+<TabItem Header="备份恢复" Tag="{x:Type local:BackupPanel}"/>
+<TabItem Header="清理演练" Tag="{x:Type local:CleanupPanel}"/>
+<TabItem Header="后台接续"><local:ResumePanel x:Name="ResumeBoard"/></TabItem>
+<TabItem Header="连续证据" Tag="{x:Type local:ContinuityPanel}"/>
+<TabItem Header="下载等待" Tag="{x:Type local:DownloadWaitPanel}"/>
+<TabItem Header="逐集进度"><local:EpisodePanel x:Name="Episodes"/></TabItem>
+<TabItem Header="批量收件"><local:InboxPanel x:Name="InboxBoard"/></TabItem>
+<TabItem Header="每日投稿统计" Tag="{x:Type local:ReceiptSummaryPanel}"/>
+<TabItem Header="名称记录"><local:TitleHistoryPanel x:Name="TitleBoard"/></TabItem>
+<TabItem Header="目录监测"><local:CatalogWatchPanel x:Name="CatalogBoard"/></TabItem>
+<TabItem Header="站点监测" Tag="{x:Type local:FeedMonitorPanel}"/>
+<TabItem Header="历史稿件核对" Tag="{x:Type local:ArchiveReconcilePanel}"/>
+<TabItem Header="开发范围"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24" MaxWidth="840" HorizontalAlignment="Left">
+ <TextBlock Text="序集使用说明" FontWeight="SemiBold" FontSize="22" Margin="0,0,0,16"/>
+ <TextBlock FontSize="16" FontWeight="SemiBold" Text="日常工作"/>
+ <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="在「我的追番」用 Bangumi 条目管理追踪、下载和投稿。下载来源只提供线路和媒体。未关联的旧记录需要先核对，不能直接用于自动投稿。"/>
+ <TextBlock FontSize="16" FontWeight="SemiBold" Text="启动和停止"/>
+ <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="「启动 Bangumi 全流程」使用当前账号，确认后会执行真实操作。切换页面或收起到托盘不停止运行。「全部停止」会取消后续操作。已发送的请求请先核对平台和本机回执。"/>
+ <TextBlock FontSize="16" FontWeight="SemiBold" Text="进度与历史数据"/>
+ <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="逐集进度使用当前账号目录与本地资料。旧库、手动收件和快照工具保留在展开菜单里。离线演练使用独立的模拟投稿记录，不计入账号受理数。"/>
+ <TextBlock FontSize="16" FontWeight="SemiBold" Text="本机资料库"/>
+ <TextBox x:Name="ActualDatabasePath" IsReadOnly="True" TextWrapping="Wrap" Margin="0,6,0,10"/>
+</StackPanel></ScrollViewer></TabItem>
+</local:WorkspacePages>
+  </Border>
+ </DockPanel>
+</Grid>
+</Window>

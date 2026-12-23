@@ -1,0 +1,24 @@
+# src/Xuji.Desktop/RevisionWindow.xaml.cs
+
+- RevisionWindow · class · L8-L122 — public partial class RevisionWindow : Window
+- Input · class · L9-L16 — public sealed class Input(Correction item,Action invalidate,string material)
+- Item · variable · L10-L10 — public Correction Item=>item;
+- Material · variable · L11-L11 — public string Material=>File==""?material:Path.GetFileName(File);
+- File · variable · L12-L12 — public string File {get;set;}="";
+- Value · variable · L14-L14 — public string Value{get=>value;set{if(this.value==value)return;this.value=value;invalidate();}}
+- Read · method · L15-L15 — public RevisionInput Read()=>new(item,File,value);
+- RevisionWindow · method · L19-L27 — public RevisionWindow(string search="")
+- Invalidate · method · L28-L31 — void Invalidate()
+- Reload · method · L32-L43 — void Reload()
+- ShowEntry · method · L44-L48 — void ShowEntry(object sender,SelectionChangedEventArgs e)
+- RefreshClick · method · L49-L49 — void RefreshClick(object sender,RoutedEventArgs e)=>Reload();
+- Selected · method · L50-L55 — Input[] Selected()
+- RequestClick · method · L56-L64 — void RequestClick(object sender,RoutedEventArgs e)
+- ChooseClick · method · L65-L72 — void ChooseClick(object sender,RoutedEventArgs e)
+- CoverClick · method · L73-L80 — void CoverClick(object sender,RoutedEventArgs e)
+- CancelClick · method · L81-L87 — void CancelClick(object sender,RoutedEventArgs e)
+- PreviewClick · method · L88-L88 — async void PreviewClick(object sender,RoutedEventArgs e)=>await Run(false);
+- ConfirmClick · method · L89-L89 — async void ConfirmClick(object sender,RoutedEventArgs e)=>await Run(true);
+- Dismiss · method · L90-L90 — void Dismiss(object sender,RoutedEventArgs e)=>Close();
+- AbortClick · method · L91-L91 — void AbortClick(object sender,RoutedEventArgs e)=>pending?.Cancel();
+- Run · method · L92-L121 — async Task Run(bool commit)

@@ -1,0 +1,29 @@
+# src/Xuji.Core/Dispatch.cs
+
+- WorkMode · enum · L2-L2 — public enum WorkMode { Auto,Stock,Prepare,Render }
+- PriorityMode · enum · L3-L3 — public enum PriorityMode { Normal,Repairs,Gaps }
+- DispatchSettings · class · L4-L15 — public sealed record DispatchSettings(WorkMode Mode,PriorityMode Priority)
+- Receive · variable · L5-L5 — public bool Receive=>Mode is WorkMode.Auto or WorkMode.Prepare;
+- Render · variable · L6-L6 — public bool Render=>Mode is WorkMode.Auto or WorkMode.Prepare or WorkMode.Render;
+- Upload · variable · L7-L7 — public bool Upload=>Mode is WorkMode.Auto or WorkMode.Stock;
+- Label · variable · L8-L8 — public string Label=>Mode switch{WorkMode.Auto=>"正常自动",WorkMode.Stock=>"仅投库存",WorkMode.Prepare=>"仅准备",WorkMode.Render=>"仅渲染",_=>"异常"};
+- PriorityLabel · variable · L9-L9 — public string PriorityLabel=>Priority switch{PriorityMode.Normal=>"常规顺序",PriorityMode.Repairs=>"优先补档",PriorityMode.Gaps=>"优先缺集",_=>"异常"};
+- Effects · variable · L10-L10 — public string Effects=>$"接收：{(Receive?"开":"关")} · 渲染：{(Render?"开":"关")} · 模拟投稿：{(Upload?"开":"关")} · 已有回执核对保留";
+- Rank · method · L11-L14 — public static int Rank(PriorityMode mode,string kind)=>(mode,kind) switch
+- DispatchRow · class · L16-L16 — public sealed record DispatchRow(string Stage,long TaskId,string Show,int Season,int Episode,string Kind,string Reason);
+- Store · class · L17-L152 — public sealed partial class Store
+- InitDispatch · method · L18-L21 — void InitDispatch()=>Exec("""
+- Dispatch · method · L22-L28 — public DispatchSettings Dispatch()
+- SetDispatch · method · L29-L32 — public void SetDispatch(DispatchSettings selection)
+- WriteDispatch · method · L33-L39 — bool WriteDispatch(DispatchSettings selection)
+- WorkKinds · method · L41-L46 — Dictionary<(string,int,int),string> WorkKinds()
+- InOrder · method · L47-L50 — static IOrderedEnumerable<DispatchRow> InOrder(IEnumerable<DispatchRow> rows,PriorityMode mode)=>
+- RenderBlock · method · L52-L69 — string? RenderBlock(DispatchSettings selection,DateTimeOffset now)
+- RenderPlan · method · L70-L83 — IEnumerable<DispatchRow> RenderPlan(DispatchSettings selection,DateTimeOffset now)
+- IntakePlan · method · L84-L91 — IEnumerable<DispatchRow> IntakePlan(DispatchSettings selection,DateTimeOffset now)
+- MirrorPaused · method · L92-L99 — bool MirrorPaused(MirrorJob job,List<PauseScope> scopes,List<FeedPause> feeds)
+- MirrorPlan · method · L100-L110 — IEnumerable<DispatchRow> MirrorPlan(DispatchSettings selection,DateTimeOffset now)
+- DeliveryPlan · method · L111-L118 — IEnumerable<DispatchRow> DeliveryPlan(DispatchSettings selection)
+- ReadHome · method · L119-L123 — public void ReadHome(Action read)
+- PreviewDispatch · method · L124-L132 — public List<DispatchRow> PreviewDispatch(DispatchSettings selection)
+- ClaimRender · method · L133-L151 — public RenderJob? ClaimRender(DateTimeOffset? at=null,long? expectedGeneration=null)

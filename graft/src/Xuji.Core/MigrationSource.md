@@ -1,0 +1,23 @@
+# src/Xuji.Core/MigrationSource.cs
+
+- MigrationFile · class · L6-L6 — public sealed record MigrationFile(string Name,int Rows,string Sha256);
+- MigrationDiff · class · L7-L7 — public sealed record MigrationDiff(string Group,string Key,string Result,string Detail);
+- MigrationReport · class · L8-L20 — public sealed record MigrationReport(
+- Ledgers · variable · L12-L12 — public LedgerCount[] Ledgers {get;init;}=[];
+- Semantics · variable · L13-L13 — public MigrationDiff[] Semantics {get;init;}=[];
+- SemanticAdded · variable · L14-L14 — public int SemanticAdded=>Semantics.Count(x=>x.Result=="新增");
+- SemanticConflicts · variable · L15-L15 — public int SemanticConflicts=>Semantics.Count(x=>x.Result=="冲突");
+- Added · variable · L16-L16 — public int Added => Differences.Count(x=>x.Result=="新增");
+- Conflicts · variable · L17-L17 — public int Conflicts => Differences.Count(x=>x.Result=="冲突");
+- Orphans · variable · L18-L18 — public int Orphans => Differences.Count(x=>x.Result=="孤儿");
+- Review · variable · L19-L19 — public int Review => Differences.Count(x=>x.Group=="流水线" && x.Detail.Contains("待核实"));
+- MigrationEntry · class · L21-L21 — public sealed record MigrationEntry(long Index,string ShowId,string Episode,string Render,string Upload,string State);
+- MigrationSource · class · L23-L143 — internal sealed partial class MigrationSource
+- Norm · method · L30-L30 — static string Norm(string input)=>string.Concat(input.Normalize(NormalizationForm.FormKC).Where(c=>!char.IsWhiteSpace(c))).ToLowerInvariant();
+- Field · method · L31-L37 — static string Field(JsonElement row,string name)
+- Id · method · L38-L42 — static string Id(JsonElement x)
+- Flag · method · L43-L44 — static bool Flag(JsonElement x,string key)=>!x.TryGetProperty(key,out var v)?false:
+- Names · method · L45-L49 — static string[] Names(JsonElement x,string key)
+- CheckPath · method · L50-L53 — static void CheckPath(string path)
+- Key · method · L54-L54 — static string Key(string name)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..12];
+- MigrationSource · method · L55-L142 — internal MigrationSource(string directory,CancellationToken token)

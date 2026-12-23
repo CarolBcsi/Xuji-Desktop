@@ -1,0 +1,41 @@
+# src/Xuji.Core/MediaEngine.cs
+
+- MediaInfo · class · L6-L20 — public sealed record MediaInfo(double Duration,int Width,int Height,bool Audio,string PixelFormat)
+- FrameRate · variable · L7-L7 — public string FrameRate {get;init;}="";
+- NominalFrameRate · variable · L8-L8 — internal string NominalFrameRate {get;init;}="";
+- VideoCodec · variable · L9-L9 — public string VideoCodec {get;init;}="";
+- VideoBitRate · variable · L10-L10 — internal int VideoBitRate {get;init;}
+- AudioCodec · variable · L11-L11 — public string AudioCodec {get;init;}="";
+- Channels · variable · L12-L12 — public int Channels {get;init;}
+- AudioRate · variable · L13-L13 — public string AudioRate {get;init;}="";
+- VideoLength · variable · L14-L14 — internal double VideoLength {get;init;}
+- AudioLength · variable · L15-L15 — internal double AudioLength {get;init;}
+- DisplayOk · variable · L16-L16 — internal bool DisplayOk {get;init;}
+- StandardTracks · variable · L17-L17 — internal bool StandardTracks {get;init;}
+- CanCopy · variable · L18-L18 — internal bool CanCopy {get;init;}
+- TimeScale · variable · L19-L19 — internal int TimeScale {get;init;}
+- RenderEvidence · class · L21-L29 — public sealed record RenderEvidence(string Output,string SourceHash,string TailHash,string OutputHash,MediaInfo Media)
+- Recipe · variable · L22-L22 — public string Recipe {get;init;}="标准化软编";
+- Factor · variable · L23-L23 — public int Factor {get;init;}=26;
+- Timeline · variable · L24-L25 — [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+- Route · variable · L26-L26 — public RenderRoute Route {get;init;}
+- Integrity · variable · L27-L27 — public string Integrity {get;init;}="";
+- RouteDetail · variable · L28-L28 — public string RouteDetail {get;init;}="";
+- AmbiguousSourceException · class · L30-L31 — internal sealed class AmbiguousSourceException(Exception inner)
+- MediaEngine · class · L32-L341 — public sealed partial class MediaEngine(string ffmpeg,string ffprobe)
+- RenderWorkspace · variable · L33-L33 — internal string? RenderWorkspace {get;init;}
+- TailReuse · variable · L34-L34 — internal (RunTailBuffer Buffer,string Root)? TailReuse {get;init;}
+- RenderProgress · variable · L35-L35 — internal IProgress<string>? RenderProgress {get;init;}
+- ResolveAdapter · variable · L36-L36 — internal IResolveRenderAdapter? ResolveAdapter {get;init;}
+- VulkanExecutor · variable · L37-L37 — internal Func<string[],CancellationToken,Task>? VulkanExecutor {get;init;}
+- CheckSourceIdentity · method · L38-L41 — internal static async Task CheckSourceIdentity(string source,CancellationToken token=default)
+- Run · method · L42-L43 — public static Task<string> Run(string executable,IEnumerable<string> args,CancellationToken cancel=default)=>
+- RunProcess · method · L44-L84 — internal static async Task<string> RunProcess(string executable,IEnumerable<string> args,CancellationToken cancel,EncodeProgress? meter,
+- CopyClockMatches · method · L88-L103 — internal static bool CopyClockMatches(string average,string nominal,int scale,long frames,double duration)
+- Probe · method · L104-L139 — public async Task<MediaInfo> Probe(string file,CancellationToken cancel=default)
+- Hash · method · L140-L140 — public static string Hash(string file){using var stream=File.OpenRead(file);return Convert.ToHexString(SHA256.HashData(stream));}
+- RejectLinks · method · L141-L141 — internal static void RejectLinks(string path){for(var p=Path.GetFullPath(path);!string.IsNullOrEmpty(p);p=Path.GetDirectoryName(p)){if((File.Exists(p)||Directory.Exists(p))&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("路径包含链接或重解析点，需人工核实");}}
+- ValidateOutput · method · L142-L158 — public static void ValidateOutput(string source,string tail,string output)
+- Render · method · L161-L163 — public Task<RenderEvidence> Render(string source,string tail,string output,CancellationToken cancel=default,
+- RenderProgramme · method · L164-L166 — internal Task<RenderEvidence> RenderProgramme(string source,string tail,string output,CancellationToken cancel=default,
+- RenderCore · method · L167-L340 — async Task<RenderEvidence> RenderCore(string source,string tail,string output,CancellationToken cancel,

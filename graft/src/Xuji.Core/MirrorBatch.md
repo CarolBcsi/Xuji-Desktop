@@ -1,0 +1,21 @@
+# src/Xuji.Core/MirrorBatch.cs
+
+- BatchLine · class · L3-L5 — public sealed record BatchLine(MirrorOffer Offer,string Reason)
+- FileName · variable · L4-L4 — public string FileName=>Path.GetFileName(Offer.File);
+- MirrorBatch · class · L6-L6 — public sealed record MirrorBatch(string Manifest,string Digest,bool Full,BatchLine[] Lines,EpisodePick? Pick,string Stamp);
+- BatchHistory · class · L7-L7 — public sealed record BatchHistory(long Id,string Show,int Season,bool Full,bool Bind,DateTimeOffset Created,MirrorJob[] Jobs);
+- Store · class · L9-L219 — public sealed partial class Store
+- InitBatches · method · L10-L21 — void InitBatches()
+- BatchPolicy · method · L23-L26 — string BatchPolicy(string show,int season)=>FeedKey(new
+- FullBatchPick · method · L27-L32 — EpisodePick FullBatchPick(string show,int season)
+- Choice · class · L34-L34 — sealed record Choice(SourceRoute Route,BatchFile Item,string File,string Why);
+- ChooseAttachments · method · L35-L69 — Choice[] ChooseAttachments(string path,BatchManifest manifest,int[] episodes,CancellationToken token)
+- BatchStamp · method · L70-L70 — static string BatchStamp(MirrorBatch batch)=>FeedKey(batch with{Stamp=""});
+- PreviewBatch · method · L72-L99 — public async Task<MirrorBatch> PreviewBatch(string show,int season,int[] episodes,bool full,string manifest,string tail,
+- BatchLocks · class · L103-L122 — sealed class BatchLocks:IDisposable
+- Verify · method · L106-L120 — public void Verify(string path,string expected,long? size,CancellationToken token)
+- Dispose · method · L121-L121 — public void Dispose(){foreach(var stream in held)stream.Dispose();}
+- QueueBatch · method · L123-L171 — public long QueueBatch(MirrorBatch preview,bool bind,CancellationToken token=default,IProgress<int>? progress=null)
+- BatchHistoryRows · method · L173-L197 — public BatchHistory[] BatchHistoryRows()
+- CancelBatch · method · L198-L210 — public int CancelBatch(long id)
+- RetireFullBatches · method · L211-L218 — void RetireFullBatches(string show)

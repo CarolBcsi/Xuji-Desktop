@@ -1,0 +1,56 @@
+<Window x:Class="Xuji.Desktop.ShortBatchWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="批量出片 · 时间线配方" WindowStartupLocation="CenterOwner"
+        Width="980" Height="660" MinWidth="720" MinHeight="560" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Background="#F5F7FB" Foreground="#19253D" ShowInTaskbar="False" UseLayoutRounding="True">
+    <Window.Resources><ResourceDictionary Source="/Xuji.Desktop;component/WorkspaceTheme.xaml"/></Window.Resources>
+    <Border Background="White" Margin="14" Padding="14" BorderThickness="1" BorderBrush="#E2E7F0" CornerRadius="11">
+        <DockPanel>
+            <ScrollViewer x:Name="BatchOptions" DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,6">
+            <StackPanel x:Name="Settings">
+                <TextBlock FontWeight="SemiBold" FontSize="18" Text="同季批量拼接"/>
+                <TextBlock Margin="0,5,0,9" TextWrapping="Wrap" FontSize="13" Foreground="#586982" Text="下载目录按 Bangumi 条目识别《番名》第1集.mp4。其他目录请使用「白昼 S1 第01集.mp4」等包含季号的文件名。"/>
+                <DockPanel Margin="0,0,0,5">
+                    <TextBlock Text="时间线配方" Width="126" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="Timeline" Width="175" Margin="0,0,10,0"/>
+                    <TextBlock Text="每集仅追加一次尾段，不覆盖已有成片。" FontSize="13" Foreground="#586982" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+                <DockPanel><Button Content="选择正片" Width="120" Click="PickInputs"/><TextBlock x:Name="Sources" Text="最多 50 集" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DockPanel>
+                <DockPanel><Button Content="指定尾段" Width="120" Click="PickTail"/><TextBlock x:Name="Ending" Text="例如 快速上传.mp4" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DockPanel>
+                <DockPanel><Button Content="输出目录" Width="120" Click="PickFolder"/><TextBlock x:Name="Target" Text="请选择独立目录" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DockPanel>
+                <DockPanel Margin="0,6,0,4"><TextBlock Text="投稿名前缀" Width="126" VerticalAlignment="Center"/><TextBox x:Name="Prefix" MaxLength="60" MinWidth="170" TextChanged="PrefixChanged" Width="235" HorizontalAlignment="Left"/><TextBlock VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" Foreground="#586982" FontSize="13" Text="留空用番名，不更改文件名"/></DockPanel>
+            </StackPanel>
+            </ScrollViewer>
+            <StackPanel DockPanel.Dock="Bottom">
+                <TextBlock x:Name="Notice" Margin="0,8" TextWrapping="Wrap" Foreground="#586982" Text="预览前须停止队列并配置 FFmpeg。确认入队后，到「本地队列设置」启动渲染。"/>
+                <CheckBox x:Name="ConfirmTimeline" Visibility="Collapsed" Margin="0,0,0,4"/>
+                <CheckBox x:Name="Rights" Margin="0,4,0,10"><TextBlock TextWrapping="Wrap" Text="我有权使用这些本机样片和尾段，已核对季集和标题。仅加入渲染队列。"/></CheckBox>
+                <WrapPanel>
+                    <Button x:Name="PreviewButton" Click="PreviewClick" Content="预览短版"/>
+                    <Button x:Name="QueueButton" Click="QueueClick" Content="确认整批入队" IsEnabled="False"/>
+                    <Button x:Name="CancelButton" Click="CancelClick" Content="取消核对" IsEnabled="False"/>
+                    <Button Click="Dismiss" Content="关闭"/>
+                </WrapPanel>
+            </StackPanel>
+            <Grid>
+            <DataGrid x:Name="Lines" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" EnableRowVirtualization="True" EnableColumnVirtualization="True" AutomationProperties.Name="待拼接的分集预览">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="源文件" Binding="{Binding Input}" Width="*" MinWidth="145"/>
+                    <DataGridTextColumn Header="成片文件名" Binding="{Binding FileName}" Width="1.45*" MinWidth="250"/>
+                    <DataGridTextColumn Header="独立投稿标题" Binding="{Binding Info.Title}" Width="*" MinWidth="170"/>
+                    <DataGridTextColumn Header="画幅 · 帧率 · 音轨" Binding="{Binding Format}" Width="235" MinWidth="155"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock Margin="10,33,10,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#586982"
+                       IsHitTestVisible="False" TextWrapping="Wrap" Text="选择正片、尾段和输出目录，再点预览查看分集。">
+                <TextBlock.Style><Style TargetType="TextBlock">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasItems,ElementName=Lines}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style></TextBlock.Style>
+            </TextBlock>
+            </Grid>
+        </DockPanel>
+    </Border>
+</Window>

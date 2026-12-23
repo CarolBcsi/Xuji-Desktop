@@ -1,0 +1,21 @@
+# tests/CreatorNetworkCheck/CollectionMembersEdgeChecks.cs
+
+- CollectionMembersEdgeChecks · class · L10-L298 — internal static class CollectionMembersEdgeChecks
+- RunAsync · method · L12-L203 — internal static async Task RunAsync(Action<bool, string> check)
+- Snapshot · method · L205-L205 — static JsonElement Snapshot(CreatorReply reply) => Snapshot(reply.Snapshot!);
+- Snapshot · method · L206-L206 — static JsonElement Snapshot(object snapshot) => JsonSerializer.SerializeToElement(snapshot, JsonSerializerOptions.Web);
+- RequireUnavailable · method · L207-L209 — static void RequireUnavailable(CreatorReply reply, Action<bool, string> check, string label) =>
+- PipeChecks · method · L211-L239 — static async Task PipeChecks(Fixture fixture, Action<bool, string> check, string label, Action repair)
+- Fixture · class · L241-L286 — sealed class Fixture : IDisposable
+- Directory · variable · L246-L248 — internal CreatorDirectory Directory { get; private set; } = new(DateTimeOffset.UtcNow,
+- Receipt · variable · L249-L250 — internal NativePost Receipt => new(99, 72, 1, "unlabeled current clip", "fixture-only", 301,
+- Command · variable · L251-L252 — internal string Command => CreatorControlProtocol.Encode("list_creator_collection_members",
+- Fixture · method · L253-L261 — internal Fixture()
+- Use · method · L262-L266 — internal void Use(CreatorDirectory value)
+- Members · method · L267-L267 — internal Task<CreatorReply> Members() => Pane.HandleCommandAsync(Command);
+- Save · method · L268-L269 — internal void Save(NativePost post) => Sql("INSERT INTO native_posts VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8)",
+- Open · method · L270-L276 — internal SqliteConnection Open()
+- Sql · method · L277-L284 — internal void Sql(string text, params object[] values)
+- Dispose · method · L285-L285 — public void Dispose() { Pane.EndSession(); creator.Dispose(); Remote.Dispose(); }
+- NoNetwork · class · L288-L297 — sealed class NoNetwork : HttpMessageHandler
+- SendAsync · method · L291-L296 — protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)

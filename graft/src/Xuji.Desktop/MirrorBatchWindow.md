@@ -1,0 +1,24 @@
+# src/Xuji.Desktop/MirrorBatchWindow.cs
+
+- MirrorBatchWindow · class · L10-L259 — public sealed class MirrorBatchWindow : Window
+- Selected · variable · L34-L34 — BatchHistory? Selected=>history.SelectedItem as BatchHistory;
+- IsFull · variable · L35-L35 — bool IsFull=>full.IsChecked==true&&episodes.Length==0;
+- Note · method · L37-L37 — static TextBlock Note(string name,string text="")=>new(){Name=name,Text=text,Margin=new Thickness(5),TextWrapping=TextWrapping.Wrap};
+- ButtonFor · method · L38-L38 — static Button ButtonFor(string name,string caption)=>new(){Name=name,Content=caption,Padding=new Thickness(10,5,10,5)};
+- Table · method · L39-L44 — static DataGrid Table(string name,params (string Caption,string Field,int Width)[] fields)
+- Line · method · L45-L49 — static WrapPanel Line(params FrameworkElement[] children)
+- Add · method · L50-L52 — static void Add(DockPanel panel,FrameworkElement item,Dock edge=Dock.Top)
+- MirrorBatchWindow · method · L53-L113 — public MirrorBatchWindow(string show,int season,int[] episodes)
+- PathRow · method · L114-L130 — void PathRow(string label,TextBox input,string ext,Button? extra=null)
+- Reset · method · L131-L139 — void Reset()
+- Active · method · L140-L140 — static bool Active(MirrorJob job)=>job.State is "等待" or "传输中" or "退避";
+- Actions · method · L141-L156 — void Actions()
+- Query · method · L157-L160 — static Task<T> Query<T>(Func<Store,T> action)=>Task.Run(()=>
+- Run · method · L161-L174 — async void Run(Func<Task> action)
+- Author · method · L175-L187 — async Task Author()
+- Preview · method · L188-L209 — async Task Preview()
+- Enqueue · method · L210-L226 — async Task Enqueue()
+- Reload · method · L227-L238 — async Task Reload(string message,long? select=null)
+- CancelBatch · method · L239-L243 — async Task CancelBatch()
+- CancelOne · method · L244-L248 — async Task CancelOne()
+- Export · method · L249-L258 — async Task Export()

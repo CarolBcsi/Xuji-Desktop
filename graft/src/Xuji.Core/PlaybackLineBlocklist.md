@@ -1,0 +1,27 @@
+# src/Xuji.Core/PlaybackLineBlocklist.cs
+
+- PlaybackLineRule · class · L8-L8 — public sealed record PlaybackLineRule(string Source,string Line,string Reason);
+- PlaybackLineBlocklist · class · L11-L184 — public static class PlaybackLineBlocklist
+- Site · class · L25-L25 — sealed record Site(string Source,string[] Hosts,string Prefix,string Play,string Detail);
+- FileName · variable · L47-L47 — static string FileName=>Path.Combine(RuntimePaths.Data,"playback-blocklist.json");
+- IsMx · method · L48-L48 — internal static bool IsMx(string source)=>source==MxId||source=="MX动漫";
+- SameLine · method · L49-L49 — internal static bool SameLine(string source,string a,string b)=>LineKey(source,a)==LineKey(source,b);
+- Key · method · L50-L50 — static string Key(string value)=>Regex.Replace(value.Normalize(NormalizationForm.FormKC),@"[\p{Z}\p{Cf}\s]","").ToUpperInvariant();
+- LineKey · method · L51-L59 — static string LineKey(string source,string line)
+- Validate · method · L60-L71 — static PlaybackLineRule[] Validate(PlaybackLineRule[]? rules)
+- Current · method · L72-L87 — static PlaybackLineRule[] Current()
+- Read · method · L88-L88 — public static PlaybackLineRule[] Read()=>[..Current()];
+- Defaults · method · L89-L89 — public static PlaybackLineRule[] Defaults()=>[..Initial];
+- Notice · variable · L90-L90 — public static string Notice=>"线路黑名单　"+Read().Length+" 条生效，自动选线和手动下载均排除";
+- Save · method · L91-L117 — public static void Save(PlaybackLineRule[] expected,PlaybackLineRule[] rules)
+- Listed · method · L118-L126 — internal static bool Listed(string source,string line)
+- Website · method · L128-L132 — static Site? Website(Uri? uri)
+- PageKey · method · L133-L138 — static (string Source,int Work,int Id,int Episode)? PageKey(Uri? page)
+- FilterGroup · method · L139-L153 — internal static bool FilterGroup(SourceCandidate hit,string name,IEnumerable<string?> links)
+- Listed · method · L154-L155 — public static bool Listed(Uri? page)=>PageKey(page) is {} key&&
+- NavigationAllowed · method · L156-L163 — public static bool NavigationAllowed(Uri? original,Uri target)
+- CheckCapture · method · L164-L168 — internal static void CheckCapture(Uri requested,PlayMedia media)
+- ListedLink · method · L169-L172 — internal static bool ListedLink(string source,string? href)
+- Check · method · L173-L175 — internal static void Check(string source,string line)
+- Check · method · L176-L178 — public static void Check(Uri? page)
+- Filter · method · L179-L183 — internal static EpisodePack Filter(EpisodePack pack)

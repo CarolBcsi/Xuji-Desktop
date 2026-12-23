@@ -1,0 +1,13 @@
+{
+  "work": "3501",
+  "title": "星港",
+  "season": 1,
+  "payload": {
+    "id": "3501",
+    "title": "星港",
+    "sources": [
+      { "name": "简中", "episodes": [{"title": "第1集"}, {"title": "第2集"}] },
+      { "name": "原声", "episodes": [{"title": "第2集"}, {"title": "第3集"}] }
+    ]
+  }
+}

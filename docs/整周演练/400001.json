@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "subject": 400001,
+  "season": 1,
+  "inputs": [
+    {
+      "provider": "AniCh",
+      "search": "400001-anich-search.json",
+      "detail": "400001-anich-detail.json",
+      "line": "",
+      "offset": 0
+    },
+    {
+      "provider": "FSDM",
+      "search": "400001-fsdm-search.json",
+      "detail": "400001-fsdm-detail.json",
+      "line": "",
+      "offset": 0
+    },
+    {
+      "provider": "xfdmnext",
+      "search": "400001-xfdmnext-search.json",
+      "detail": "400001-xfdmnext-detail.json",
+      "line": "简中",
+      "offset": 0
+    }
+  ]
+}

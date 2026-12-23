@@ -1,0 +1,22 @@
+# src/Xuji.Core/IntakePaths.cs
+
+- IntakePaths · class · L8-L81 — internal static class IntakePaths
+- Chapter · method · L10-L10 — static string Chapter(int season,int episode)=>FormattableString.Invariant($"S{season:D2}E{episode:D3}");
+- Folder · method · L11-L14 — static string Folder(string show,string title)
+- Label · method · L16-L25 — static string Label(string raw,int limit)
+- Fits · method · L26-L27 — internal static bool Fits(string root,string output)=>
+- Create · method · L29-L51 — internal static (string Local,string Output) Create(string home,string show,int season,int episode,string? title)
+- Root · method · L53-L53 — internal static string? Root(string home,IntakeJob job)=>Root(home,job.Show,job.Season,job.Episode,job.Local,job.Output);
+- Root · method · L55-L80 — internal static string? Root(string home,string show,int season,int episode,string local,string output)
+- Store · class · L83-L179 — public sealed partial class Store
+- FrozenIntake · class · L86-L90 — sealed record FrozenIntake(string Folder,string Title,string Token,string? Download=null)
+- Root · variable · L87-L87 — public string Root=>Path.Combine(Folder,".序集工作区","offline-intake",Token);
+- Local · variable · L88-L88 — public string Local=>Path.Combine(Root,"input","source.mp4");
+- Output · method · L89-L89 — public string Output(int episode)=>MediaLibraryPaths.EpisodePath(Folder,Title,episode);
+- MainLibrary · variable · L91-L91 — bool MainLibrary=>string.Equals(Path.GetFullPath(db.DataSource),Path.GetFullPath(RuntimePaths.Database),StringComparison.OrdinalIgnoreCase);
+- IntakeDownload · method · L94-L112 — string? IntakeDownload(DiscoveryEpisode item,MediaFolders folders,string title,string source,string digest,long size)
+- PlanIntake · method · L113-L127 — FrozenIntake? PlanIntake(DiscoveryEpisode item,string source,string digest,long size)
+- FreezeIntake · method · L128-L142 — void FreezeIntake(long id,DiscoveryEpisode item,FrozenIntake plan)
+- IntakeLocal · method · L143-L160 — bool IntakeLocal(long id,FrozenIntake plan,int episode,string local)
+- IntakeRoot · method · L161-L161 — string? IntakeRoot(IntakeJob job)=>IntakeRoot(job.Id,job.Show,job.Season,job.Episode,job.Local,job.Output);
+- IntakeRoot · method · L163-L178 — string? IntakeRoot(long id,string show,int season,int episode,string local,string output)

@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss version="2.0">
+  <channel>
+    <title>星河</title>
+    <item>
+      <title>第3话</title>
+      <enclosure type="video/mp4" url="https://fixture.invalid/AniCh/3.mp4" />
+    </item>
+    <item>
+      <title>第5话</title>
+      <enclosure type="video/mp4" url="https://fixture.invalid/AniCh/5.mp4" />
+    </item>
+  </channel>
+</rss>

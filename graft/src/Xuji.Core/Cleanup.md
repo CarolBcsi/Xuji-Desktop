@@ -1,0 +1,30 @@
+# src/Xuji.Core/Cleanup.cs
+
+- CleanupItem · class · L8-L16 — public sealed record CleanupItem(string Id,string Kind,string Path,long Bytes,long Modified,string Hash,string Reason,
+- RenderId · variable · L10-L10 — internal long RenderId {get;init;}
+- MoveVersion · variable · L11-L11 — internal long MoveVersion {get;init;}
+- Generation · variable · L12-L12 — internal long Generation {get;init;}
+- Archive · variable · L13-L13 — internal CollectionSnapshot? Archive {get;init;}
+- ReleasedBytes · variable · L14-L14 — public long ReleasedBytes=>0; // Same-volume rename, never unlink.
+- Label · variable · L15-L15 — public string Label=>$"{Kind}  ·  {Result}  ·  {Bytes:N0} B  ·  释放 {ReleasedBytes} B  ·  {Reason}";
+- CleanupPolicy · class · L18-L31 — public static class CleanupPolicy
+- Protect · method · L19-L30 — public static string? Protect(Delivery d,SubmissionRow receipt,CollectionSnapshot before,CollectionSnapshot after,
+- CleanupSandbox · class · L35-L160 — public sealed class CleanupSandbox
+- CleanupSandbox · method · L42-L42 — public CleanupSandbox():this(RuntimePaths.Data){}
+- CleanupSandbox · method · L43-L43 — CleanupSandbox(string data)=>root=Path.Combine(Path.GetFullPath(data),"cleanup-lab-v1");
+- TestFolder · method · L44-L49 — public static CleanupSandbox TestFolder(string directory)
+- Trusted · method · L50-L55 — static string Trusted(string path)
+- FileName · method · L56-L59 — string FileName(string id,bool held)
+- Payload · method · L60-L60 — static byte[] Payload(string id)=>Encoding.UTF8.GetBytes("Xuji training sample v1 | synthetic, no media | "+id+"\n");
+- Generate · method · L61-L70 — public void Generate()
+- Evaluate · method · L73-L90 — static (bool Allowed,string Reason) Evaluate(string id,string hash,long size)
+- Inspect · method · L91-L105 — CleanupItem? Inspect(string id)
+- Preview · method · L106-L106 — public CleanupItem[] Preview()=>Samples.Keys.Select(Inspect).OfType<CleanupItem>().ToArray();
+- Hold · method · L107-L107 — public CleanupItem Hold(CleanupItem preview)=>Move(preview,false);
+- Restore · method · L108-L108 — public CleanupItem Restore(CleanupItem preview)=>Move(preview,true);
+- Move · method · L109-L119 — CleanupItem Move(CleanupItem row,bool restore)
+- OpenHandle · method · L123-L124 — [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]
+- GetFileInformationByHandle · method · L125-L126 — [DllImport("kernel32.dll",SetLastError=true)]
+- SetFileInformationByHandle · method · L127-L128 — [DllImport("kernel32.dll",SetLastError=true)]
+- RenameFixtureOutput · method · L129-L144 — internal static void RenameFixtureOutput(string from,string to,string hash)
+- RenameChecked · method · L145-L159 — static void RenameChecked(string from,string to,string hash,int limit=256)

@@ -1,0 +1,31 @@
+# scripts/Recovery41.cs
+
+- Recovery41 · class · L11-L211 — static class Recovery41
+- CreateDesktop · method · L14-L15 — [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+- CloseDesktop · method · L17-L17 — [DllImport("user32.dll")] static extern bool CloseDesktop(nint desktop);
+- GetCurrentThreadId · method · L18-L18 — [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+- EnumThreadWindows · method · L20-L20 — [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,Visit callback,nint ctx);
+- GetWindowText · method · L21-L21 — [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(nint hwnd,StringBuilder text,int length);
+- GetDlgItem · method · L22-L22 — [DllImport("user32.dll")] static extern nint GetDlgItem(nint hwnd,int id);
+- PostMessageW · method · L23-L23 — [DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd,int msg,nint wp,nint lp);
+- StartInfo · struct · L24-L31 — [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+- ProcInfo · struct · L32-L33 — [StructLayout(LayoutKind.Sequential)]
+- CreateProcess · method · L34-L35 — [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+- WaitForSingleObject · method · L36-L36 — [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(nint process,uint ms);
+- CloseHandle · method · L37-L37 — [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+- GetExitCodeProcess · method · L38-L38 — [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(nint process,out uint result);
+- GetThreadDesktop · method · L39-L39 — [DllImport("user32.dll")] static extern nint GetThreadDesktop(uint tid);
+- GetUserObjectInformation · method · L40-L41 — [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+- GetFileInformationByHandleEx · method · L42-L43 — [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandleEx(
+- Check · method · L45-L48 — static void Check(bool ok,string what)
+- Main · method · L49-L86 — [STAThread]
+- Stamp · class · L87-L87 — record Stamp(long Bytes,string Sha256,long Modified,long Allocated);
+- Read · method · L88-L94 — static Stamp Read(string path)
+- Manifest · variable · L95-L95 — static string Manifest=>Path.Combine(RuntimePaths.Data,"before.json");
+- MediaRoot · variable · L96-L96 — static string MediaRoot=>Path.Combine(RuntimePaths.Data,"media-tests");
+- Scan · method · L97-L98 — static Dictionary<string,Stamp> Scan()=>Directory.GetFiles(MediaRoot,"*",SearchOption.AllDirectories)
+- Measure · method · L99-L113 — static void Measure(string stage,bool held)
+- Prepare · method · L114-L139 — static async Task Prepare(string ffmpeg,string probe)
+- Find · method · L140-L145 — static IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
+- RunWindow · method · L146-L202 — static void RunWindow(bool restoring)
+- Verify · method · L203-L210 — static async Task Verify(string ffmpeg)

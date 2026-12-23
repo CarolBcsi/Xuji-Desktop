@@ -1,0 +1,36 @@
+# src/Xuji.Core/BackupCompare.cs
+
+- BackupChange · enum · L9-L9 — public enum BackupChange { Same, Expected, Added, Missing, Count, Content }
+- BackupDifference · class · L10-L18 — public sealed record BackupDifference(string Database,string Table,long? Left,long? Right,BackupChange Change)
+- Description · variable · L11-L15 — public string Description=>Change switch
+- Before · variable · L16-L16 — public string Before=>Left?.ToString(CultureInfo.InvariantCulture)??"缺表";
+- After · variable · L17-L17 — public string After=>Right?.ToString(CultureInfo.InvariantCulture)??"缺表";
+- BackupComparison · class · L20-L39 — public sealed class BackupComparison
+- Revision · variable · L21-L21 — internal string Revision {get;}
+- IsRestore · variable · L22-L22 — public bool IsRestore {get;}
+- Pairing · variable · L23-L23 — public string Pairing {get;}
+- Control · variable · L24-L24 — public string Control {get;}
+- Matched · variable · L25-L25 — public bool Matched {get;}
+- Tables · variable · L26-L26 — public IReadOnlyList<BackupDifference> Tables {get;}
+- BackupComparison · method · L27-L31 — internal BackupComparison(string revision,bool restore,string pairing,string control,bool structure,List<BackupDifference> rows)
+- Report · method · L32-L38 — public string Report()
+- BackupCompare · class · L41-L274 — public static class BackupCompare
+- Local · method · L43-L53 — static string Local(string path)
+- Pinned · class · L56-L117 — internal sealed class Pinned : IDisposable
+- Folder · variable · L58-L58 — internal string Folder {get;}
+- Snapshot · variable · L59-L59 — internal BackupResult Snapshot {get;}
+- Revision · variable · L60-L60 — internal string Revision {get;}
+- Pinned · method · L61-L96 — internal Pinned(string path,string side,CancellationToken token)
+- Pin · method · L97-L100 — FileStream Pin(string name)
+- Check · method · L101-L115 — internal void Check()
+- Dispose · method · L116-L116 — public void Dispose(){foreach(var f in pins)f.Dispose();}
+- Digest · class · L119-L119 — sealed record Digest(long Count,string Actual,string Expected);
+- RowHash · method · L120-L132 — static byte[] RowHash(object[] values)
+- Aggregate · method · L133-L140 — static string Aggregate(byte[] schema,List<byte[]> rows,CancellationToken token)
+- Table · method · L141-L171 — static Digest Table(SqliteConnection db,string table,bool restore,CancellationToken token,bool release=false,long? maxEvent=null)
+- CheckTrial · method · L174-L195 — internal static void CheckTrial(SqliteConnection before,SqliteConnection after,BackupFile baseline,BackupFile trial,bool upgrade,CancellationToken token)
+- Read · method · L196-L217 — static Dictionary<string,Digest> Read(Pinned set,BackupFile file,bool restore,CancellationToken token)
+- Label · method · L218-L224 — static string Label(string name,ref int anonymous)=>name switch
+- Compare · method · L226-L227 — public static Task<BackupComparison> Compare(string first,string second,bool restore=false,CancellationToken token=default)=>
+- Export · method · L228-L229 — public static Task Export(string first,string second,BackupComparison prior,string output,CancellationToken token=default)=>
+- Process · method · L231-L273 — static BackupComparison Process(string first,string second,bool restore,CancellationToken token,BackupComparison? prior,string? output)

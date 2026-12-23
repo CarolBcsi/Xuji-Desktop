@@ -1,0 +1,24 @@
+# src/Xuji.Desktop/DesktopLifecycleMcp.cs
+
+- DesktopShutdownObservation · class · L13-L14 — internal sealed record DesktopShutdownObservation(bool Completed,string State,int ProcessId,
+- MainWindow · class · L16-L229 — public partial class MainWindow
+- LifecycleAfterReply · class · L17-L17 — sealed record LifecycleAfterReply(Func<Task> Invoke);
+- LifecycleControl · class · L19-L19 — sealed record LifecycleControl(string Intent,long Generation);
+- LifecycleCancellation · class · L20-L20 — sealed record LifecycleCancellation(bool Present,bool CancellationRequested);
+- LifecycleCreator · class · L21-L21 — sealed record LifecycleCreator(bool WorkspaceOpen,bool LoggedIn,bool Armed,bool Busy,bool Ready,bool StartRequested,bool? Active);
+- LifecycleSource · class · L22-L22 — sealed record LifecycleSource(bool WorkspaceOpen,bool DownloadsRunning,bool? Active);
+- LifecycleWorker · class · L23-L23 — sealed record LifecycleWorker(bool? Running);
+- LifecycleWork · class · L24-L26 — sealed record LifecycleWork(LifecycleWorker Worker,LifecycleCreator Creator,LifecycleSource Source,
+- LifecycleShell · class · L27-L28 — sealed record LifecycleShell(bool Starting,bool Stopping,bool Exiting,bool Visible,bool TrayActive,
+- LifecyclePending · class · L29-L29 — sealed record LifecyclePending(string OperationId,DateTimeOffset ExpiresAt);
+- LifecycleSnapshot · class · L30-L32 — sealed record LifecycleSnapshot(string Source,bool Current,DateTimeOffset ObservedAt,
+- HandleMcpLifecycleControlAsync · method · L41-L117 — internal async Task<CreatorReply?> HandleMcpLifecycleControlAsync(CreatorControlRequest request)
+- LifecycleResult · method · L119-L124 — static object LifecycleResult(LifecycleSnapshot desktop,bool accepted,bool completed,bool boundary)=>new
+- LifecycleCancelled · method · L125-L125 — static bool LifecycleCancelled(LifecycleCancellation value)=>!value.Present||value.CancellationRequested;
+- LifecycleToken · method · L126-L126 — static LifecycleCancellation LifecycleToken(CancellationTokenSource? value)=>new(value is not null,value?.IsCancellationRequested==true);
+- ReadDesktopLifecycle · method · L128-L179 — LifecycleSnapshot ReadDesktopLifecycle()
+- LifecycleIdentityChanged · method · L180-L180 — void LifecycleIdentityChanged(NativeIdentity? _)=>lifecycleContext++;
+- LifecycleArguments · method · L181-L188 — static void LifecycleArguments(JsonElement arguments,params string[] expected)
+- LifecycleString · method · L189-L194 — static string LifecycleString(JsonElement arguments,string name,int length)
+- RunDesktopLifecycleAfterReplyAsync · method · L196-L200 — internal static async Task RunDesktopLifecycleAfterReplyAsync(CreatorReply reply)
+- ObserveDesktopShutdownAsync · method · L204-L228 — internal static async Task<DesktopShutdownObservation> ObserveDesktopShutdownAsync(

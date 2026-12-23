@@ -1,0 +1,23 @@
+# src/Xuji.Core/Discovery.cs
+
+- SiteDetail · class · L5-L6 — public sealed record SiteDetail(string Id,string Title,int Season,string Region,int Weekday,string Status,
+- SiteScan · class · L7-L8 — public sealed record SiteScan(string Site,string Lane,DateTimeOffset Captured,int[] Days,SiteDetail[] Entries,
+- ScanReport · class · L9-L9 — public sealed record ScanReport(int Total,int Valid,int Failed,int Skipped,int Unchecked,string Summary);
+- DiscoveryEpisode · class · L10-L10 — public sealed record DiscoveryEpisode(string Site,string Id,int Season,int Episode,string Kind,DateTimeOffset FirstSeen);
+- DiscoveryRow · class · L11-L15 — public sealed record DiscoveryRow(string Site,string Id,int Season,string Title,string Region,string Status,
+- Checked · variable · L14-L14 — public string Checked=>LastGood?.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm:ss")??"—";
+- Store · class · L16-L233 — public sealed partial class Store
+- InitDiscovery · method · L17-L29 — void InitDiscovery()=>Exec("""
+- ValidEpisodes · method · L30-L35 — internal static bool ValidEpisodes(SiteDetail d)
+- Weekday · method · L36-L36 — static int Weekday(DateTimeOffset time)=>((int)time.ToOffset(TimeSpan.FromHours(8)).DayOfWeek+6)%7+1;
+- StableId · method · L37-L37 — static bool StableId(string? id)=>Regex.IsMatch(id??"",@"\A[A-Za-z0-9]{1,64}\z");
+- RecordScan · method · L38-L41 — public ScanReport RecordScan(SiteScan scan,DateTimeOffset now,CancellationToken token=default)
+- RecordScanInside · method · L42-L128 — ScanReport RecordScanInside(SiteScan scan,DateTimeOffset now,CancellationToken token)
+- DescribeHold · method · L129-L132 — static string DescribeHold(string reason,long retry)
+- ReadGaps · method · L133-L139 — List<DiscoveryEpisode> ReadGaps()
+- CountHigh · method · L140-L140 — static string CountHigh(int[]? values)=>values==null?"—":values.Length+" / "+values.DefaultIfEmpty().Max();
+- IneligibleEpisodes · method · L141-L157 — HashSet<(string,int,int)> IneligibleEpisodes()
+- Discoveries · method · L158-L206 — public List<DiscoveryRow> Discoveries(DateTimeOffset now,bool uploading=false)
+- DiscoveryQueue · method · L207-L210 — public List<DiscoveryEpisode> DiscoveryQueue(DateTimeOffset now)
+- CurrentGaps · method · L211-L218 — List<DiscoveryEpisode> CurrentGaps(DateTimeOffset now)
+- ConfirmDiscovery · method · L219-L232 — public void ConfirmDiscovery(string site,string id,int season,DateTimeOffset now,DiscoveryRow? preview=null)

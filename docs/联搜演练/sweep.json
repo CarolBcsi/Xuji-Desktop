@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "subject": 380001,
+  "season": 1,
+  "inputs": [
+    {"provider": "AniCh", "search": "anich-search.json", "detail": "anich-detail.json", "line": "", "offset": 0},
+    {"provider": "FSDM", "search": "fsdm-search.json", "detail": "fsdm-detail.json", "line": "", "offset": 0},
+    {"provider": "xfdmnext", "search": "xfdmnext-search.json", "detail": "xfdmnext-detail.json", "line": "简中", "offset": 0}
+  ]
+}

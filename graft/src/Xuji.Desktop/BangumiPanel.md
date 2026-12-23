@@ -1,0 +1,21 @@
+# src/Xuji.Desktop/BangumiPanel.cs
+
+- BangumiPanel · class · L11-L297 — public sealed class BangumiPanel : UserControl
+- ShowLabel · method · L16-L19 — internal static string ShowLabel(ShowRow row,BangumiEntry? entry)
+- LocalShow · class · L20-L22 — sealed record LocalShow(ShowRow Row,BangumiEntry? Entry)
+- Label · variable · L21-L21 — public string Label=>ShowLabel(Row,Entry)+(Row.Tracking?"":" · 未追踪");
+- CalendarRow · class · L23-L26 — sealed record CalendarRow(BangumiEntry Entry,string Key,string Match)
+- Day · variable · L24-L24 — public string Day=>Days[Entry.Weekday];
+- Year · variable · L25-L25 — public string Year=>Entry.Year==0?"—":Entry.Year.ToString();
+- BangumiPanel · method · L52-L135 — public BangumiPanel()
+- Reload · method · L136-L136 — internal void Reload(){if(fetching==null)Run(()=>Refresh());}
+- Run · method · L137-L140 — void Run(Action action)
+- Refresh · method · L141-L158 — void Refresh(string message="")
+- SelectShow · method · L159-L184 — void SelectShow()
+- Filter · method · L185-L197 — void Filter()
+- Buttons · method · L198-L206 — void Buttons()
+- Follow · method · L207-L224 — void Follow()
+- UpdateOnline · method · L225-L252 — async Task UpdateOnline()
+- Change · method · L253-L264 — void Change(bool attach)
+- Read · method · L265-L278 — static BangumiEntry[] Read(string file)
+- Import · method · L279-L296 — async Task Import()

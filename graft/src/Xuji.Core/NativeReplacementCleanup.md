@@ -1,0 +1,26 @@
+# src/Xuji.Core/NativeReplacementCleanup.cs
+
+- NativeReplacementOrigin · class · L9-L13 — internal sealed record NativeReplacementOrigin(string ShowId,int Subject,int Season,long Collection,int Episode,
+- Kind · variable · L11-L12 — [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+- NativeCleanupItem · class · L15-L21 — internal sealed record NativeCleanupItem(string ShowId,int Subject,int Season,long Collection,int Episode,
+- Target · variable · L17-L18 — [JsonInclude]
+- NeedsReadback · variable · L19-L19 — public bool NeedsReadback {get;init;}
+- Ready · variable · L20-L20 — public bool Ready=>!NeedsReadback&&Blocked==""&&Target!=null;
+- NativeCleanupAttempt · class · L23-L23 — internal sealed record NativeCleanupAttempt(NativeCleanupItem Plan,bool Done,DateTimeOffset Updated);
+- NativeReplacementCleanup · class · L25-L218 — internal static class NativeReplacementCleanup
+- Preview · method · L26-L31 — internal static NativeCleanupItem[] Preview(Store db,long uid,CreatorDirectory directory)
+- SameReceipt · method · L33-L34 — static bool SameReceipt(NativePost p,NativeReview r)=>p.Uid==r.Uid&&p.Collection==r.Collection&&
+- IsCleanupOrigin · method · L36-L36 — internal static bool IsCleanupOrigin(NativeReview prior)=>prior.Passed&&prior.Action==NativeReview.Repair;
+- OriginalBlock · method · L38-L43 — internal static string OriginalBlock(NativeReview prior,DirectoryVideo original)
+- LinkedCleanupOrigin · method · L44-L48 — internal static bool LinkedCleanupOrigin(NativeReview prior,NativeReplacementOrigin origin)
+- Parse · method · L50-L55 — static (string Name,int Episode) Parse(string title)
+- CollectionChain · method · L57-L75 — static HashSet<long>? CollectionChain(NativeReplacementOrigin origin,long current,NativePost post,
+- Evaluate · method · L79-L182 — internal static NativeCleanupItem[] Evaluate(Store db,long uid,CreatorDirectory directory,NativeCleanupItem? readback=null)
+- RunOneAsync · method · L186-L217 — internal static async Task<string?> RunOneAsync(Store db,long uid,CreatorDirectory directory,
+- Store · class · L220-L290 — public sealed partial class Store
+- ReplacementOrigin · method · L221-L228 — internal NativeReplacementOrigin? ReplacementOrigin(NativeReview original,ShowRow owner,int subject)
+- PreviousForCleanup · method · L229-L241 — internal NativePost[] PreviousForCleanup(long uid)
+- ProtectedForCleanup · method · L242-L249 — internal HashSet<long> ProtectedForCleanup(long uid)
+- CleanupAttempts · method · L250-L264 — internal Dictionary<long,NativeCleanupAttempt> CleanupAttempts(long uid)
+- ReserveCleanup · method · L265-L278 — internal bool ReserveCleanup(NativeCleanupItem plan,CreatorDirectory fresh)=>Atomic(()=>
+- ConfirmCleanup · method · L279-L289 — internal bool ConfirmCleanup(NativeCleanupItem plan,CreatorDirectory fresh)=>Atomic(()=>

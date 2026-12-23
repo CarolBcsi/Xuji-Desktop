@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>飞龙车站</title>
+    <link>https://example.invalid/flow/station1</link>
+    <description>离线演示快照，附件是无效地址，不含媒体。</description>
+    <item>
+      <title>飞龙车站 第1集</title>
+      <enclosure url="https://example.invalid/flow/s1e1.mp4" length="0" type="video/mp4" />
+    </item>
+    <item>
+      <title>飞龙车站 第2集</title>
+      <enclosure url="https://example.invalid/flow/s1e2.mp4" length="0" type="video/mp4" />
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup>
+  <TargetFramework>net10.0-windows</TargetFramework>
+  <UseWPF>true</UseWPF>
+  <OutputType>Exe</OutputType>
+  <ImplicitUsings>enable</ImplicitUsings>
+  <Nullable>enable</Nullable>
+ </PropertyGroup>
+ <ItemGroup><ProjectReference Include="../../src/Xuji.Desktop/Xuji.Desktop.csproj"/></ItemGroup>
+  <ItemGroup><RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5"/></ItemGroup>
+ <ItemGroup Condition="Exists('../Xuji.Tests/ReceiveSandbox.cs')">
+  <Compile Include="../Xuji.Tests/EditionSandbox.cs" Link="EditionSandbox.cs" />
+  <Compile Include="../Xuji.Tests/ProofSandbox.cs" Link="ProofSandbox.cs" />
+  <Compile Include="../Xuji.Tests/RouteSandbox.cs" Link="RouteSandbox.cs" />
+  <Compile Include="../Xuji.Tests/ReceiveSandbox.cs" Link="ReceiveSandbox.cs" />
+  <Compile Include="../Xuji.Tests/WeekSandbox.cs" Link="WeekSandbox.cs" />
+ </ItemGroup>
+</Project>

@@ -1,0 +1,28 @@
+# src/Xuji.Core/HlsDownload.cs
+
+- HlsVariant · class · L9-L12 — public sealed record HlsVariant(Uri Uri,long Bandwidth)
+- Width · variable · L10-L10 — internal int Width{get;init;}
+- Height · variable · L11-L11 — internal int Height{get;init;}
+- HlsSegment · class · L13-L13 — public sealed record HlsSegment(Uri Uri,double Seconds);
+- HlsManifest · class · L14-L115 — public sealed record HlsManifest(HlsVariant[] Variants,HlsSegment[] Segments,double Seconds,Uri? Map)
+- BestVariant · method · L15-L19 — internal HlsVariant BestVariant(bool programme)=>
+- Discontinuous · variable · L20-L20 — internal bool Discontinuous {get;init;}
+- Parse · method · L23-L106 — public static HlsManifest Parse(Uri manifest,string text)
+- Attribute · method · L107-L114 — static string? Attribute(string line,string name)
+- HlsDownload · class · L117-L441 — public static class HlsDownload
+- CheckAddress · method · L121-L134 — internal static void CheckAddress(Uri u)
+- TransportStream · method · L135-L135 — static bool TransportStream(ReadOnlySpan<byte> b)=>b.Length>=188*3&&b.Length%188==0&&b[0]==71&&b[188]==71&&b[376]==71;
+- VideoClock · method · L139-L154 — internal static long? VideoClock(ReadOnlySpan<byte> bytes)
+- ContinuousClock · method · L155-L158 — internal static bool ContinuousClock(long previous,long current,double seconds)
+- TsBoundary · class · L159-L231 — internal sealed class TsBoundary
+- Channel · class · L160-L164 — sealed class Channel
+- DecodeClock · method · L166-L173 — static long? DecodeClock(ReadOnlySpan<byte> pes)
+- Inspect · method · L177-L230 — internal byte[] Inspect(ReadOnlySpan<byte> data,int index)
+- Hash · method · L232-L232 — static string Hash(ReadOnlySpan<byte> b)=>Convert.ToHexString(SHA256.HashData(b));
+- PacketBuffer · class · L236-L250 — internal sealed class PacketBuffer
+- Bytes · variable · L238-L238 — public ReadOnlySpan<byte> Bytes=>data.AsSpan(0,length);
+- Read · method · L240-L249 — public async Task<string> Read(FileStream file,int count,CancellationToken ct)
+- CheckPartAsync · method · L251-L263 — internal static async Task<(string Digest,int Size)> CheckPartAsync(string path,CancellationToken ct,PacketBuffer? packets=null)
+- Publish · method · L264-L264 — static Task Publish(string path,byte[] data,CancellationToken token)=>SegmentTransfer.Publish(path,data,token);
+- DownloadAsync · method · L265-L269 — public static Task<string> DownloadAsync(Uri manifest,string root,string encoder,IProgress<string>? progress,
+- DownloadCore · method · L270-L440 — internal static async Task<string> DownloadCore(Uri manifest,string? body,HttpMessageHandler transport,string root,

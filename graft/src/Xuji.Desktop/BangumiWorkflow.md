@@ -1,0 +1,28 @@
+# src/Xuji.Desktop/BangumiWorkflow.cs
+
+- MainWindow · class · L8-L82 — public partial class MainWindow
+- SyncPostingPriority · method · L9-L16 — internal void SyncPostingPriority(DispatchSettings saved)
+- FlowSources · variable · L19-L19 — SourceWorkspace FlowSources=>(SourceWorkspace)(SourceHost.Content??=new SourceWorkspace());
+- PreparingFlow · variable · L20-L20 — internal bool PreparingFlow=>!stopping&&!exiting&&SourceHost.Content is SourceWorkspace {DownloadsRunning:true};
+- PreparationFailure · variable · L21-L21 — internal string? PreparationFailure=>(SourceHost.Content as SourceWorkspace)?.FlowFailure;
+- PreparationStages · variable · L22-L23 — internal CreatorWorkflowStageSnapshot[] PreparationStages=>
+- CheckPreparation · method · L25-L36 — internal void CheckPreparation(Store db)
+- StartFlowPreparation · method · L38-L59 — internal async Task StartFlowPreparation(Func<bool> consentCurrent)
+- EndFlowPreparation · method · L60-L81 — internal void EndFlowPreparation()
+- CreatorWorkspace · class · L84-L298 — public sealed partial class CreatorWorkspace
+- CurrentUid · variable · L86-L86 — internal long CurrentUid=>client?.Account?.Uid??0;
+- CurrentDirectory · variable · L87-L87 — internal CreatorDirectory? CurrentDirectory=>client?.Directory;
+- IsSyncing · variable · L88-L88 — internal bool IsSyncing=>running!=null;
+- StageLabel · variable · L89-L118 — internal string StageLabel
+- ContinuousRunning · variable · L119-L119 — internal bool ContinuousRunning=>slot is {Continuous:true};
+- ActiveFlowLabel · variable · L120-L122 — internal string ActiveFlowLabel=>slot is {Continuous:true} grant?
+- WorkflowStartRequested · variable · L142-L142 — internal bool WorkflowStartRequested=>startRequested||waitingForFlow;
+- ApplySavedPriority · method · L143-L145 — internal void ApplySavedPriority(PriorityMode mode)
+- AttachFlow · method · L146-L150 — internal void AttachFlow(MainWindow host)
+- RequestWorkflow · method · L152-L171 — internal void RequestWorkflow()
+- RequestWorkflowFromControl · method · L172-L186 — internal CreatorReply RequestWorkflowFromControl()
+- StartRequestedWorkflow · method · L187-L200 — async Task StartRequestedWorkflow()
+- ScheduleRequestedWorkflow · method · L201-L204 — void ScheduleRequestedWorkflow()
+- AddFlow · method · L205-L225 — void AddFlow(DockPanel panel)
+- StartFlow · method · L226-L291 — async Task StartFlow(bool bypassConfirmation=false)
+- ReleaseFlow · method · L292-L297 — void ReleaseFlow()

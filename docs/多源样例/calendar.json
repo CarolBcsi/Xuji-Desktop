@@ -1,0 +1,16 @@
+[
+  {
+    "weekday": {
+      "id": 3
+    },
+    "items": [
+      {
+        "id": 410001,
+        "type": 2,
+        "name": "Sky Dragon Station",
+        "name_cn": "飞龙车站",
+        "air_date": "2026-04-01"
+      }
+    ]
+  }
+]

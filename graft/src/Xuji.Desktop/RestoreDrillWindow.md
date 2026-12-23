@@ -1,0 +1,22 @@
+# src/Xuji.Desktop/RestoreDrillWindow.cs
+
+- RestoreDrillWindow · class · L10-L211 — public sealed class RestoreDrillWindow : Window
+- Root · variable · L21-L21 — string Root=>Path.Combine(home,"restore-drills");
+- Btn · method · L26-L26 — static Button Btn(string id,string text)=>new(){Name="Drill"+id,Content=text,Padding=new Thickness(11,5,11,5),Margin=new Thickness(0,2,8,2)};
+- Note · method · L27-L27 — static TextBlock Note(string id)=>new(){Name="Drill"+id,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,5)};
+- Table · method · L28-L29 — static DataGrid Table(string id)=>new(){Name="Drill"+id,AutoGenerateColumns=false,CanUserAddRows=false,IsReadOnly=true,
+- Columns · method · L30-L38 — static void Columns(DataGrid grid,params (string Title,string Property,double Weight)[] items)
+- Row · method · L39-L43 — static DockPanel Row(params UIElement[] items)
+- RestoreDrillWindow · method · L44-L92 — public RestoreDrillWindow(string? snapshot=null)
+- UpdateActions · method · L93-L103 — void UpdateActions()
+- ClearResult · method · L104-L104 — void ClearResult(){result=null;outcome.Text="";}
+- Reset · method · L105-L112 — void Reset()
+- Execute · method · L113-L124 — async void Execute(string text,Func<CancellationToken,Task> action,bool cancellable=true)
+- Size · method · L125-L125 — static string Size(long bytes)=>$"{bytes/1048576d:N2} MiB";
+- Inspect · method · L126-L145 — void Inspect()
+- Run · method · L146-L169 — void Run()
+- LoadHistory · method · L170-L174 — async Task LoadHistory(string? selected)
+- RefreshHistory · method · L175-L183 — void RefreshHistory()
+- Verify · method · L184-L193 — void Verify()
+- ShowResult · method · L194-L198 — void ShowResult(DrillResult done)
+- Export · method · L199-L210 — void Export()

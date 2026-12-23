@@ -1,0 +1,22 @@
+# src/Xuji.Core/OnlineWatchLoop.cs
+
+- OnlineWatchStatus · class · L3-L3 — public sealed record OnlineWatchStatus(string Show,int Subject,int Season,DateTimeOffset Due,string Status,int Failures);
+- OnlineWatchLoop · class · L7-L25 — public static class OnlineWatchLoop
+- RunAsync · method · L8-L24 — public static Task RunAsync(string database,IProgress<string>? progress,CancellationToken token,bool integrated=false)=>
+- Store · class · L27-L404 — public sealed partial class Store
+- InitOnlineWatch · method · L28-L35 — void InitOnlineWatch()=>Exec("""
+- WatchStatuses · method · L36-L44 — public OnlineWatchStatus[] WatchStatuses()
+- OnlineWatchHolds · method · L45-L52 — public string[] OnlineWatchHolds()
+- ReviewOnlineWatchHold · method · L53-L61 — public void ReviewOnlineWatchHold(string host)=>Atomic(()=>
+- PauseWatchHost · method · L62-L65 — void PauseWatchHost(string host)
+- WatchHostPaused · method · L68-L75 — internal static bool WatchHostPaused(IEnumerable<string> holds,string host)
+- WatchProviderPaused · method · L76-L77 — internal bool WatchProviderPaused(SourceProvider provider)=>provider.Id=="AniCh"?WatchHostPaused(OnlineWatchHolds(),AniChWatchHost):
+- WatchWaiting · method · L78-L88 — string WatchWaiting(string fallback)
+- WatchHandler · class · L91-L121 — sealed class WatchHandler(Store store,Action guard,HttpMessageHandler? transport=null):DelegatingHandler(transport??PublicCatalogTransport())
+- SendAsync · method · L92-L120 — protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+- WatchAllowed · method · L122-L125 — bool WatchAllowed(ShowRow row,int subject,int season)=>
+- WatchSeason · method · L128-L141 — int WatchSeason(ShowRow row,BangumiEntry entry)
+- WatchSave · method · L142-L144 — void WatchSave(OnlineWatchStatus row)=>Exec(
+- UpdateWatchDay · method · L146-L178 — async Task UpdateWatchDay((string Intent,long Generation) control,IProgress<string>? progress,CancellationToken token,WatchNetworkRecovery network)
+- DelegatedWatchSources · method · L180-L184 — HashSet<string> DelegatedWatchSources(string show,int season,SourceCandidate[] bound)
+- WatchPublicUpdates · method · L186-L403 — internal async Task WatchPublicUpdates(IProgress<string>? progress,CancellationToken token,bool integrated=false)

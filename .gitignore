@@ -1,0 +1,23 @@
+**/bin/
+**/obj/
+artifacts/
+private-backup/
+local-data/
+*.user
+
+# Local acceptance runs, caches and generated evidence
+.temp/
+.tmp-*/
+evidence/
+成片/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+*.mp4
+*.mkv
+*.ts
+*.part
+*.lnk
