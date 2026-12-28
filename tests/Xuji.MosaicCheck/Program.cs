@@ -44,6 +44,13 @@ raw[4*8400]=float.NaN;
 await Reject(()=>Task.FromResult(AnimeDetector.Decode(raw)),"invalid scores");
 await StickerChecks.Run(encoder,folder,Check,Reject,FF);
 PrecisionChecks.Run(encoder,folder,Check,FF);
+CrossChecks.Run(Check);
+CrossDetectorChecks.Run(Check);
+HighResolutionChecks.Run(Check);
+if(Environment.GetEnvironmentVariable("XUJI_TEST_DETAIL_MODEL") is {} xlFile){
+    using var actual=new HighResolutionDetector(xlFile,true);
+    Check(actual.Detect(new byte[1280*1280*3]).Count==0,"XL real inference on blank frame via "+actual.Device);
+}
 TraceChecks.Run(folder,Check);
 TraceChecks.Replay(folder,encoder,FF,Check);
 FF("-f","lavfi","-i","testsrc2=size=1920x1080:rate=24000/1001","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
@@ -52,6 +59,10 @@ string original=Hash(input);
 var timer=Stopwatch.StartNew();
 var empty=await AnimeMosaic.RunAsync(input,encoder,folder,new Progress<string>(),default);
 Check(empty.Regions==0&&empty.File==""&&Hash(input)==original,$"real detector, no copy on negative {timer.Elapsed.TotalSeconds:F2}s");
+var dualEmpty=await AnimeMosaic.RunAsync(input,encoder,folder,new Progress<string>(),default,
+    new Xuji.Core.MosaicOptions("马赛克 · 双模型 · 减少误遮",null,false,true));
+Check(dualEmpty.Regions==0&&dualEmpty.File==""&&Hash(input)==original&&dualEmpty.Summary.Contains("动漫与人脸复核"),
+    "local helper with both base detectors and two review models, no changes on a negative clip");
 using(var cts=new CancellationTokenSource()){
     try{
         await AnimeMosaic.RunAsync(input,encoder,folder,new Progress<string>(s=>{if(s.Contains("已处理"))cts.Cancel();}),cts.Token);

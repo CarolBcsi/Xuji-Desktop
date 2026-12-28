@@ -75,6 +75,18 @@ internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,boo
 }
 
 internal static class AnimeMosaic {
+    internal static string? HighResolutionFile {
+        get{
+            const string name="nsfw-anime-xl-x1280.onnx";
+            var app=new DirectoryInfo(AppContext.BaseDirectory);
+            var file=Path.Combine(app.FullName,"tools","mosaic",name);
+            if(File.Exists(file))return file;
+            if(!app.Name.StartsWith("Creator-",StringComparison.OrdinalIgnoreCase)||
+               app.Parent is not {Name:"artifacts"} parent)return null;
+            file=Path.Combine(parent.FullName,"tools","mosaic","review",name);
+            return File.Exists(file)?file:null;
+        }
+    }
     static readonly SemaphoreSlim Slot=new(1,1);
     sealed record Report(int Regions,int Frames,int MaskedFrames,string Summary);
     static string Root=>Path.Combine(MediaLibraryPaths.MediaWorkRoot,"单集打码");
@@ -227,6 +239,10 @@ internal static class AnimeMosaic {
                 MediaEngine.RejectLinks(model);
                 if(!File.Exists(model))throw new InvalidDataException("缺少第二检测模型，请检查工具目录或选择动漫检测。");
                 info.ArgumentList.Add("--secondary");info.ArgumentList.Add(model);
+                if(options.Precision&&HighResolutionFile is {} detail){
+                    MediaEngine.RejectLinks(detail);
+                    info.ArgumentList.Add("--detail");info.ArgumentList.Add(detail);
+                }
             }
             if(options?.Sticker is {} pixels){
                 if(pixels.Length!=256*256*4)throw new InvalidDataException("贴纸尺寸无效。");

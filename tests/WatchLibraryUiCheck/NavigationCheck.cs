@@ -64,6 +64,12 @@ static partial class Program {
             "1,10,0,0,0.80000,8,18,32,42,640,360","1,11,0,3,0.00000,8,18,32,42,640,360","1,12,0,0,0.85000,8,18,32,42,640,360"]);
         Check(MosaicTimeIndex.Read(bridge,4.2,default) is {Masked.Length:1,PossibleMisses.Length:0},
             "同镜头插入的遮挡帧归入同一段，零线索不虚报");
+        var detail=bridge with{Regions=1,Summary="已检查 100 帧，遮挡 1 帧，共 1 段。精确判定 · 原始 2（主 0、辅 0、分块 0、复查 2），保留 1，弱证据 1，补帧区域 0。"};
+        File.WriteAllLines(csv,[raw[0],"0,10,0,4,0.48000,10,20,30,40,640,360","0,12,0,4,0.45000,10,20,30,40,640,360",
+            "1,10,0,4,0.48000,8,18,32,42,640,360"]);
+        Check(MosaicTimeIndex.Read(detail,4.2,default) is {Masked.Length:1,PossibleMisses.Length:1}&&
+            MosaicTimeIndex.Read(detail with{Summary=detail.Summary.Replace("复查 2","复查 1")},4.2,default)==null,
+            "独立复查能分别跳到遮挡与分歧，拒收计数不符的记录");
         using(var large=File.OpenWrite(csv))large.SetLength(MosaicTimeIndex.MaxBytes+1L);
         Check(Read()==null,"超大定位表不载入");
         File.Delete(csv);

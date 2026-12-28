@@ -7,7 +7,7 @@ internal sealed record ScanReport(int Regions,int Frames,int MaskedFrames,string
 
 internal sealed partial class MosaicVideo(string encoder,string source,string target,int width,int height,string rate,double length) {
     internal delegate List<(int X,int Y,int W,int H,float Score)> Detector(byte[] frame);
-    internal enum Origin { Primary, Secondary, Tile, Interpolated }
+    internal enum Origin { Primary, Secondary, Tile, Interpolated, Corroborated }
     internal readonly record struct Hit(int Frame,Box Area,float Score,Origin Source,int Scene);
     const int Size=640;
     static int Inner(int dim,int longest)=>Math.Clamp((int)Math.Round(dim*Size/(4d*longest))*4,4,Size);
@@ -16,7 +16,8 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
     // one mask per frame, including empty masks for sections with no hits.
     internal ScanReport ProcessVideo(Detector detect,Action<string> status,byte[]? sticker=null,bool enhanced=false,
         Detector? secondary=null,bool precision=false,bool reuseIdentical=false,
-        Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null){
+        Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null,
+        Detector? opinion=null,Detector? face=null,Detector? highResolution=null){
         if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
@@ -33,6 +34,26 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         var hits=new List<Hit>();
         var cuts=precision?new SceneTracker(w,h):null;
         int frames=0;
+        var opinions=new List<Hit>();
+        var faces=new List<Hit>();
+        bool crossCheck=precision&&secondary!=null&&opinion!=null&&face!=null;
+        void InspectUncertain(byte[] rgb,List<Hit> measured,int first,int end){
+            if(!crossCheck)return;
+            // Sample outside both base detectors' hits as well. A disagreement
+            // on one part of the frame must survive a hit elsewhere.
+            // Keep checking after an independent hit. A single sparse sample
+            // cannot establish the adjacent-frame evidence required below.
+            if(first==end&&frames%Math.Max(1,(int)Math.Round(fps/2))!=0&&
+               (opinions.Count==0||opinions[^1].Frame!=frames-1||opinions[^1].Scene!=cuts!.Scene))return;
+            int scene=cuts!.Scene;
+            foreach(var (x,y,bw,bh,score) in opinion!(rgb))
+                if(score>=.40f&&views[0].Project(x,y,bw,bh,w,h) is {} box)
+                    opinions.Add(new(frames,box,score,Origin.Corroborated,scene));
+            if(opinions.Count>0&&opinions[^1].Frame==frames)
+                foreach(var (x,y,bw,bh,score) in face!(rgb))
+                    if(views[0].Project(x,y,bw,bh,w,h) is {} area)
+                        faces.Add(new(frames,area,score,Origin.Corroborated,scene));
+        }
         var clock=Stopwatch.StartNew();
         void Progress(string label,int count,double total){
             if(count>1&&clock.ElapsedMilliseconds<650)return;
@@ -53,16 +74,18 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                     if(got==0)break;
                     if(got!=pixels.Length)throw new InvalidDataException("镜头核对解码不完整。");
                     cuts!.Observe(pixels);
+                    int from=cursor;
                     while(cursor<saved.Count&&saved[cursor].Frame==frames){
                         aligned&=saved[cursor].Scene==cuts.Scene;
                         cursor++;
                     }
+                    if(aligned)InspectUncertain(pixels,saved,from,cursor);
                     Progress("复核逐帧镜头",++frames,length*fps);
                 }
             });
             replayed=aligned&&cursor==saved.Count&&frames==(int)Math.Round(length*fps)&&saved.Count>0;
             if(replayed)hits=saved;
-            else {frames=0;cuts=new SceneTracker(w,h);}
+            else {frames=0;cuts=new SceneTracker(w,h);opinions.Clear();faces.Clear();}
         }
         if(!replayed)Pipe(false,["-map","0:v:0","-an","-vf",filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var rgb=new byte[Size*Size*3];
@@ -83,6 +106,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                 }
             }
             while(true){
+                int frameStart=hits.Count;
                 for(int i=0;i<views.Length;i++){
                     int read=input.ReadAtLeast(rgb,rgb.Length,false);
                     if(read==0&&i==0)return;
@@ -90,11 +114,13 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                     if(i==0)cuts?.Observe(rgb);
                     if(reuseIdentical&&previous[i]!=null&&rgb.AsSpan().SequenceEqual(previous[i])){
                         foreach(var hit in remembered[i])hits.Add(hit with{Frame=frames,Scene=cuts?.Scene??0});
+                        if(i==0)InspectUncertain(rgb,hits,frameStart,hits.Count);
                         continue;
                     }
                     int start=hits.Count;
                     Inspect(views[i],detect,i==0?Origin.Primary:Origin.Tile);
                     if(i==0&&secondary!=null)Inspect(views[i],secondary,Origin.Secondary);
+                    if(i==0)InspectUncertain(rgb,hits,frameStart,hits.Count);
                     if(reuseIdentical){
                         rgb.CopyTo(previous[i]??=new byte[rgb.Length],0);
                         var found=remembered[i]=hits.Count==start?[]:new Hit[hits.Count-start];
@@ -106,7 +132,19 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         });
         if(frames<1||Math.Abs(frames-length*fps)>Math.Max(2,.1*fps))
             throw new InvalidDataException("解码帧数与原片时长不符，未生成副本。");
-        var plan=precision?Refine(hits,w,h,fps):null;
+        var extra=crossCheck?ConfirmCandidates(hits.Where(x=>x.Source==Origin.Primary).ToList(),opinions,faces,fps)
+            .Select(x=>(x.Frame,x.Scene,x.Area)).ToHashSet():null;
+        var plan=precision?Refine(hits,w,h,fps,confirmed:extra):null;
+        if(plan!=null&&extra!=null&&opinions.Count>0){
+            var disputed=Disagreements(opinions,plan.Masks);
+            if(disputed.Count>0){
+                var refined=ReviewExtra(disputed,faces,w,h,timing,highResolution,status);
+                var details=refined.Select(x=>(x.Frame,x.Scene,x.Area)).ToHashSet();
+                hits=hits.Concat(disputed).OrderBy(x=>x.Frame).ToList();
+                plan=Refine(hits,w,h,fps,confirmed:extra,details:details);
+                plan=plan with{Summary=plan.Summary.TrimEnd()+$" 独立复查 {disputed.Count} 处，高清模型共同确认 {refined.Count} 处。\n"};
+            }
+        }
         if(plan!=null&&plan.Masks.Count>0)audit?.Invoke(w,h,hits,plan.Masks);
         if(plan!=null)hits=plan.Masks;
         if(hits.Count==0)return new(0,frames,0,plan==null?$"已检查 {frames} 帧，模型未定位到区域，仍可能有漏检。":

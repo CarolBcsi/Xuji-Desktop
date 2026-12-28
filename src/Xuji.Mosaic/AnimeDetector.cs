@@ -10,7 +10,8 @@ internal sealed class AnimeDetector : IDisposable {
     static readonly string[] Inputs=["images"],Outputs=["output0"];
     readonly float[] input=new float[3*Pixels];
     readonly float[] output;
-    readonly bool secondary;
+    internal enum Head { Anime, Secondary, Face }
+    readonly Head head;
     readonly object gate=new();
     readonly InferenceSession session;
     readonly RunOptions options=new();
@@ -18,11 +19,19 @@ internal sealed class AnimeDetector : IDisposable {
     bool disposed;
     internal string Device {get;}
 
-    internal AnimeDetector(string modelPath,bool useGpu,bool secondary=false){
+    internal AnimeDetector(string modelPath,bool useGpu,bool secondary=false)
+        :this(modelPath,useGpu,secondary?Head.Secondary:Head.Anime){}
+
+    static int Classes(Head head)=>head switch{
+        Head.Anime=>3,Head.Secondary=>18,Head.Face=>1,
+        _=>throw new ArgumentOutOfRangeException(nameof(head))
+    };
+
+    internal AnimeDetector(string modelPath,bool useGpu,Head head){
         try{
             if(!File.Exists(modelPath))throw new InvalidDataException("找不到本地检测模型，请修复安装。");
-            this.secondary=secondary;
-            output=new float[(secondary?22:7)*Anchors];
+            this.head=head;
+            output=new float[(Classes(head)+4)*Anchors];
             inputTensors[0]=OrtValue.CreateTensorValueFromMemory(input,[1,3,Side,Side]);
             // Prebinding enforces the output shape even for a dynamic ONNX
             // graph. An incompatible orientation fails in Run before parsing.
@@ -96,13 +105,17 @@ internal sealed class AnimeDetector : IDisposable {
         // for an empty frame. A zeroed result or a normalized-coordinate model
         // would otherwise silently mask only the upper-left pixel, if any.
         for(int i=0;i<Anchors;i++)
-            if(output[i]>1f&&output[i+Anchors]>1f)return Decode(output,secondary);
+            if(output[i]>1f&&output[i+Anchors]>1f)return Decode(output,head);
         throw new InvalidDataException("检测模型未返回有效的像素坐标。");
     }
 
     // YOLOv8: cx, cy, w, h followed by the class scores (no objectness).
-    internal static List<(int X,int Y,int W,int H,float Score)> Decode(ReadOnlySpan<float> values,bool secondary=false){
-        int classes=secondary?18:3;
+    internal static List<(int X,int Y,int W,int H,float Score)> Decode(ReadOnlySpan<float> values,bool secondary=false)=>
+        Decode(values,secondary?Head.Secondary:Head.Anime);
+
+    internal static List<(int X,int Y,int W,int H,float Score)> Decode(ReadOnlySpan<float> values,Head head){
+        int classes=Classes(head);
+        float threshold=head switch{Head.Face=>.60f,Head.Secondary=>.25f,_=>.20f};
         if(values.Length!=(classes+4)*Anchors)throw new InvalidDataException("动漫打码模型输出不完整。");
         var boxes=new List<(int X,int Y,int W,int H,float Score)>();
         for(int i=0;i<Anchors;i++){
@@ -113,14 +126,14 @@ internal sealed class AnimeDetector : IDisposable {
                 if(!(confidence>=0&&confidence<=1))throw new InvalidDataException("检测置信度超出模型范围。");
                 // NudeNet v3 exposed buttocks, female breast, female genitalia,
                 // anus and male genitalia only. Ignore faces and covered areas.
-                if(!secondary||label is 2 or 3 or 4 or 6 or 14)score=Math.Max(score,confidence);
+                if(head!=Head.Secondary||label is 2 or 3 or 4 or 6 or 14)score=Math.Max(score,confidence);
             }
             // Low-confidence anchors can extend past an edge. Check before
             // clipping, including NaN/Infinity and every class separately.
             if(!(cx>=-Side&&cx<=2*Side&&cy>=-Side&&cy<=2*Side&&
                  w>=0&&w<=2*Side&&h>=0&&h<=2*Side))
                 throw new InvalidDataException("检测框或置信度超出模型范围。");
-            if(score<(secondary?.25f:.20f))continue;
+            if(score<threshold)continue;
             int x=Math.Max(0,(int)MathF.Floor(cx-w/2)),y=Math.Max(0,(int)MathF.Floor(cy-h/2));
             int x2=Math.Min(Side,(int)MathF.Ceiling(cx+w/2)),y2=Math.Min(Side,(int)MathF.Ceiling(cy+h/2));
             if(w<=0||h<=0||x2<=x||y2<=y)throw new InvalidDataException("检测区域没有落在图像内。");

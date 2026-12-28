@@ -3,19 +3,42 @@ Xuji Mosaic — local anime detection
 This tool runs inference locally. Detection can miss areas and can mark
 unrelated content. Review the rendered video before using it.
 
+Optional local high resolution detector (not bundled)
+  https://huggingface.co/01miku/anime-nsfw-segm-yolo26
+  Revision 1697d5d1827b6a818b350b44bf3ec27f08837a2a
+  nsfw-anime-xl-x1280.onnx
+  SHA-256 92046f77852b3e3d3a3ddf74575dd9d11f79f832af8d2d3e7eac186ba379194a
+
 Secondary detector (unchanged weights, AGPL-3.0, see NudeNet-LICENSE.txt)
   NudeNet 640m, v3.4-weights, https://github.com/notAI-tech/NudeNet
   https://github.com/notAI-tech/NudeNet/releases/tag/v3.4-weights
   Model tooling: https://github.com/ultralytics/ultralytics/tree/v8.2.46
   SHA-256 04fe3d77980780c1f8297dc6d7f942fd5b3abe6942a188f742a85241e4f634eb
 
-Model
+Primary detector
   DeepGHS, anime_censor_detection, censor_detect_v1.0_s
   https://huggingface.co/deepghs/anime_censor_detection
   https://huggingface.co/deepghs/anime_censor_detection/tree/0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2/censor_detect_v1.0_s
   The original model.onnx is included without changes.
   SHA-256 2c2524824d7d320c5619a0a73702a2e2186f619067c823d211e94f7cfe489cba
-  The publisher identifies the model license as MIT on the model card.
+
+Local review models (included from 0.56.48)
+
+  face_v14s.onnx
+  DeepGHS, anime_face_detection, face_detect_v1.4_s
+  https://huggingface.co/deepghs/anime_face_detection
+  https://huggingface.co/deepghs/anime_face_detection/tree/784dc4c0bb692351ddcdbe6131a050b17d3025d5/face_detect_v1.4_s
+  SHA-256 403b5bc93b6ff789b7d183418df4a1364049bac00c24acd927604a7ff6891483
+
+  review_v010s.onnx
+  DeepGHS, anime_censor_detection, censor_detect_v0.10_s
+  https://huggingface.co/deepghs/anime_censor_detection
+  https://huggingface.co/deepghs/anime_censor_detection/tree/0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2/censor_detect_v0.10_s
+  SHA-256 e9acfbfe4dd888d64d1b2b35a7acddbc0a84ede9800cae48ac7dfb1758943e7a
+
+Each local review file is the original model.onnx with only its filename
+changed. DeepGHS identifies both model repositories as MIT on their model
+cards. The following MIT notice covers all three DeepGHS weights.
 
 MIT License
 

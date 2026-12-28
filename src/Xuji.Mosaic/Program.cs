@@ -22,6 +22,10 @@ try{
     Console.WriteLine("正在准备本机动漫检测模型…");
     using var detector=new AnimeDetector(model,true);
     using var secondary=options.Secondary==null?null:new AnimeDetector(options.Secondary,true,true);
+    using var review=secondary!=null&&options.Precision?new CrossDetector(AppContext.BaseDirectory,true):null;
+    using var high=options.Detail==null?null:new HighResolutionDetector(options.Detail,true);
+    if(high!=null)Console.WriteLine("本地高清复核 · "+high.Device);
+    if(review!=null)Console.WriteLine("对分数临界的区域追加动漫与人脸复核…");
     Console.WriteLine("逐帧检查 · "+detector.Device+(options.Enhanced?" · 分块放大":"")+
         (secondary==null?"":" · 辅助模型 "+secondary.Device)+(options.Sticker==null?"":" · 贴纸遮挡"));
     var work=new MosaicVideo(encoder,source,target,int.Parse(width),int.Parse(height),rate,double.Parse(length));
@@ -43,7 +47,9 @@ try{
     }
     var report=work.ProcessVideo(frame=>detector.Detect(frame,640,640),Console.WriteLine,
         options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
-        precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace);
+        precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace,
+        opinion:review==null?null:review.DetectCandidate,face:review==null?null:review.DetectFace,
+        highResolution:high==null?null:high.Detect);
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
 }catch(Exception ex){

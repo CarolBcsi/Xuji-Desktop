@@ -33,6 +33,22 @@ internal static class TraceChecks {
         var clip=Path.Combine(dir,"test.mp4");
         ff(["-f","lavfi","-i","color=black:size=320x180:rate=24","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
             "-t","0.5","-c:v","libx264","-threads","2","-preset","ultrafast","-c:a","aac","-n",clip]);
+        int detailFrames=0;
+        ScanReport Review(Detector? xl)=>new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),
+            320,180,"24/1",.5).ProcessVideo(_=>[(400,200,36,24,.22f)],_=>{},secondary:_=>[],precision:true,
+                opinion:_=>[(80,240,30,24,.48f)],face:_=>[],highResolution:xl);
+        var detailed=Review(rgb=>{
+            if(rgb.Length!=1280*1280*3)throw new InvalidDataException();
+            detailFrames++;
+            return [(160,480,60,48,.80f)];
+        });
+        check(detailFrames==12&&detailed.MaskedFrames==12&&detailed.Summary.Contains("高清模型共同确认 12"),
+            "independent detail uses aligned frames and letterbox offsets");
+        check(Review(null).MaskedFrames==0,"no self vote for extra regions");
+        var coincident=At(1,.48f);
+        List<Hit> coinciding=[coincident,coincident with{Source=Origin.Corroborated}];
+        var detailOnly=Refine(coinciding,640,360,24,details:[(1,1,coincident.Area)]);
+        check(detailOnly.Kept==1&&detailOnly.Masks[0].Source==Origin.Corroborated,"detail cannot rescue a coincident primary");
         void Save(int scene){
             var raw=new List<Hit>{At(2,.9f,scene:scene),At(3,.9f,scene:scene),At(4,.9f,scene:scene),At(5,.33f,scene:scene)};
             File.WriteAllText(csv,Csv(raw,Refine(raw,640,360,24,false).Masks),new UTF8Encoding(false));
@@ -46,6 +62,14 @@ internal static class TraceChecks {
         var different=new MosaicVideo(encoder,clip,Path.Combine(dir,"other.mp4"),320,180,"24/1",.5)
             .ProcessVideo(_=>{scans++;return [];},_=>{},precision:true,trace:csv);
         check(scans==12&&different.Regions==0,"different scene timeline forces a fresh model pass");
+        var cut=new MosaicVideo(encoder,clip,Path.Combine(dir,"cross.mp4"),320,180,"24/1",.5);
+        var review=cut.ProcessVideo(_=>[(80,240,30,24,.37f)],_=>{},secondary:_=>[],precision:true,
+            opinion:_=>[(80,240,30,24,.48f)],face:_=>[]);
+        check(review.MaskedFrames==12&&review.Summary.Contains("复核补足 12"),"a corroborated low-score position reaches the encoded copy");
+        var veto=new MosaicVideo(encoder,clip,Path.Combine(dir,"veto.mp4"),320,180,"24/1",.5)
+            .ProcessVideo(_=>[(80,240,30,24,.37f)],_=>{},secondary:_=>[],precision:true,
+                opinion:_=>[(80,240,30,24,.48f)],face:_=>[(70,210,120,100,.8f)]);
+        check(veto.MaskedFrames==0,"a face blocks the extra confirmation, producing no copy");
     }
     internal static void Run(string scratch,Action<bool,string> check){
         var root=Path.Combine(scratch,"单集打码");

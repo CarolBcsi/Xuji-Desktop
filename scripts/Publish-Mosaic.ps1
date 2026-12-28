@@ -38,7 +38,7 @@ if((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne $modelSha){
 }
 if(!(Test-Path -LiteralPath $cache)){[IO.File]::Copy($model,$cache,$false)}
 
-# Keep both model weights and the runtime on the media/tool drive.
+# Keep model weights and the runtime on the media/tool drive.
 $extras=@(
     @("640m.onnx","https://api.github.com/repos/notAI-tech/NudeNet/releases/assets/176832019","04FE3D77980780C1F8297DC6D7F942FD5B3ABE6942A188F742A85241E4F634EB"),
     @("NudeNet-LICENSE.txt","https://raw.githubusercontent.com/notAI-tech/NudeNet/v3/LICENSE","8486A10C4393CEE1C25392769DDD3B2D6C242D6EC7928E1414EFFF7DFB2F07EF")
@@ -50,6 +50,48 @@ foreach($extra in $extras){
     else{Invoke-WebRequest -UseBasicParsing -Headers @{Accept='application/octet-stream'} -Uri $extra[1] -OutFile $to -TimeoutSec 300}
     if((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $extra[2]){throw "Unexpected digest for $($extra[0])"}
     if(!(Test-Path -LiteralPath $from)){[IO.File]::Copy($to,$from,$false)}
+}
+
+# Review models have their own cache. The checked-in pins are authoritative,
+# even on a clean build without the optional local download receipts.
+if([version]$Version -ge [version]'0.56.48'){
+    $reviewCache=Join-Path $tools 'review'
+    if(!(Test-Path -LiteralPath $reviewCache)){
+        New-Item -ItemType Directory -Path $reviewCache | Out-Null
+    }
+    $reviewModels=@(
+        @{
+            Name='face_v14s.onnx'; Bytes=44583229
+            Url='https://huggingface.co/deepghs/anime_face_detection/resolve/784dc4c0bb692351ddcdbe6131a050b17d3025d5/face_detect_v1.4_s/model.onnx'
+            Sha256='403b5bc93b6ff789b7d183418df4a1364049bac00c24acd927604a7ff6891483'
+        }
+        @{
+            Name='review_v010s.onnx'; Bytes=44586353
+            Url='https://huggingface.co/deepghs/anime_censor_detection/resolve/0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2/censor_detect_v0.10_s/model.onnx'
+            Sha256='e9acfbfe4dd888d64d1b2b35a7acddbc0a84ede9800cae48ac7dfb1758943e7a'
+        }
+    )
+    foreach($asset in $reviewModels){
+        $from=Join-Path $reviewCache $asset.Name
+        $to=Join-Path $target $asset.Name
+        if(Test-Path -LiteralPath "$from.json"){
+            $receipt=Get-Content -LiteralPath "$from.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            $page=$asset.Url.Replace('/resolve/','/tree/').Replace('/model.onnx','')
+            if($receipt.url -cne $page -or $receipt.sha256 -ne $asset.Sha256 -or $receipt.size -ne $asset.Bytes){
+                throw "Unexpected source metadata for $($asset.Name)"
+            }
+        }
+        if(Test-Path -LiteralPath $from -PathType Leaf){
+            Copy-Item -LiteralPath $from -Destination $to
+        }else{
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.Url -OutFile $to -TimeoutSec 300
+        }
+        if((Get-Item -LiteralPath $to).Length -ne $asset.Bytes -or
+           (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $asset.Sha256){
+            throw "Unexpected review model size or digest for $($asset.Name)"
+        }
+        if(!(Test-Path -LiteralPath $from)){[IO.File]::Copy($to,$from,$false)}
+    }
 }
 
 # Copy only the x64 DirectML runtime, excluding debug layers and their symbols.

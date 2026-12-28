@@ -108,14 +108,31 @@ public sealed partial class CreatorWorkspace {
         var folder=Path.Combine(AppContext.BaseDirectory,"tools","mosaic");
         var models=HoldAction("OpenDetectorFolder","打开模型目录");
         IdentifyMosaic(models,models.Name,"打开模型目录");
-        var installed=new[]{"model.onnx","640m.onnx"}.Select(name=>new FileInfo(Path.Combine(folder,name))).ToArray();
-        string sizes=string.Join("    ",installed.Select((f,i)=>(i==0?"动漫模型":"辅助模型")+(f.Exists?$" {f.Length/1048576d:N1} MiB":" 未安装")));
-        models.ToolTip=folder;models.IsEnabled=Directory.Exists(folder);
+        var names=new[]{"动漫主模型","通用辅助","动漫复核","人脸复核"};
+        var installed=new[]{"model.onnx","640m.onnx","review_v010s.onnx","face_v14s.onnx"}.Select(name=>new FileInfo(Path.Combine(folder,name))).ToArray();
+        string sizes=string.Join("    ",installed.Select((f,i)=>names[i]+(f.Exists?$" {f.Length/1048576d:N1} MiB":" 未安装")));
+        var detail=AnimeMosaic.HighResolutionFile;
+        if(detail!=null){
+            try{sizes+=$"    高清复核 {new FileInfo(detail).Length/1048576d:N1} MiB";}
+            catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){sizes+="    高清复核暂不可读";}
+        }
+        models.ToolTip=detail==null?folder:folder+Environment.NewLine+"高清复核模型  "+detail;
+        models.IsEnabled=Directory.Exists(folder);
         models.Click+=(_,_)=>{
             try{MediaEngine.RejectLinks(folder);Process.Start(new ProcessStartInfo(folder){UseShellExecute=true});}
             catch(Exception error)when(error is not OutOfMemoryException){reviewNotice.Text=error.Message;}
         };
         body.Children.Add(new WrapPanel{Margin=new(0,6,0,0),Children={models,CreatorVisual.Text(sizes)}});
+        if(detail!=null&&Path.GetDirectoryName(detail) is {} detailFolder&&detailFolder!=folder){
+            var openDetail=HoldAction("OpenDetailFolder","打开高清模型目录");
+            IdentifyMosaic(openDetail,openDetail.Name,"打开高清模型目录");
+            openDetail.ToolTip=detail;
+            openDetail.Click+=(_,_)=>{
+                try{MediaEngine.RejectLinks(detailFolder);Process.Start(new ProcessStartInfo(detailFolder){UseShellExecute=true});}
+                catch(Exception error)when(error is not OutOfMemoryException){reviewNotice.Text=error.Message;}
+            };
+            body.Children.Add(new WrapPanel{Children={openDetail}});
+        }
         reviewNotice.Margin=new(0,6,0,6);
         body.Children.Add(reviewNotice);
         body.Children.Add(reviewRows);

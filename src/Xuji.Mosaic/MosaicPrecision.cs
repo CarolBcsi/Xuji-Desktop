@@ -54,7 +54,7 @@ internal sealed partial class MosaicVideo {
         int neighbors=0;
         for(int i=first;i<raw.Count&&raw[i].Frame<=at.Frame+2;i++){
             var other=raw[i];
-            if(i==index||other.Scene!=at.Scene)continue;
+            if(i==index||other.Scene!=at.Scene||other.Source==Origin.Corroborated)continue;
             int delta=other.Frame-at.Frame;
             if(delta==0){
                 if(aux!=(other.Source==Origin.Secondary)&&other.Score>=(aux?.32f:.36f)&&
@@ -74,7 +74,7 @@ internal sealed partial class MosaicVideo {
     // initial candidate to prevent a gradual drift onto a nearby object.
     static bool NearStableTrack(List<Hit> raw,bool[] direct,int index,int direction,int limit){
         var at=raw[index];
-        if(at.Score<.30f||at.Source==Origin.Interpolated)return false;
+        if(at.Score<.30f||at.Source is Origin.Interpolated or Origin.Corroborated)return false;
         int cursor=index,anchors=0;
         var previous=at.Area;
         for(int step=1;step<=limit+2;step++){
@@ -99,11 +99,12 @@ internal sealed partial class MosaicVideo {
         return false;
     }
 
-    internal static PrecisionPlan Refine(List<Hit> raw,int w,int h,double fps,bool continuity=true){
+    internal static PrecisionPlan Refine(List<Hit> raw,int w,int h,double fps,bool continuity=true,
+        HashSet<(int Frame,int Scene,Box Area)>? confirmed=null,HashSet<(int Frame,int Scene,Box Area)>? details=null){
         int first=0;
         var masks=new List<Hit>();
         var weak=new List<string>();
-        int main=0,aux=0,tiles=0;
+        int main=0,aux=0,tiles=0,opinions=0;
         // Freeze the 0.56.44 decisions before looking in either direction.
         // 23.976 and 24 fps both permit three real candidates, never more.
         int limit=continuity&&fps>=8?Math.Min(3,(int)((fps+.05)/8)):0;
@@ -114,11 +115,13 @@ internal sealed partial class MosaicVideo {
                 throw new InvalidDataException("检测分数或帧序异常，未生成副本。");
             if(at.Source==Origin.Primary)main++;
             else if(at.Source==Origin.Secondary)aux++;
+            else if(at.Source==Origin.Corroborated)opinions++;
             else tiles++;
             while(raw[first].Frame<at.Frame-2)first++;
-            direct[i]=Supported(raw,i,first,fps);
+            direct[i]=at.Source!=Origin.Corroborated&&Supported(raw,i,first,fps);
         }
         var canBridge=new bool[raw.Count];
+        int rescued=0;
         for(int i=0;i<raw.Count;i++){
             var at=raw[i];
             if(direct[i]||limit>0&&(NearStableTrack(raw,direct,i,-1,limit)||NearStableTrack(raw,direct,i,1,limit))){
@@ -126,8 +129,16 @@ internal sealed partial class MosaicVideo {
                 masks.Add(at);
                 continue;
             }
+            if(at.Source==Origin.Primary&&confirmed?.Contains((at.Frame,at.Scene,at.Area))==true||
+               at.Source==Origin.Corroborated&&details?.Contains((at.Frame,at.Scene,at.Area))==true){
+                // A second opinion supports this box alone. It cannot be
+                // used as an anchor or an endpoint of an interpolated gap.
+                masks.Add(at);
+                if(at.Source==Origin.Primary)rescued++;
+                continue;
+            }
             if(weak.Count>=3)continue;
-            string source=at.Source switch{Origin.Primary=>"主",Origin.Secondary=>"辅",_=>"分块"};
+            string source=at.Source switch{Origin.Primary=>"主",Origin.Secondary=>"辅",Origin.Corroborated=>"复查",_=>"分块"};
             string stamp=TimeSpan.FromSeconds(at.Frame/fps).ToString(@"hh\:mm\:ss\.f");
             if(!weak.Any(x=>x.StartsWith(stamp[..8],StringComparison.Ordinal)))
                 weak.Add(stamp+" "+source+at.Score.ToString("F2",CultureInfo.InvariantCulture));
@@ -167,8 +178,10 @@ internal sealed partial class MosaicVideo {
             masks[i]=masks[i] with{Area=new(Math.Max(0,area.X-dx),Math.Max(0,area.Y-dy),
                 Math.Min(w,area.Right+dx),Math.Min(h,area.Bottom+dy))};
         }
-        string summary=$"精确判定 · 原始 {raw.Count}（主 {main}、辅 {aux}、分块 {tiles}），保留 {kept}，弱证据 {raw.Count-kept}，补帧区域 {masks.Count-kept}。"+
+        string optional=opinions==0?"":$"、复查 {opinions}";
+        string summary=$"精确判定 · 原始 {raw.Count}（主 {main}、辅 {aux}、分块 {tiles}{optional}），保留 {kept}，弱证据 {raw.Count-kept}，补帧区域 {masks.Count-kept}。"+
             (weak.Count==0?"":"请复核弱证据 "+string.Join("、",weak)+"。");
+        if(confirmed!=null)summary+=$" 动漫与人脸复核补足 {rescued} 个区域。";
         return new(masks,kept,summary+"\n");
     }
 }

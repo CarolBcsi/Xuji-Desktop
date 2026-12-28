@@ -2,18 +2,19 @@ namespace Xuji.Mosaic;
 
 internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secondary,bool Precision=false){
     internal string? Trace {get;init;}
+    internal string? Detail {get;init;}
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
         bool enhanced=false,precision=false;
-        string? secondary=null,trace=null;
+        string? secondary=null,trace=null,detail=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
             if(name=="--precision"&&!precision){precision=true;continue;}
             if(name=="--enhanced"&&!enhanced){enhanced=true;continue;}
-            if(name is not ("--sticker" or "--secondary" or "--review-trace")||++index>=arguments.Length)
+            if(name is not ("--sticker" or "--secondary" or "--review-trace" or "--detail")||++index>=arguments.Length)
                 throw new InvalidDataException("打码选项缺失、重复或无法识别。");
             var file=arguments[index];
             // This optional cache may disappear before startup. TryReadTrace
@@ -28,6 +29,8 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
                 throw new InvalidDataException("请指定有效的本机贴纸或检测模型文件。");
             if(name=="--secondary"&&secondary==null){
                 secondary=file;
+            }else if(name=="--detail"&&detail==null){
+                detail=file;
             }else if(name=="--sticker"&&sticker==null){
                 using var pin=File.OpenRead(file);
                 if(pin.Length!=StickerBytes)throw new InvalidDataException("贴纸需要完整的 256×256 BGRA 像素。");
@@ -38,6 +41,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
             }else throw new InvalidDataException("请勿重复提供贴纸或检测模型。");
         }
         if(trace!=null&&!precision)throw new InvalidDataException("仅精确模式支持复核检测记录。");
-        return new(enhanced,sticker,secondary,precision){Trace=trace};
+        if(detail!=null&&(!precision||secondary==null))throw new InvalidDataException("高清复核需要双模型和减少误遮。");
+        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail};
     }
 }

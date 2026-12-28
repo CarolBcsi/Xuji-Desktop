@@ -138,6 +138,6 @@ public sealed partial class CreatorWorkspace {
             new WrapPanel{Children={
                 new WrapPanel{Children={CreatorVisual.Text("检测"),model}},
                 new WrapPanel{Children={CreatorVisual.Text("遮挡"),style,sample,choose}},precision}},
-            CreatorVisual.Text("双模型和分块放大仍可能误判。开启「减少误遮」后也可能漏遮，请核对整集和退回片段。"),hint}};
+            CreatorVisual.Text("双模型开启「减少误遮」后，用动漫和人脸模型复查，有高清模型时自动核对分歧。仍可能误判或漏遮，请核对整集。"),hint}};
     }
 }

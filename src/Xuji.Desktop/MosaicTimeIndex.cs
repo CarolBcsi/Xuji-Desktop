@@ -13,7 +13,7 @@ internal sealed record MosaicTimeIndex(MosaicSpan[] Masked,MosaicSpan[] Possible
     internal const int MaxBytes=16*1024*1024;
     const int MaxRows=250000,MaxPerFrame=128;
     static readonly Regex Counts=new(
-        @"\A已检查 ([0-9]{1,7}) 帧，遮挡 ([0-9]{1,7}) 帧，共 ([0-9]{1,7}) 段。精确判定 · 原始 ([0-9]{1,7})（主 ([0-9]{1,7})、辅 ([0-9]{1,7})、分块 ([0-9]{1,7})），保留 ([0-9]{1,7})，弱证据 ([0-9]{1,7})，补帧区域 ([0-9]{1,7})。",
+        @"\A已检查 ([0-9]{1,7}) 帧，遮挡 ([0-9]{1,7}) 帧，共 ([0-9]{1,7}) 段。精确判定 · 原始 ([0-9]{1,7})（主 ([0-9]{1,7})、辅 ([0-9]{1,7})、分块 ([0-9]{1,7})(?:、复查 (?<extra>[0-9]{1,7}))?），保留 ([0-9]{1,7})，弱证据 ([0-9]{1,7})，补帧区域 ([0-9]{1,7})。",
         RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
     readonly record struct Hit(int Frame,int Scene,int Model,int Score,int Left,int Top,int Right,int Bottom);
     internal static bool Supported(AnimeMosaicResult copy)=>copy.Regions>0&&copy.Summary is {Length:>0 and <16384}&&
@@ -26,9 +26,10 @@ internal sealed record MosaicTimeIndex(MosaicSpan[] Masked,MosaicSpan[] Possible
                Path.GetDirectoryName(copy.File) is not {} dir||!Guid.TryParseExact(Path.GetFileName(dir),"N",out _))return null;
             var counts=Counts.Match(copy.Summary).Groups;
             int N(int index)=>int.Parse(counts[index].Value,CultureInfo.InvariantCulture);
+            int extra=counts["extra"].Success?int.Parse(counts["extra"].Value,CultureInfo.InvariantCulture):0;
             int frames=N(1),masked=N(2),spans=N(3),raw=N(4),kept=N(8),bridged=N(10);
             if(frames/duration is <0.99 or >120.1||masked<1||masked>frames||spans<1||spans>masked||
-               raw!=N(5)+N(6)+N(7)||kept!=copy.Regions||raw!=kept+N(9)||raw+kept+bridged>MaxRows)return null;
+               raw!=N(5)+N(6)+N(7)+extra||kept!=copy.Regions||raw!=kept+N(9)||raw+kept+bridged>MaxRows)return null;
             ct.ThrowIfCancellationRequested();
             string csv=Path.Combine(ShelfFiles.Folder(dir),"区域记录.csv");
             MediaEngine.RejectLinks(copy.File);
@@ -46,7 +47,7 @@ internal sealed record MosaicTimeIndex(MosaicSpan[] Masked,MosaicSpan[] Possible
             var input=ReadRows(reader,0,raw,frames,ref width,ref height,ct);
             var masks=ReadRows(reader,1,kept+bridged,frames,ref width,ref height,ct);
             if(reader.ReadLine()!=null||input.Count(h=>h.Model==0)!=N(5)||input.Count(h=>h.Model==1)!=N(6)||
-               masks.Count(h=>h.Model==3)!=bridged)return null;
+               input.Count(h=>h.Model==4)!=extra||input.Count(h=>h.Model==2)!=N(7)||masks.Count(h=>h.Model==3)!=bridged)return null;
             return Build(input,masks,masked,spans,duration/frames,ct);
         }catch(Exception ex)when(ex is IOException or InvalidDataException or ArgumentException or NotSupportedException or
             UnauthorizedAccessException or System.Security.SecurityException or OperationCanceledException){return null;}
@@ -75,7 +76,7 @@ internal sealed record MosaicTimeIndex(MosaicSpan[] Masked,MosaicSpan[] Possible
             if(width==0){width=n[9];height=n[10];}
             onFrame=n[1]==last?onFrame+1:1;
             if(n[0]!=stage||n[1]<last||n[1]>=frames||n[2]<scene||n[2]-scene>n[1]-last||onFrame>MaxPerFrame||
-               n[3]>2+stage||n[3]==3&&(n[4]!=0||n[1]==0||n[1]==frames-1)||
+               (n[3]>2+stage&&n[3]!=4)||n[3]==3&&(n[4]!=0||n[1]==0||n[1]==frames-1)||
                n[9]!=width||n[10]!=height||Math.Max(width,height)!=640||Math.Min(width,height)<4||width%4!=0||height%4!=0||
                n[5]>=n[7]||n[6]>=n[8]||n[7]>width||n[8]>height)throw new InvalidDataException();
             rows[i]=new(last=n[1],scene=n[2],n[3],n[4],n[5],n[6],n[7],n[8]);
