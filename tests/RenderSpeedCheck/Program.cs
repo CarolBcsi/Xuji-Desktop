@@ -21,6 +21,10 @@ foreach(var speed in Enum.GetValues<RenderSpeed>()){
     Check(options.Contains(preset)&&options[Array.IndexOf(options,"-cq")+1]=="25",speed.Label()+" 保留 CQ");
 }
 if(args.Length==0)return;
+if(args is ["--chapters",var encoder,var scratch]){
+    await ChapterCheck.Run(encoder,scratch,Check);
+    return;
+}
 if(args[0]=="--cache"&&args.Length<=2){
     await SessionCheck.Run(args.Length==2?Path.GetFullPath(args[1]):null,Check);
     return;

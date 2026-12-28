@@ -99,7 +99,9 @@ try{
         db.ConfigureEncoder(args[0]);
         db.StartDrill();
         string clip=Path.Combine(Folder("接收"),"片源.mp4");
-        await MediaEngine.Run(args[0],["-nostdin","-v","error","-n","-f","lavfi","-i","testsrc2=size=1920x1080:rate=24","-f","lavfi","-i","sine=frequency=470:sample_rate=48000","-t","1","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",clip]);
+        var metadata=Path.Combine(root.FullName,"chapter.ffmeta");
+        File.WriteAllText(metadata,";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=850\ntitle=Example\n");
+        await MediaEngine.Run(args[0],["-nostdin","-v","error","-n","-f","lavfi","-i","testsrc2=size=1920x1080:rate=24","-f","lavfi","-i","sine=frequency=470:sample_rate=48000","-f","ffmetadata","-i",metadata,"-map","0:v:0","-map","1:a:0","-map_chapters","2","-t","1","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",clip]);
         db.AddIntake(db.DiscoveryQueue(DateTimeOffset.UtcNow).Single(x=>x.Episode==3),clip,clip,false);
         await db.ProcessIntake(default);
         var managed=db.ClaimRender()??throw new Exception("未领取接收任务");
@@ -113,6 +115,53 @@ try{
         var resumed=db.ClaimRender();
         Check(resumed?.Id==managed.Id&&resumed.Error==""&&resumed.Generation>managed.Generation&&
             Events("RENDER_RESUMED")==1&&db.ClaimRender()==null,"新代次仅恢复一次仍缺集且输入一致的接收任务");
+        const string old="验片未通过：需要 MP4、单路 8 位 H.264 视频与单路 AAC 音频。";
+        db.FinishRender(resumed!,null,old);
+        Task<RenderJob?> Recover()=>db.TryClaimLegacyChapterAsync(db.Control().Generation,default);
+        Check(await Recover()==null,"旧格式验片失败不得在同一代次重复领取");
+        db.Stop();
+        Check(await Recover()==null,"明确停止后不自动重试");
+        db.StartDrill();
+        db.SetScopePaused("preparation","",true);
+        Check(await Recover()==null,"准备暂停时不探测或领取旧验片任务");
+        db.SetScopePaused("preparation","",false);
+        Check(await Recover()==null,"权限未就绪的候选按分钟退避，不随 Worker 每次空轮询扫描");
+        db.Stop();
+        db.StartDrill();
+        var failed=db.RenderJobs().Single(j=>j.Id==managed.Id);
+        db.SetRenderLock(failed,true);
+        Check(await Recover()==null,"用户锁定的旧版章节任务不恢复");
+        db.SetRenderLock(failed,false);
+        db.Stop();
+        db.StartDrill();
+        Directory.CreateDirectory(Path.GetDirectoryName(managed.Output)!);
+        File.WriteAllText(managed.Output,"保留");
+        Check(await Recover()==null&&File.ReadAllText(managed.Output)=="保留","已有同名成片不覆盖");
+        File.Delete(managed.Output);
+        db.Stop();
+        db.StartDrill();
+        var bytes=File.ReadAllBytes(managed.Source);
+        try{
+            var altered=bytes.ToArray();
+            altered[altered.Length/2]^=1;
+            File.WriteAllBytes(managed.Source,altered);
+            Check(await Recover()==null&&db.RenderJobs().Contains(failed),"同长度原片被改动仍然保留原错误");
+        }finally{File.WriteAllBytes(managed.Source,bytes);}
+        db.Stop();
+        db.StartDrill();
+        Check(await db.TryClaimLegacyChapterAsync(failed.Generation,default)==null,"过期 Worker 不能领取章节恢复");
+        var fixedJob=await Recover()??throw new Exception("缺少有章节的旧版受管任务");
+        Check(fixedJob.Id==managed.Id&&fixedJob.State=="running"&&fixedJob.Error==""&&
+            fixedJob.Generation==db.Control().Generation&&Events("RENDER_CHAPTER_RETRY")==1&&await Recover()==null,
+            "仅精确旧错误、原片章节和完整凭据共同核实后原子领取一次");
+        db.FinishRender(fixedJob,null,old);
+        db.Stop();
+        db.StartDrill();
+        using(var reopened=new Store(database)){
+            Check(await reopened.TryClaimLegacyChapterAsync(db.Control().Generation,default)==null&&
+                Events("RENDER_CHAPTER_RETRY")==1&&!reopened.Submissions().Any()&&!File.Exists(managed.Output),
+                "重开后旧错误重现不再自动恢复，不制造成片或投稿");
+        }
         db.Stop();
     }
 }finally{

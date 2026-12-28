@@ -17,6 +17,7 @@ public sealed record MediaInfo(double Duration,int Width,int Height,bool Audio,s
  internal double AudioLength {get;init;}
  internal bool DisplayOk {get;init;}
  internal bool StandardTracks {get;init;}
+ internal string TrackIssue {get;init;}="";
  internal bool CanCopy {get;init;}
  internal int TimeScale {get;init;}
 }
@@ -131,11 +132,14 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
       w%2==0&&h%2==0&&channels is 1 or 2&&rate is "44100" or "48000"&&
       CopyClockMatches(fps,nominal,scale,Positive(Field(video,"nb_frames")),Number(Field(video,"duration")))&&
       Field(video,"sample_aspect_ratio") is "1:1" or "N/A"&& !video.TryGetProperty("side_data_list",out _);
+  var trackIssue=streams.Length!=2?$"应仅有一路视频和一路音频，实际 {streams.Length} 条轨道。":
+      !Field(json.RootElement.GetProperty("format"),"format_name").Split(',').Contains("mp4")?"容器不是 MP4。":
+      !(Math.Abs(Number(Field(video,"start_time")))<=.10&&Math.Abs(Number(Field(audio,"start_time")))<=.10)?
+          "音视频起点缺失或偏移超过 0.1 秒。":"";
   return new(duration,w,h,audio.ValueKind==JsonValueKind.Object,format){
       VideoLength=Number(Field(video,"duration")),AudioLength=Number(Field(audio,"duration")),
       VideoBitRate=Positive(Field(video,"bit_rate")),
-      StandardTracks=streams.Length==2&&Field(json.RootElement.GetProperty("format"),"format_name").Split(',').Contains("mp4")
-          &&Math.Abs(Number(Field(video,"start_time")))<=.10&&Math.Abs(Number(Field(audio,"start_time")))<=.10,
+      StandardTracks=trackIssue.Length==0,TrackIssue=trackIssue,
       DisplayOk=Field(video,"sample_aspect_ratio") is "1:1" or "N/A" or ""&&
           !(video.TryGetProperty("side_data_list",out var sides)&&sides.EnumerateArray().Any(item=>item.TryGetProperty("rotation",out var r)&&r.ToString()!="0")),
       VideoCodec=codec,AudioCodec=sound,FrameRate=fps,NominalFrameRate=nominal,TimeScale=scale,CanCopy=copy,AudioRate=rate,Channels=channels,
@@ -224,6 +228,9 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
   try{
   var temporary=stem+".mp4";
   MediaInfo? info=null;
+  // Mapping only video and audio does not disable the MP4 muxer's
+  // automatic chapter/timecode tracks. Apply this to every output route.
+  string[] cleanTracks=["-map_metadata","-1","-map_chapters","-1","-write_tmcd","0"];
   string[] EncodeArgs(string file,bool vulkan,bool resident=false){
    var decode=vulkan?"hwdownload,format=nv12,":"";
    // Some HLS encoders begin with unspecified colour metadata and switch to
@@ -235,13 +242,13 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
     var graph=$"{Video(0,left)};{Video(1,right)};[0:a:0]{sound}[a0];[1:a:0]{sound}[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]";
     return ["-nostdin","-v","error","-n",..NvencPipeline.Device,..NvencPipeline.Decode(left,resident),"-i",source,
        ..NvencPipeline.Decode(right,resident),"-i",tail,"-filter_complex",graph,"-map","[v]","-map","[a]",
-       ..NvencPipeline.Encode(cq,settings.Speed),"-c:a","aac","-b:a","192k","-movflags","+faststart",file];
+       ..cleanTracks,..NvencPipeline.Encode(cq,settings.Speed),"-c:a","aac","-b:a","192k","-movflags","+faststart",file];
    }
    var filter=$"[0:v:0]{decode}scale={width}:{height},setsar=1,fps=24000/1001,setpts=PTS-STARTPTS[v0];[1:v:0]{Fit()},fps=24000/1001,setpts=PTS-STARTPTS[v1];[0:a:0]{sound}[a0];[1:a:0]{sound}[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]";
    string[] hw=vulkan?["-hwaccel","vulkan","-hwaccel_output_format","vulkan"]:["-hwaccel","none"];
    return ["-nostdin","-v","error","-n","-filter_complex_threads","2",..hw,"-threads:v","2","-reinit_filter:v","0","-protocol_whitelist","file","-i",source,
        "-threads:v","2","-reinit_filter:v","0","-protocol_whitelist","file","-i",tail,"-filter_complex",filter,"-map","[v]","-map","[a]",
-       "-c:v","libx264","-threads:v","2","-crf",factor,"-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",file];
+       ..cleanTracks,"-c:v","libx264","-threads:v","2","-crf",factor,"-preset","fast","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",file];
   }
   Task GpuEncode(string path,Func<bool,string[]> args,bool resident,string label,double seconds)=>
       NvencPipeline.RenderAsync(ffmpeg,path,args,resident,cancel,EncodeProgress.Create(RenderProgress,label,seconds),RenderProgress);
@@ -289,13 +296,13 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
          ..NvencPipeline.Decode(right,resident),"-i",tail,"-map","0:v:0","-map","0:a:0",
          "-vf",NvencPipeline.Fit(right,width,height,resident)+",fps="+left.NominalFrameRate,
          ..NvencPipeline.Encode(tailCq,settings.Speed),"-video_track_timescale",left.TimeScale.ToString(CultureInfo.InvariantCulture),
-         "-map_metadata","-1","-map_chapters","-1","-write_tmcd","0",
+         ..cleanTracks,
          "-c:a","aac","-b:a","192k","-ar",left.AudioRate,"-ac",left.Channels.ToString(CultureInfo.InvariantCulture),adapted],
          NvencPipeline.CanStayOnGpu(right,width,height),$"NVENC 片尾 · {settings.Speed.Label()} · CQ {tailCq}",right.Duration);
     else if(!gpu)await Run(ffmpeg,["-nostdin","-v","error","-n","-filter_threads","2","-threads:v","2","-protocol_whitelist","file","-i",tail,
          "-map","0:v:0","-map","0:a:0","-vf",Fit()+",fps="+left.NominalFrameRate,
          "-c:v","libx264","-threads:v","2","-pix_fmt","yuv420p","-crf",factor,"-preset","fast","-video_track_timescale",left.TimeScale.ToString(CultureInfo.InvariantCulture),
-         "-c:a","aac","-ar",left.AudioRate,"-ac",left.Channels.ToString(CultureInfo.InvariantCulture),adapted],cancel);
+         ..cleanTracks,"-c:a","aac","-ar",left.AudioRate,"-ac",left.Channels.ToString(CultureInfo.InvariantCulture),adapted],cancel);
     if(!reused)cached?.PinNew(adapted);
     static string Item(string file){
         if(file.IndexOfAny(['\n','\r'])>=0)throw new InvalidDataException("路径含换行");
@@ -306,7 +313,7 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
     }
     RenderProgress?.Report("正在拼接正片与片尾，整理视频索引…");
     await Run(ffmpeg,["-nostdin","-v","error","-n","-protocol_whitelist","file","-f","concat","-safe","0",
-         "-i",manifest,"-map","0:v:0","-map","0:a:0","-c","copy","-movflags","+faststart",fast],cancel);
+         "-i",manifest,"-map","0:v:0","-map","0:a:0",..cleanTracks,"-c","copy","-movflags","+faststart",fast],cancel);
     if(reused)cached!.ReleaseInput();
     RenderProgress?.Report("拼接已完成，正在检查整片画面、音轨和时长…");
     var candidate=await Verify(fast);

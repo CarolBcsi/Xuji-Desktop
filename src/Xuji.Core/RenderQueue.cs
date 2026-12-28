@@ -191,8 +191,10 @@ public static class RenderQueueRunner {
   using var scope=MediaWorkScope.Enter(database);
   cancellation.ThrowIfCancellationRequested();
   RenderJob? job;
-  if(consumer!=null)job=consumer.ClaimRender(expectedGeneration:expectedGeneration);
-  else {using var claim=new Store(database);job=claim.ClaimRender(expectedGeneration:expectedGeneration);}
+  async Task<RenderJob?> Next(Store store)=>store.ClaimRender(expectedGeneration:expectedGeneration)??
+      await store.TryClaimLegacyChapterAsync(expectedGeneration,cancellation).ConfigureAwait(false);
+  if(consumer!=null)job=await Next(consumer);
+  else {using var claim=new Store(database);job=await Next(claim);}
   if(job==null)return false;
   using var local=MediaWorkScope.Link(cancellation);using var stopWatch=new CancellationTokenSource();
   var watcher=Task.Run(async()=>{

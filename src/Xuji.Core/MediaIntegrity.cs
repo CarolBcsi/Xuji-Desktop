@@ -27,8 +27,9 @@ public sealed partial class MediaEngine {
             if(!info.Audio)throw new MediaIntegrityException("成片缺少音轨。");
             if(info.Width!=left.Width-left.Width%2||info.Height!=left.Height-left.Height%2||!info.DisplayOk)
                 throw new MediaIntegrityException("成片画幅、像素比例或旋转方向与配方不符。");
-            if(!info.StandardTracks||info.PixelFormat!="yuv420p"||info.VideoCodec!="h264"||info.AudioCodec!="aac")
-                throw new MediaIntegrityException("需要 MP4、单路 8 位 H.264 视频与单路 AAC 音频。");
+            if(!info.StandardTracks)throw new MediaIntegrityException(info.TrackIssue.Length>0?info.TrackIssue:"成片轨道或容器异常。");
+            if(info.PixelFormat!="yuv420p"||info.VideoCodec!="h264"||info.AudioCodec!="aac")
+                throw new MediaIntegrityException($"需 8 位 H.264 和 AAC，实际为 {info.VideoCodec}、{info.PixelFormat}、{info.AudioCodec}。");
             var expected=left.Duration+(right?.Duration??0);
             var tolerance=right==null?.10:Math.Clamp(right.Duration*.12,.10,.30);
             bool Complete(double n)=>double.IsFinite(n)&&n>(right==null?0:left.Duration)&&Math.Abs(n-expected)<=tolerance;
