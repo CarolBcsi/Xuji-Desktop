@@ -190,8 +190,9 @@ static partial class Program {
             tabs.SelectedIndex=0;
             await panel.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
             Assert(queue.IsLoaded,"queue tab");
-            Assert(Read<TextBlock>(queue,"summary").Text.Contains("已受理")&&!Read<TextBlock>(queue,"summary").Text.Contains("暂停"),
-                "已受理仍显示暂停");
+            var receiptSummary=Read<TextBlock>(queue,"summary").Text;
+            Assert(receiptSummary.Contains("已受理")&&!receiptSummary.Contains("暂停"),
+                "队列未显示本次受理结果 · "+receiptSummary);
             Evidence(panel,"accepted.png");
             if(scenario is "--target-order" or "--warm-order"){
                 var pages=fixture.ArchivePages;

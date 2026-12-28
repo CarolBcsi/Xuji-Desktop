@@ -76,10 +76,21 @@ static class Program {
         foreach(var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
             foreach(var part in Tree(child))yield return part;
     }
-    static void Ui(string folder,Store db,CreatorDirectory data){
+    static async Task Ui(string folder,Store db,CreatorDirectory data){
         var control=new SeasonManagementPanel();
         control.SetData(data,99,db);
-        control.Measure(new(820,420));control.Arrange(new(0,0,820,420));control.UpdateLayout();
+        // A detached DataGrid has no presentation source for the deferred
+        // star-column calculation. Exercise real headers before taking widths.
+        var host=new Window{Content=control,Width=820,Height=420,WindowStyle=WindowStyle.None,
+            ResizeMode=ResizeMode.NoResize,ShowActivated=false,ShowInTaskbar=false,Opacity=0};
+        try{
+            host.Show();
+            await host.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            host.UpdateLayout();
+            CheckUi(folder,db,data,control,host);
+        }finally{host.Close();}
+    }
+    static void CheckUi(string folder,Store db,CreatorDirectory data,SeasonManagementPanel control,Window host){
         T Find<T>(string name)where T:FrameworkElement=>Tree(control).OfType<T>().Single(x=>x.Name==name);
         var seasons=Find<DataGrid>("ManualSeasons");
         var videos=Find<DataGrid>("AvailableVideos");
@@ -92,15 +103,21 @@ static class Program {
         bool Cleared()=>seasons.SelectedItems.Count==0&&seasons.SelectedItem==null&&SingleActionsOff()&&!rebuild.IsEnabled;
         Check(seasons.SelectionMode==DataGridSelectionMode.Extended&&seasons.SelectionUnit==DataGridSelectionUnit.FullRow,
             "合集支持整行多选");
-        Check(seasons.Columns[0].Width.Value>=156&&videos.Columns[0].Width.Value>=156,"窄窗口下仍保留标题列");
+        bool ReadableTitle(DataGrid table,string label)=>table.Columns.Single(c=>c.Header as string==label)
+            is {Visibility:Visibility.Visible,ActualWidth:>=156};
+        Check(ReadableTitle(seasons,"合集")&&ReadableTitle(videos,"本人已公开稿件"),
+            $"窄窗口下仍保留标题列，合集 {seasons.Columns[0].ActualWidth}/{seasons.ActualWidth}，稿件 {videos.Columns[0].ActualWidth}/{videos.ActualWidth}");
         Check(seasons.Items.Count==1&&videos.Items.Count==1&&((DirectoryVideo)videos.Items[0]).Aid==2&&
             Cleared(),"候选过滤及默认保护");
         seasons.SelectedIndex=0;
-        Check(remove.IsEnabled&&!add.IsEnabled,"仅选合集不能加稿");
+        Check(remove.IsEnabled&&related.IsEnabled&&!add.IsEnabled,"仅选合集能找稿，不能加稿");
+        related.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,related));
+        Check(Find<TextBox>("SeasonVideoSearch").Text==Show&&videos.Items.Count==1&&
+            videos.SelectedItem==null&&!add.IsEnabled,"按合集名找稿去掉更新日，仍需手选");
         videos.SelectedIndex=0;
         Check(add.IsEnabled,"选择稿件后可以预览");
         void Capture(string file){
-            control.Measure(new(960,530));control.Arrange(new(0,0,960,530));control.UpdateLayout();
+            host.Width=960;host.Height=530;host.UpdateLayout();
             var view=new DrawingVisual();
             var rect=new Rect(0,0,960,530);
             using(var canvas=view.RenderOpen()){
@@ -119,7 +136,9 @@ static class Program {
         Check(videos.Items.Count==0&&!add.IsEnabled,"搜索清除选择");
         bool visited=false;
         control.DuplicatesRequested+=()=>visited=true;
-        Find<Button>("ChooseSeasonDuplicate").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var duplicate=Find<Button>("ChooseSeasonDuplicate");
+        Check(duplicate.IsEnabled,"可进入重复集号选择");
+        duplicate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,duplicate));
         control.Reset();
         Check(visited&&seasons.Items.Count==0&&!remove.IsEnabled,"重复项入口及退出清空");
         Console.WriteLine("PASS WPF candidates, explicit selections, stale filter, duplicate navigation, reset");
@@ -170,7 +189,7 @@ static class Program {
         var ct=stop.Token;
         await client.RestoreRemembered(new Profile(),ct);
         var snapshot=await client.Sync(null,ct);
-        if(mode=="add")Ui(folder,db,snapshot);
+        if(mode=="add")await Ui(folder,db,snapshot);
         bool remove=mode is "dissolve" or "lost" or "empty" or "cancel-delete";
         if(mode=="dissolve"){
             db.UpsertLibraryShow("demo",Show,Show,[],"72");

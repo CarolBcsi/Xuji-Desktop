@@ -1,6 +1,5 @@
 using System.IO;
 using System.Net.Http;
-using System.Security.Cryptography;
 using System.Windows;
 using Xuji.Core;
 
@@ -8,6 +7,37 @@ namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace {
     DateTimeOffset? trafficReadAt;
+    readonly Dictionary<(long Owner,long Aid),DateTimeOffset> trafficProbeAfter=new();
+    internal static bool TrafficProbeDue(NativePost post,NativeReview? row,DateTimeOffset now,DateTimeOffset after){
+        if(row is not {Restricted:true,PendingEdit:null,Edit:{Phase:NativeTrafficEdit.Waiting,Accepted:{} sent} edit}||
+           !edit.Matches(row)||post.Stage!="已公开入集并核序"||post.Uid!=row.Uid||post.Aid!=row.Aid||
+           post.Bvid!=row.Bvid||post.Title!=row.Title||post.Collection!=row.Collection||post.Episode!=row.Episode||
+           NativeTrafficEdit.RestrictedReason(row.Reason)&&!NativeReview.TrafficAffected(0,row.Reason))return false;
+        return now>=sent.AddMinutes(2)&&now>=after;
+    }
+    internal static DateTimeOffset NextTrafficProbe(DateTimeOffset? accepted,DateTimeOffset now){
+        var limit=accepted+NativeTrafficEdit.Delay;
+        var next=now.AddMinutes(5);
+        return limit is {} due&&due>now&&due<next?due:next;
+    }
+
+    void ApplyFocusedTraffic(NativeCreator active,NativeIdentity user,NativeAutoSlot grant,NativeDirectoryPrefetch batch){
+        if(batch.TrafficDetails.Count==0||active.Directory is not {} directory||grant!=cleanupGrant)return;
+        using var db=new Store(RuntimePaths.Database);
+        bool changed=false;
+        foreach(var row in db.NativeReviews(user.Uid).Where(r=>batch.TrafficDetails.ContainsKey(r.Aid)&&
+            r.PendingEdit==null&&r.Restricted&&r.Edit?.Phase==NativeTrafficEdit.Waiting&&grant.HasCollection(r.Collection))){
+            var next=db.CheckFocusedTraffic(active,row,directory,batch);
+            var key=(user.Uid,row.Aid);
+            if(next.Edit?.Monitoring==true)trafficProbeAfter[key]=NextTrafficProbe(next.Edit.Accepted,DateTimeOffset.UtcNow);
+            else trafficProbeAfter.Remove(key);
+            if(next==row)continue;
+            changed=true;
+            if(next.Edit?.Phase==NativeTrafficEdit.Alternate)fullReadRequired=true;
+            result.Text=$"{row.Title} · {CreatorLabels.Review(next)} · {row.Bvid}";
+        }
+        if(changed)UpdateReviews(db,user.Uid);
+    }
     readonly Dictionary<(long Owner,long Aid),DateTimeOffset> trafficDeferred=new();
 
     void TrafficNotice(string message){
@@ -24,19 +54,27 @@ public sealed partial class CreatorWorkspace {
             if(trafficReadAt==null||time<trafficReadAt)trafficReadAt=time;
         }
         var posts=db.NativePosts(user.Uid);
-        bool read=false;
-        foreach(var row in db.NativeReviews(user.Uid).Where(x=>x.Edit?.Phase is NativeTrafficEdit.Editing or NativeTrafficEdit.Waiting)){
-            if(!permit.HasCollection(row.Collection)||!row.Restricted)continue;
+        int read=0;
+        foreach(var row in db.NativeReviews(user.Uid).Where(x=>x.Edit?.Phase is NativeTrafficEdit.Editing or NativeTrafficEdit.Waiting)
+            .OrderBy(x=>trafficProbeAfter.GetValueOrDefault((x.Uid,x.Aid))).ThenBy(x=>x.Edit!.Started)){
+            if(!permit.HasCollection(row.Collection)||!row.Restricted||row.PendingEdit!=null)continue;
             var post=posts.SingleOrDefault(p=>p.Aid==row.Aid&&p.Bvid==row.Bvid&&p.Title==row.Title&&
                 p.Collection==row.Collection&&p.Episode==row.Episode);
             if(post==null)continue;
             var edit=row.Edit!;
             var due=edit.Accepted+NativeTrafficEdit.Delay??edit.Started.AddMinutes(5);
-            if(directory.Captured<due){Schedule(due);continue;}
-            if(read||!Store.TrafficDirectoryMatches(row,directory,DateTimeOffset.UtcNow,true)){
-                Schedule(DateTimeOffset.UtcNow.AddMinutes(5));continue;
+            var now=DateTimeOffset.UtcNow;
+            bool returned=Store.TrafficReturnCandidate(row,directory,now);
+            if(!returned&&directory.Captured<due){Schedule(due);continue;}
+            if(!returned&&!Store.TrafficDirectoryMatches(row,directory,now,true)){
+                Schedule(now.AddMinutes(5));continue;
             }
-            read=true;
+            var key=(user.Uid,row.Aid);
+            if(read>=4||!returned&&trafficProbeAfter.GetValueOrDefault(key)>now){
+                Schedule(now.AddSeconds(30));continue;
+            }
+            read++;
+            trafficProbeAfter[key]=NextTrafficProbe(edit.Accepted,now);
             try{
                 var detail=await active.ReadOwnArchiveAsync(post,ct);
                 ct.ThrowIfCancellationRequested();
@@ -46,50 +84,84 @@ public sealed partial class CreatorWorkspace {
                 if(next.Edit?.Monitoring==true)Schedule(next.Edit.Accepted is {} stamp&&stamp+NativeTrafficEdit.Delay>directory.Captured?
                     stamp+NativeTrafficEdit.Delay:DateTimeOffset.UtcNow.AddMinutes(5));
                 if(next!=row){
+                    if(next.Edit?.Monitoring!=true)trafficProbeAfter.Remove(key);
+                    if(next.Edit?.Phase==NativeTrafficEdit.Alternate)fullReadRequired=true;
                     UpdateReviews(db,user.Uid);
-                    result.Text=$"第 {row.Episode} 集 · {row.Bvid} · {next.Summary}";
+                    result.Text=$"{row.Title} · {CreatorLabels.Review(next)} · {row.Bvid}";
                 }
             }catch(Exception error)when(!ct.IsCancellationRequested&&ReadTrouble(error)){
                 Schedule(DateTimeOffset.UtcNow.AddMinutes(5));
-                reviewNote.Text=$"{post.Bvid} · 单稿状态未核实，仅延期回读。";
+                reviewNote.Text=$"{post.Title} · 这条稿件尚未核实，5 分钟后重查。";
             }
         }
+    }
+
+    // The account editor has an independent order. Both the workbench and
+    // the actual dispatcher use the same receipt identities and tie breaks.
+    internal static (NativeReview Review,NativePost Post)[] TrafficCandidates(Store db,long uid,
+        CreatorDirectory directory,NativeAutoSlot permit,DateTimeOffset now,IReadOnlySet<long> deferred,
+        CreatorQueueItem? primary=null){
+        if(!permit.Continuous||!permit.ValidAt(now)||db.PostingHoldActive(uid,now))return [];
+        var posts=db.NativePosts(uid).Where(p=>p.Aid>0&&p.Stage=="已公开入集并核序").ToDictionary(p=>p.Aid);
+        var positions=db.ManualUploadQueue(uid).ToDictionary(x=>(x.Collection,x.Episode));
+        var rows=db.NativeReviews(uid).Where(r=>r.CanEdit&&permit.HasCollection(r.Collection)&&
+            (primary==null||CanEditBeside(primary,r))&&
+            positions.GetValueOrDefault((r.Collection.ToString(),r.Episode))?.Removed!=true&&
+            permit.EpisodeReady(r.Collection.ToString(),r.Episode,now)&&
+            posts.ContainsKey(r.Aid)&&
+            r.Restricted&&r.Output.Length>0&&(r.Action==NativeReview.First&&r.Edit==null||r.CanSubmitLinked)&&
+            !deferred.Contains(r.Aid)&&
+            Store.TrafficDirectoryMatches(r,directory,now))
+            .OrderBy(r=>positions.GetValueOrDefault((r.Collection.ToString(),r.Episode))?.Position??int.MaxValue)
+            .ThenByDescending(r=>r.Edit!=null)
+            .ThenBy(r=>primary!=null&&r.Collection.ToString()==primary.Collection)
+            .ThenBy(r=>posts[r.Aid].Updated).ThenBy(r=>r.Episode).ToArray();
+        return rows.Where(r=>posts[r.Aid].Episode==r.Episode&&posts[r.Aid].Collection==r.Collection&&
+            posts[r.Aid].Bvid==r.Bvid&&posts[r.Aid].Title==r.Title).Select(r=>(r,posts[r.Aid])).ToArray();
+    }
+
+    internal static NativeReview[] PlannedTrafficEdits(Store db,long uid,CreatorDirectory directory,
+        NativeAutoSlot permit,IReadOnlySet<long> deferred){
+        var planned=new List<NativeReview>();
+        foreach(var (row,_) in TrafficCandidates(db,uid,directory,permit,DateTimeOffset.UtcNow,deferred)){
+            if(row.Edit!=null)continue;
+            try{if(db.TrafficItem(row,directory,permit)!=null)planned.Add(row);}
+            catch(InvalidDataException){ /* The dispatcher reports failed preflight separately. */ }
+        }
+        return planned.ToArray();
     }
 
     // null lets the regular queue proceed. true selects the sole linked
     // revision for the existing upload service. false completes this turn.
     async Task<bool?> PrepareTraffic(NativeCreator active,NativeIdentity user,CreatorDirectory directory,
-        NativeAutoSlot permit,Action guard,CancellationToken ct){
+        NativeAutoSlot permit,Action guard,CancellationToken ct,ParallelEdit? parallel=null){
         if(permit!=cleanupGrant||!permit.Continuous||Window.GetWindow(this) is not {} owner)return null;
         using var db=new Store(RuntimePaths.Database);
-        var posts=db.NativePosts(user.Uid).Where(p=>p.Aid>0&&p.Stage=="已公开入集并核序").ToDictionary(p=>p.Aid);
-        var rows=db.NativeReviews(user.Uid).Where(r=>r.Restricted&&r.CanEdit&&permit.HasCollection(r.Collection)&&
-            posts.ContainsKey(r.Aid)&&(r.Action==NativeReview.First&&r.Edit==null||r.Edit?.Phase==NativeTrafficEdit.Alternate)&&
-            trafficDeferred.GetValueOrDefault((user.Uid,r.Aid))<=DateTimeOffset.UtcNow&&
-            Store.TrafficDirectoryMatches(r,directory,DateTimeOffset.UtcNow)&&Store.AutomaticReview(r,directory))
-            .OrderByDescending(r=>r.Edit!=null).ThenBy(r=>r.Episode).ToArray();
-        foreach(var row in rows){
+        // A held edit means the managed editor stopped before any bytes were
+        // transferred. It is a recoverable preflight failure, not a terminal
+        // review decision. Clear only the exact, identity-checked held rows so
+        // the normal traffic/revision path can retry them on this turn.
+        var restored=db.RestoreUnsentEdits(user.Uid,directory);
+        if(restored>0){
+            UpdateReviews(db,user.Uid);
+            reviewNote.Text=$"已自动恢复 {restored} 个未开始传输的待核修订，继续按原流程处理。";
+        }
+        var now=DateTimeOffset.UtcNow;
+        var deferred=trafficDeferred.Where(p=>p.Key.Owner==user.Uid&&p.Value>now).Select(p=>p.Key.Aid).ToHashSet();
+        var rows=TrafficCandidates(db,user.Uid,directory,permit,now,deferred,parallel?.Primary);
+        foreach(var (row,post) in rows){
+            // A side transfer can only stage an original edit. A linked new
+            // submission must always go back through the main account queue.
+            if(parallel!=null&&(!CanStageTrafficEdit(row)||parallel.TargetAid>0&&parallel.TargetAid!=row.Aid))continue;
             guard();
-            var post=posts[row.Aid];
-            step=new("回读及核对流量受影响的稿件",0,row.Episode);
+            if(parallel==null)step=new("回读及核对流量受影响的稿件",0,row.Episode);
+            else parallel.Row=row;
             if(post.Episode!=row.Episode||post.Collection!=row.Collection||post.Bvid!=row.Bvid||post.Title!=row.Title)continue;
-            if(row.Output==""){
-                if(!await RenderNextReview(ct,user.Uid,new HashSet<(long,int)>{(row.Collection,row.Episode)}))continue;
-                guard();
-                TrafficNotice($"{row.Bvid} · {row.Action}已出片，重新读取完整账号目录后再处理。");
+            if(row.CanSubmitLinked&&row.Edit?.Checked>directory.Captured){
+                // The alternate route must be revalidated against a snapshot
+                // taken after the explicit refusal, not held until a later timer.
                 fullReadRequired=true;
-                nextAfterReceipt=DateTimeOffset.UtcNow;
-                return false;
-            }
-            if(!row.CanSubmitLinked&&!ArchiveRemovalWindow.HasManagerProfile(user.Uid)){
-                reviewNote.Text=$"{row.Bvid} · 已保留第一档成片。当前没有可用的原稿编辑授权，未提交修改。";
                 continue;
-            }
-            if(DateTimeOffset.UtcNow-directory.Captured>TimeSpan.FromMinutes(5)){
-                fullReadRequired=true;
-                nextAfterReceipt=DateTimeOffset.UtcNow;
-                TrafficNotice("正在更新限流稿的状态，未使用旧目录执行操作。");
-                return false;
             }
             CreatorQueueItem? item;
             try{item=db.TrafficItem(row,directory,permit);}
@@ -98,6 +170,7 @@ public sealed partial class CreatorWorkspace {
                 reviewNote.Text=e.Message;continue;
             }
             if(item==null)continue;
+            if(parallel==null&&StageWhileWaiting(active,user,permit,directory,row))return false;
             if(row.CanSubmitLinked){
                 if(!permit.SynopsisReady(item.Collection,item.Episode,DateTimeOffset.UtcNow))continue;
                 guard();
@@ -108,17 +181,6 @@ public sealed partial class CreatorWorkspace {
                     throw new InvalidDataException("第二档修订的授权或成片发生变化，保留原稿。");
                 return true;
             }
-            var target=new ArchiveRemoval(user.Uid,NativeArchive.Directory(directory).Videos.Single(x=>x.Aid==row.Aid));
-            if(!ArchiveRemoval.MatchesBatch([target],user.Uid,directory))continue;
-            var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("未配置视频探测器。");
-            var path=ShelfFiles.Sample(Path.GetDirectoryName(row.Output)!,Path.GetFileName(row.Output));
-            using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,131072,FileOptions.Asynchronous);
-            await db.RequirePublishQualityAsync(item,ct);
-            var video=await LocalProgrammeQuality.ProbeAsync(path,encoder,ct,true);
-            if(!video.Audio||!double.IsFinite(video.Duration)||
-               Convert.ToHexString(await SHA256.HashDataAsync(file,ct))!=row.Digest)
-                throw new InvalidDataException("换源成片校验失败，保留原稿。");
-            guard();
             NativeArchiveReadback detail;
             try{detail=await active.ReadOwnArchiveAsync(post,ct);}
             catch(Exception e)when(!ct.IsCancellationRequested&&ReadTrouble(e)){
@@ -127,29 +189,61 @@ public sealed partial class CreatorWorkspace {
             }
             guard();
             if(detail.Category!=permit.SelectedCategory?.Tid||detail.Copyright!=1||detail.Parts!=1||
-               detail.Duration is not >0||detail.Cid is not >0||!detail.Normal&&!detail.Affected)continue;
-            var reserved=db.ReserveTrafficEdit(row,detail,checked((long)Math.Round(video.Duration)),directory,permit);
-            status.Text=$"{row.Bvid} · 正在核对创作中心的原稿换源入口。";
-            void BeforeAction(){
-                guard();
-                if(active.Directory!=directory||!ArchiveRemoval.MatchesBatch([target],user.Uid,directory)||
-                   !db.NativeReviews(user.Uid).Contains(reserved)||!db.NativePosts(user.Uid).Contains(post)||
-                   !Store.TrafficDirectoryMatches(reserved,directory,DateTimeOffset.UtcNow)||
-                   db.ProtectedForCleanup(user.Uid).Contains(row.Aid))
-                    throw new InvalidDataException("原稿、回执或本次授权变化，停止换源。");
+               detail.Duration is not >0||detail.Cid is not >0||!detail.Normal&&!detail.Affected){
+                trafficDeferred[(user.Uid,row.Aid)]=DateTimeOffset.UtcNow.AddMinutes(5);
+                reviewNote.Text=detail.ReviewPending?$"{row.Title} · 修改仍在审核，5 分钟后复查。":
+                    $"{row.Title} · 原稿分区、类型或分 P 信息有变化，5 分钟后复查。";
+                continue;
             }
-            NativeEditOutcome outcome;
-            try{outcome=await ArchiveRemovalWindow.ReplaceMatchedAsync(this,target,path,BeforeAction,ct);}
-            catch(Exception e)when(!ct.IsCancellationRequested&&ReadTrouble(e)){outcome=NativeEditOutcome.Unconfirmed;}
+            // Check the owner response before opening multi-gigabyte media.
+            // The editor verifies quality, then hashes the pinned stream it sends.
+            NativeReview reserved;
+            try{
+                var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("未配置视频探测器。");
+                var path=ShelfFiles.Sample(Path.GetDirectoryName(row.Output)!,Path.GetFileName(row.Output));
+                var video=await LocalProgrammeQuality.ProbeAsync(path,encoder,ct,true);
+                if(!video.Audio||!double.IsFinite(video.Duration))throw new InvalidDataException("换源成片缺少音轨或有效时长。");
+                guard();
+                reserved=db.PlanTrafficEdit(row,detail,checked((long)Math.Round(video.Duration)),directory,permit);
+            }catch(Exception error)when(!ct.IsCancellationRequested&&!NativeCreator.RequiresPause(error)&&
+                !NativeCreator.NeedsLogin(error)&&error is IOException or InvalidDataException or UnauthorizedAccessException){
+                guard();
+                trafficDeferred[(user.Uid,row.Aid)]=DateTimeOffset.UtcNow.AddMinutes(5);
+                db.RecordCreatorIssue(new CreatorFlowIssue("复核单集换源成片",0,row.Episode),error,true);
+                continue;
+            }
+            if(parallel==null)status.Text=$"{row.Title} · 正在用当前投稿账号核对原稿编辑。";
+            else parallel.Message="核对原稿编辑权限";
+            var outcome=await RunOriginalEdit(active,user,permit,post,reserved,directory,item,ct,detail,parallel);
             guard();
-            var after=db.RecordTrafficOutcome(reserved,outcome);
-            if(after.Edit?.Monitoring==true&&after.Edit.Phase!=NativeTrafficEdit.Held){
+            var latest=db.NativeReviews(user.Uid).Single(x=>x.Aid==row.Aid);
+            // An explicit refusal may arrive before a byte was sent. Only
+            // reserve the alternate path for a still verifiable original.
+            if(outcome==NativeEditOutcome.Unavailable&&latest==row&&active.Directory is {} latestView)
+                latest=db.ReserveTrafficEdit(row,detail,reserved.Edit!.ExpectedSeconds,latestView,permit);
+            var after=latest.PendingEdit==null&&latest.Edit?.Phase==NativeTrafficEdit.Editing&&
+                outcome==NativeEditOutcome.Unavailable?db.RecordTrafficOutcome(latest,outcome):latest;
+            if(after.Edit?.Phase==NativeTrafficEdit.Alternate)fullReadRequired=true;
+            if(outcome==NativeEditOutcome.NeedsAttention)
+                trafficDeferred[(user.Uid,row.Aid)]=DateTimeOffset.UtcNow.AddMinutes(5);
+            if(after.PendingEdit==null&&after.Edit?.Monitoring==true&&after.Edit.Phase!=NativeTrafficEdit.Held){
                 var due=after.Edit.Accepted+NativeTrafficEdit.Delay??DateTimeOffset.UtcNow.AddMinutes(5);
                 if(trafficReadAt==null||due<trafficReadAt)trafficReadAt=due;
             }
-            nextAfterReceipt=DateTimeOffset.UtcNow.AddMinutes(2);
+            var message=$"{row.Title} · "+(outcome switch{
+                NativeEditOutcome.Submitted=>"平台已受理编辑，等待原稿新视频编号",
+                NativeEditOutcome.Unavailable=>"平台明确不可编辑，核实关联投稿条件",
+                NativeEditOutcome.Unconfirmed=>"编辑已发送，等待读回原稿视频编号",
+                _=>"编辑条件尚未核实，保留成片，稍后定点重查"
+            });
             UpdateReviews(db,user.Uid);
-            TrafficNotice($"{row.Bvid} · {after.Summary}。其他任务继续排片。");
+            if(parallel!=null){
+                parallelEditResult=reviewNote.Text=message;
+                if(after.PendingEdit!=null)editReadAfter.Remove(row.Aid);
+            }else{
+                nextAfterReceipt=DateTimeOffset.UtcNow.AddSeconds(2);
+                TrafficNotice(message+"。其他任务继续排片。");
+            }
             return false;
         }
         return null;

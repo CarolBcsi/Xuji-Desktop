@@ -87,6 +87,22 @@ Check(new CreatorFlowIssue("同步").Explain(boundary).Contains("目录分页"),
 Check(CreatorReadRecovery.Temporary(await Drifting((n,i)=>VideoPage(n,overlap:i==4))),"复核时相邻页漂移");
 Check(CreatorReadRecovery.Temporary(await Drifting((n,_)=>VideoPage(n,n==1?51:52))),"分页中总数增加");
 Check(CreatorReadRecovery.Temporary(await Drifting((n,i)=>VideoPage(n,i>2?50:51))),"两次目录之间总数变化");
+Check(CreatorReadRecovery.Temporary(await Drifting((n,_)=>VideoPage(n,n==1?51:50))),"用户删稿后末页清空，丢弃前页重查");
+Check(CreatorReadRecovery.Temporary(await Drifting((n,_)=>n==2?"""{"code":0,"total":51,"rows":[]}""":VideoPage(n))),
+    "删除期间计数尚未同步且末页缺行，只读复查");
+Check(CreatorReadRecovery.Temporary(await Drifting((n,i)=>i==4?
+    """{"code":0,"total":51,"rows":[{"aid":99,"bvid":"BV0000000099","title":"新稿","state":0}]}""":VideoPage(n))),
+    "删一增一导致总数相同，整批重查");
+Check(!CreatorReadRecovery.Temporary(await Drifting((n,i)=>i==4?
+    """{"code":0,"total":51,"rows":[{"aid":99,"bvid":"BV0000000051","title":"新稿","state":0}]}""":VideoPage(n))),
+    "复核时不同 AID 复用旧 BV 号仍拦截");
+int seasonReads=0;
+var changedCount=await ReadFailure(kind=>kind switch{
+    "videos"=>VideoPage(1,1),
+    "members"=>"""{"code":0,"id":73,"title":"测试","count":1,"members":[1]}""",
+    _=>System.Text.Json.JsonSerializer.Serialize(new{code=0,total=1,rows=new[]{new{id=73,title="测试",state=0,count=1-seasonReads++}}})
+});
+Check(CreatorReadRecovery.Temporary(changedCount),"删稿使同一合集成员数变化，未接受旧成员快照");
 Check(!CreatorReadRecovery.Temporary(await Drifting((n,_)=>VideoPage(n,samePage:true))),"同页重复仍须拦截");
 Check(!CreatorReadRecovery.Temporary(await Drifting((n,_)=>VideoPage(n,otherBv:true))),"异稿复用 BV 号仍须拦截");
 Check(!CreatorReadRecovery.Temporary(await Drifting((n,_)=>VideoPage(n,overlap:true,replaceTitle:true))),"相同编号但标题冲突仍须拦截");

@@ -60,6 +60,8 @@ public sealed record NativeMembers(long Id,string Title,int? Count,long[]? Membe
         var seen=new HashSet<long>();
         var aids=new HashSet<long>();
         var ordered=new List<long>();
+        var observedCids=new Dictionary<long,long>();
+        var labels=new Dictionary<long,NativeMemberTitles.Label>();
         bool counts=true;
         long? only=null;
         foreach(var g in groups.EnumerateArray()){
@@ -107,10 +109,29 @@ public sealed record NativeMembers(long Id,string Title,int? Count,long[]? Membe
                 Match(archive,"aid",aid);
                 if(!aids.Add(aid))return Unknown();
                 ordered.Add(aid);
+                // The entry title is independent of archive.title. The latter
+                // is only a cross-check, never a fallback for a missing label.
+                bool Owner(JsonElement row)=>Missing(Field(row,"mid"))||
+                    Field(row,"mid") is {ValueKind:JsonValueKind.Number} owner&&owner.TryGetInt64(out var user)&&user==uid;
+                if(Owner(entry)&&Owner(archive)&&Field(entry,"title") is {ValueKind:JsonValueKind.String} value&&
+                   value.GetString() is {Length:>0 and <=1024} display&&!string.IsNullOrWhiteSpace(display)&&!display.Any(char.IsControl)){
+                    string? Optional(JsonElement field)=>Missing(field)?null:field.ValueKind==JsonValueKind.String?field.GetString():"";
+                    long IdOrZero(string field)=>Field(entry,field) is {ValueKind:JsonValueKind.Number} n&&n.TryGetInt64(out var key)&&
+                        key is >0 and <=9007199254740991?key:0;
+                    labels.Add(aid,new(display,Optional(Field(archive,"title")),Optional(Field(archive,"bvid")),Optional(Field(entry,"bvid")),
+                        sid,IdOrZero("id"),IdOrZero("cid")));
+                }
+                if(Field(entry,"cid") is {ValueKind:JsonValueKind.Number} cid&&cid.TryGetInt64(out var rawCid)&&
+                    rawCid is >0 and <=9007199254740991&&
+                    (Missing(Field(entry,"mid"))||Field(entry,"mid") is {ValueKind:JsonValueKind.Number} mid&&mid.TryGetInt64(out var m)&&m==uid))
+                    observedCids[aid]=rawCid;
             }
         }
         if(counts)total??=ordered.Count;
         if(total!=null&&total!=ordered.Count)return Unknown();
-        return new(id,title,total,ordered.ToArray(),total==ordered.Count?only:null);
+        var result=new NativeMembers(id,title,total,ordered.ToArray(),total==ordered.Count?only:null);
+        if(total==ordered.Count&&observedCids.Count>0)ExistingPartOutline.RememberMembers(result,uid,observedCids);
+        if(total==ordered.Count&&labels.Count>0)NativeMemberTitles.Remember(result,uid,labels);
+        return result;
     }
 }

@@ -20,8 +20,9 @@ public sealed partial class CreatorWorkspace {
         bool ready=HasCurrentDirectory;
         nativeDirectoryLink.IsEnabled=ready;
         managerBadge.Text=client?.Account is not {} who?"请使用投稿账号登录并同步稿件目录。":
-            ready?$"投稿账号 UID {who.Uid} · 已核对本次目录，操作权限由平台决定。":
-            $"投稿账号 UID {who.Uid} · 请先点击“同步全部”核对当前账号的稿件目录。";
+            $"{(string.IsNullOrWhiteSpace(who.Name)?"当前投稿账号":who.Name)} · "+
+            (ready?"已核对本次目录，操作权限由平台决定。":"请先点击“同步全部”核对当前账号的稿件目录。");
+        managerBadge.ToolTip=client?.Account is {} owner?$"{managerBadge.Text}\n投稿账号 UID {owner.Uid}":null;
     }
     readonly Expander loginOptions=new(){Header="登录设置与账号目录"};
     readonly StackPanel posting=new(),manualSubmit=new(),intro=new();
@@ -70,6 +71,7 @@ public sealed partial class CreatorWorkspace {
         }
         form.Children.Add(intro);
         var heading=CreatorVisual.Heading("\uE898","公开投稿");
+        heading.Margin=new Thickness(0,0,10,10);
         var batchLink=Button("批量投稿 · 多 P");
         batchLink.Name="OpenBatchPost";
         batchLink.Click+=(_,_)=>tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Tag,batchPost));
@@ -218,6 +220,7 @@ public sealed partial class CreatorWorkspace {
             };
             commands.Items.Add(item);
         }
+        more.ContextMenu=commands;
         more.Click+=(_,_)=>commands.IsOpen=true;
         foreach(var note in new[]{account,flowHint,status}){
             note.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=note});
@@ -234,6 +237,10 @@ public sealed partial class CreatorWorkspace {
                     break;
                 }
             }
+            // Keep both posting actions visible at minimum width. Use the
+            // extra room on a wide workspace for episode names and ordering.
+            var right=new GridLength(ActualWidth>=960 ? 0.90 : 1.16,GridUnitType.Star);
+            if(home.ColumnDefinitions[1].Width!=right)home.ColumnDefinitions[1].Width=right;
             bool small=ActualWidth<1090||ActualHeight<530;
             if(layoutReady&&compact==small&&strip!=null&&strip.Visibility==(small?Visibility.Collapsed:Visibility.Visible))return;
             compact=small;layoutReady=strip!=null;

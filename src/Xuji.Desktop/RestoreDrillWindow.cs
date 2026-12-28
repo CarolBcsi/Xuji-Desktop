@@ -60,7 +60,11 @@ public sealed class RestoreDrillWindow : Window {
         Columns(inventory,("业务", "Kind",1.15),("状态","State",1.35),("数量","Count",.65),("处置建议","Advice",3));
         Columns(receipts,("模拟回执","Code",1.7),("数量","Count",.65),("处置建议","Advice",3));
         inventoryTab.Content=inventory;receiptsTab.Content=receipts;
-        body.Children.Add(new TabControl{Height=218,Items={inventoryTab,receiptsTab}});
+        var reportTabs=new TabControl{Height=218,Items={inventoryTab,receiptsTab}};
+        SizeChanged+=(_,e)=>{
+            if(e.HeightChanged)reportTabs.Height=Math.Clamp(ActualHeight-345,140,405);
+        };
+        body.Children.Add(reportTabs);
         body.Children.Add(confirm);
         body.Children.Add(new WrapPanel{Children={run,cancel,export}});
         body.Children.Add(status);

@@ -15,8 +15,10 @@ public sealed partial class Store {
         throw new InvalidDataException("本季来源顺序损坏，已暂停选源。请核对资料库。");
     }
     public string RoutePolicy(string show,int season)=>LocalOrder(show,season).Length==0?"全局顺序":"本季顺序";
-    public SourceProvider[] SeasonProviders(string show,int season){
-        var all=SourceProviders();
+    public SourceProvider[] SeasonProviders(string show,int season)=>OrderedProviders(show,season,SourceProviders(),true);
+    // Only the UI needs a projected season rank. A request or observation
+    // must retain the exact provider record from the global snapshot.
+    SourceProvider[] OrderedProviders(string show,int season,SourceProvider[] all,bool displayRank=false){
         var ids=LocalOrder(show,season);
         if(ids.Length==0)return all;
         // New sources never silently displace the user's approved priorities.
@@ -27,7 +29,8 @@ public sealed partial class Store {
                 throw new InvalidDataException("本季顺序含缺失或重复的来源，请核对资料库。");
             selected.Add(next);
         }
-        return selected.Concat(all.Where(x=>lookup.ContainsKey(x.Id))).Select((p,i)=>p with{Rank=i+1}).ToArray();
+        selected.AddRange(all.Where(x=>lookup.ContainsKey(x.Id)));
+        return displayRank?selected.Select((p,i)=>p with{Rank=i+1}).ToArray():selected.ToArray();
     }
     public RouteReview ReadRouteReview(string show,int season,CancellationToken token=default){
         RouteReview? value=null;

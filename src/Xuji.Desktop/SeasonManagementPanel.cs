@@ -10,9 +10,9 @@ internal sealed partial class SeasonManagementPanel:UserControl {
     readonly TextBlock hint=new(){TextWrapping=TextWrapping.Wrap,Margin=new(5),FontSize=13,Foreground=CreatorVisual.Muted};
     readonly TextBox seasonSearch=new(){Name="SeasonSearch",ToolTip="按合集名或编号查找",Padding=new(6),Margin=new(4)};
     readonly TextBox videoSearch=new(){Name="SeasonVideoSearch",ToolTip="按稿件标题、BV 或 AID 查找",Padding=new(6),Margin=new(4)};
-    readonly DataGrid seasons=Table("ManualSeasons",("合集","Title",0),("编号","Id",96),("稿件","Count",54));
-    readonly DataGrid videos=Table("AvailableVideos",("本人已公开稿件","Title",0),("BV","Bvid",135),("AID","Aid",115));
-    readonly ComboBox holds=new(){Name="ManualSeasonHolds",DisplayMemberPath="Label",Padding=new(6),Margin=new(4)};
+    readonly DataGrid seasons=Table("ManualSeasons",("合集","Title",0),("稿件","Count",54),("编号","Id",96));
+    readonly DataGrid videos=Table("AvailableVideos",("本人已公开稿件","Title",0),("BV","Bvid",142),("AID","Aid",146));
+    readonly ComboBox holds=new(){Name="ManualSeasonHolds",Padding=new(6),Margin=new(4)};
     readonly Button add=Command("PreviewSeasonAdd","预览加入合集…");
     readonly Button dissolve=Command("PreviewSeasonDissolve","预览解散合集…");
     readonly Button release=Command("ReleaseManualSeason","核对并解除暂停…");
@@ -35,11 +35,7 @@ internal sealed partial class SeasonManagementPanel:UserControl {
     static DataGrid Table(string name,params (string Label,string Field,int Width)[] columns){
         var grid=new DataGrid{Name=name,Margin=new(4),RowHeight=34,SelectionMode=DataGridSelectionMode.Single,
             IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=false,HeadersVisibility=DataGridHeadersVisibility.Column};
-        var text=new Style(typeof(TextBlock));
-        text.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-        text.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center));
-        text.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding("Title")));
-        foreach(var (label,field,width) in columns)grid.Columns.Add(new DataGridTextColumn{Header=label,ElementStyle=text,
+        foreach(var (label,field,width) in columns)grid.Columns.Add(new DataGridTextColumn{Header=label,ElementStyle=CreatorLabels.Cell(),
             Binding=new Binding(field){Mode=BindingMode.OneWay},Width=width==0?new(180):new(width)});
         grid.SizeChanged+=(_,e)=>{
             // Keep titles readable; the selected item's identifiers remain visible
@@ -47,15 +43,25 @@ internal sealed partial class SeasonManagementPanel:UserControl {
             int fixedWidth=0;
             for(int i=1;i<columns.Length;i++){
                 int width=columns[i].Width;
-                bool visible=e.NewSize.Width>=178+fixedWidth+width;
+                int titleSpace=columns[i].Field is "Bvid" or "Aid"?305:178;
+                bool visible=e.NewSize.Width>=titleSpace+fixedWidth+width;
                 grid.Columns[i].Visibility=visible?Visibility.Visible:Visibility.Collapsed;
                 if(visible)fixedWidth+=width;
             }
-            grid.Columns[0].Width=new(Math.Max(156,e.NewSize.Width-fixedWidth-22));
+            grid.Columns[0].Width=new(1,DataGridLengthUnitType.Star);
         };
         return grid;
     }
     internal SeasonManagementPanel(){
+        CreatorLabels.CopyDetails<DirectorySeason>(seasons,"复制所选合集名称与编号",s=>$"{s.Title} · 合集 {s.Id}");
+        CreatorLabels.CopyDetails<DirectoryVideo>(videos,"复制所选稿件标题与编号",v=>$"{v.Title} · {v.Bvid} · av{v.Aid}");
+        var heldText=new FrameworkElementFactory(typeof(TextBlock));
+        heldText.SetBinding(TextBlock.TextProperty,CreatorLabels.Display<ManualSeasonEdit>(edit=>
+            edit.Aid!=0?$"{edit.Title} · 等待核对入集结果 · {edit.Bvid}":
+                $"{edit.Title} · {(edit.Verified?"已解散，自动恢复暂停":"等待核对解散结果")} · 合集 {edit.Collection}"));
+        heldText.SetBinding(ToolTipProperty,new Binding(nameof(ManualSeasonEdit.Label)));
+        heldText.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+        holds.ItemTemplate=new DataTemplate{VisualTree=heldText};
         var layout=new DockPanel{Margin=new(8)};
         seasons.SelectionMode=DataGridSelectionMode.Extended;
         seasons.SelectionUnit=DataGridSelectionUnit.FullRow;
@@ -95,7 +101,8 @@ internal sealed partial class SeasonManagementPanel:UserControl {
         DockPanel.SetDock(hint,Dock.Top);DockPanel.SetDock(tools,Dock.Top);DockPanel.SetDock(recovery,Dock.Bottom);
         layout.Children.Add(hint);layout.Children.Add(tools);layout.Children.Add(recovery);
         selection.Margin=new(5,4,5,3);
-        selection.TextTrimming=TextTrimming.CharacterEllipsis;selection.TextWrapping=TextWrapping.NoWrap;
+        selection.TextTrimming=TextTrimming.CharacterEllipsis;selection.TextWrapping=TextWrapping.Wrap;
+        selection.MaxHeight=44;
         selection.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=selection});
         CreatorVisual.HideEmpty(selection,TextBlock.TextProperty);
         var selectedBar=CreatorVisual.Card(selection,1,CreatorVisual.AccentSurface);
@@ -153,14 +160,15 @@ internal sealed partial class SeasonManagementPanel:UserControl {
         selection.Foreground=blocked?CreatorVisual.Danger:CreatorVisual.Accent;
         selection.Text=count>1?$"已选 {count} 个合集 · 共 {seasons.SelectedItems.Cast<DirectorySeason>().Sum(s=>s.Count)} 条原稿 · "+
             (blocked?"请取消选择空合集后再批量重建":"仅可批量重建，保留原稿并逐个恢复成员"):
-            video!=null&&target!=null?$"拟加入 · {target.Title}（{target.Id}） ← {video.Title} · {video.Bvid} / av{video.Aid}":
-            target!=null?$"已选合集 · {target.Title} · 编号 {target.Id} · "+(blocked?"空合集没有可恢复的成员":$"已有 {target.Members.Length} 条稿件"):
+            video!=null&&target!=null?$"将《{video.Title}》加入《{target.Title}》 · 合集 {target.Id} · {video.Bvid} / av{video.Aid}":
+            target!=null?$"已选合集 · {target.Title} · "+(blocked?"空合集没有可恢复的成员":$"已有 {target.Members.Length} 条稿件")+$" · 编号 {target.Id}":
             video!=null?$"已选稿件 · {video.Title} · {video.Bvid} / av{video.Aid}":"";
         resetFilter.IsEnabled=target!=null||video!=null||seasonSearch.Text.Length>0||videoSearch.Text.Length>0||holds.SelectedIndex>=0;
         release.IsEnabled=holds.SelectedItem is ManualSeasonEdit;
-        if(holds.SelectedItem is ManualSeasonEdit edit)
+        if(holds.SelectedItem is ManualSeasonEdit edit){
             release.Content=edit.Aid==0?"重新启用自动恢复…":"核对加入结果…";
-        else release.Content="核对并解除暂停…";
+            holds.ToolTip=edit.Label;
+        }else{release.Content="核对并解除暂停…";holds.ToolTip=null;}
     }
     void FilterSeasons(){
         var terms=CreatorVisual.Terms(seasonSearch.Text);

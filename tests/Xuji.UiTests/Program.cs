@@ -763,18 +763,21 @@ partial class Program {
                 Check(store.Control().Intent=="simulation","UI starts isolated Worker by versioned request");
             }else store.StartDrill();
             var version=store.Control();
-            window.Close();
-            Check(!window.IsVisible&&window.TrayActive&&store.Control()==version,"close to tray preserves simulation");
+            window.WindowState=WindowState.Minimized;
+            Pump(()=>window.WindowState==WindowState.Minimized);
+            Check(window.WindowState==WindowState.Minimized&&!window.TrayActive&&store.Control()==version,
+                "minimize preserves simulation without moving the desktop to a tray");
             if(child!=null){
                 var before=store.Events().Count;
                 Pump(()=>store.Events().Count>before);
-                Check(!child.HasExited&&store.Events().Count>before,"independent Worker continues drill with UI hidden");
+                Check(!child.HasExited&&store.Events().Count>before,"independent Worker continues drill while minimized");
             }
             using(var secondary=new DesktopInstance(RuntimePaths.Database,()=>{})){
                 Check(!secondary.IsPrimary,"second instance requests restore");
-                Pump(()=>window.IsVisible);
+                Pump(()=>window.IsVisible&&window.WindowState==WindowState.Normal);
             }
-            Check(window.IsVisible&&!window.TrayActive&&store.Control()==version,"reopen reuses original window and generation");
+            Check(window.IsVisible&&window.WindowState==WindowState.Normal&&!window.TrayActive&&store.Control()==version,
+                "reopen restores the minimized original window and generation");
             var packaged=Array.IndexOf(args,"--package-test");
             if(packaged>=0||args.Contains("--media-ui")){
                 if(packaged>=0)Check(Store.InstalledVersion==args[packaged+1],"using release assemblies extracted from the MSI");
@@ -804,11 +807,12 @@ partial class Program {
                     !store.DiscoveryQueue(DateTimeOffset.UtcNow).Any(x=>x.Id=="NewsA"),"worker reads full catalog and fast lane, new show gets no permissions");
                 Capture("workspace-catalog");
                 var beforeUpdate=store.CatalogWatches().Single().LastGood;
-                window.Close();WriteSnapshot(5);
+                window.WindowState=WindowState.Minimized;WriteSnapshot(5);
                 Pump(()=>store.CatalogWatches().Single().LastGood>beforeUpdate,17);
-                Check(!window.IsVisible&&window.TrayActive&&store.Discoveries(DateTimeOffset.UtcNow).Single(x=>x.Id=="NewsA").Tail=="2,3,4,5",
-                    "independent worker ingests changed episodes on interval while desktop hidden");
-                window.RestoreDesktop();Pump(()=>window.IsVisible);window.UpdateLayout();
+                Check(window.WindowState==WindowState.Minimized&&!window.TrayActive&&store.Control()==version&&
+                    store.Discoveries(DateTimeOffset.UtcNow).Single(x=>x.Id=="NewsA").Tail=="2,3,4,5",
+                    "independent worker ingests changed episodes on interval while minimized");
+                window.RestoreDesktop();Pump(()=>window.WindowState==WindowState.Normal);window.UpdateLayout();
                 Click("查看差集");
                 Check(discovered.Items.OfType<DiscoveryRow>().Single(x=>x.Id=="NewsA").Source=="5 / 5","catalog navigation refreshes discovery rows");
                 Select("目录监测");
@@ -1278,7 +1282,7 @@ partial class Program {
             }
             Click("退出并停止后台");
             Pump(()=>!window.IsVisible);
-            Check(!window.IsVisible&&!window.TrayActive&&store.Control().Intent=="stopped","explicit exit stops and disposes tray");
+            Check(!window.IsVisible&&!window.TrayActive&&store.Control().Intent=="stopped","explicit exit stops the queue and closes desktop");
             if(child!=null){
                 Check(child.WaitForExit(5000),"explicit UI shutdown exits worker process");
                 if(args.Contains("--observe")){
@@ -1289,6 +1293,19 @@ partial class Program {
                     Check(verify.Control()==checkpoint&&verify.Events().Count==events&&elapsed.Elapsed.TotalSeconds>=60,
                         "60s after explicit shutdown: stopped generation and event count unchanged");
                 }
+            }else{
+                var closing=new MainWindow{ShowActivated=false,ShowInTaskbar=false,Opacity=0};
+                int closed=0;
+                closing.Closed+=(_,_)=>closed++;
+                closing.Show();closing.UpdateLayout();
+                store.StartDrill();
+                var running=store.Control();
+                closing.Close();
+                Check(running.Intent=="simulation"&&store.Control()==("stopped",running.Generation+1),
+                    "window close persists stop immediately without Worker");
+                Pump(()=>closed>0);
+                Check(closed==1&&!closing.IsVisible&&!closing.TrayActive&&store.Control()==("stopped",running.Generation+1),
+                    "window closes once after cancellation without reentrant Close or second stop");
             }
         }finally{
             if(child is {HasExited:false}){

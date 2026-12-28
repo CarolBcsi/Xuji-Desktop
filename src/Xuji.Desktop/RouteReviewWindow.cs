@@ -59,7 +59,7 @@ public sealed class RouteReviewWindow:Window {
         Title=$"来源与分集取舍 · 第 {season} 季";
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         Width=Math.Min(1180,SystemParameters.WorkArea.Width);Height=Math.Min(850,SystemParameters.WorkArea.Height);
-        MinWidth=Math.Min(795,Width);MinHeight=Math.Min(620,Height);
+        MinWidth=Math.Min(795,Width);MinHeight=Math.Min(600,Height);
         NameScope.SetNameScope(this,new NameScope());
         foreach(var e in new FrameworkElement[]{summary,status,count,detail,group,episode,refresh,clear,subscribe,edition,order,export,close,sources,rows,choices})
             RegisterName(e.Name,e);

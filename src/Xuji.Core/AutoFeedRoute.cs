@@ -34,7 +34,8 @@ public sealed partial class Store {
         var item=ShelfShow(show,season);
         if(!item.Tracking||!item.Download)
             throw new InvalidOperationException("此番尚未同时开启追踪与下载。");
-        if(CurrentEdition(show,season).Active)
+        var edition=CurrentEdition(show,season);
+        if(edition.Active)
             throw new InvalidOperationException("本季已限定字幕或版本，请用核准的本机附件镜像接收，网络接收暂不支持此规则。");
         var now=DateTimeOffset.UtcNow;
         var desk=ProjectDesk(show,season,now);
@@ -94,13 +95,13 @@ public sealed partial class Store {
                 reason??="同一附件被多集使用，请先核实。";continue;
             }
             var mark=AutomaticEdition(route.Source,EditionTags.ForAttachment(route.Title,entry.Title,entry.Mp4));
-            if(!AutomaticEligible(mark)){
-                reason??="不是可确认的简中正片，保留缺集。";continue;
+            if(!AutomaticEligible(mark)||!edition.Accepts(mark)){
+                reason??="未确认符合本季字幕要求的正片，保留缺集。";continue;
             }
             var ticket=CheckArrival(matches[0]);
             if(!ArrivalFresh(ticket))throw new InvalidOperationException("档案已过期，请先刷新。");
             var stamp=FeedKey(new{database=Path.GetFullPath(db.DataSource),route,entry,ticket,mode,
-                policy=BatchPolicy(show,season),bound=bound[0],edition=CurrentEdition(show,season),
+                policy=BatchPolicy(show,season),bound=bound[0],edition,
                 revision=SubscriptionRevision(show,season),review=ReviewEpoch(show,season,row.Episode),
                 permission=MigrationTable("mirror_access")?MirrorRevision(show):0});
             return (new(route,entry.Mp4,ticket,mark.Language,stamp),null);

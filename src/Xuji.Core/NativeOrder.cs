@@ -9,7 +9,23 @@ namespace Xuji.Core;
 // from a single section of the selected account and collection. Sort IDs are
 // section episode IDs, not AIDs or CIDs. Never infer a missing member.
 public static class NativeOrder {
-    internal static readonly Regex Labels=new(@"第\s*([0-9零〇一二两兩三四五六七八九十百千万萬]+)\s*[集话話]",RegexOptions.NonBacktracking);
+    // An old template used 『番名 第二季』03【中文字幕】. Only the digits
+    // are the label: callers also use Replace to preserve the season and stem.
+    // Keep both boundaries strict. Bare dates, part numbers and resolutions
+    // are not evidence of an episode. An embedded 第N话 remains a second hit.
+    const string Digits=@"[0-9零〇一二两兩三四五六七八九十百千万萬]";
+    const string LegacyName=@"\p{L}[\p{L}\p{M}·‧・ ,.!?&'-]{0,127}(?:[0-9]{1,2}[季集话話])?";
+    const string QuotedName="(?:『"+LegacyName+"』|《"+LegacyName+"》|「"+LegacyName+"」|【"+LegacyName+"】)";
+    // Count an adjacent explicit label separately so a mismatch is visible
+    // to both the read-only discovery pass and the final section check.
+    const string Adjacent=@"(?:第\s{0,4}"+Digits+@"{1,10}\s{0,4}[集话話] {0,4})?";
+    const string LegacyLabel=@"(?=[0-9])(?<=\A {0,4}"+Adjacent+QuotedName+@" {0,4})(?<legacy>(?<1>0[1-9]|[1-9][0-9]))"+
+        @"(?= {0,4}【(?:中文|简中|簡中|繁中)字幕】 {0,4}"+Adjacent+@"\z)";
+    // Some legacy titles end in the typo " 地4话". Require a separated,
+    // terminal Arabic label; never treat a word ending in 地 as an episode.
+    internal static readonly Regex Labels=new(
+        @"第\s*(?<1>"+Digits+@"+)\s*[集话話]|\s+地\s*(?<1>[0-9]{1,5})\s*[话話]\s*\z|"+LegacyLabel,
+        RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(250));
     static readonly Regex Chinese=new(@"\A(?:[一二三四五六七八九]百(?:零[一二三四五六七八九]|[一二三四五六七八九]十[一二三四五六七八九]?)?|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])\z",RegexOptions.NonBacktracking);
     static readonly object Conflict=new();
     internal static bool IsConflict(InvalidDataException ex)=>ex.Data.Contains(Conflict);
@@ -46,7 +62,16 @@ public static class NativeOrder {
             if(field.ValueKind!=JsonValueKind.String)throw Invalid();
             string title=field.GetString()!;
             if(title.Length>1024||title.Any(char.IsControl))throw Invalid();
-            foreach(Match label in Labels.Matches(title.Normalize(NormalizationForm.FormKC))){
+            var labels=Labels.Matches(title.Normalize(NormalizationForm.FormKC));
+            foreach(Match label in labels){
+                if(label.Groups["legacy"].Success){
+                    if(labels.Count!=1)throw Invalid();
+                    foreach(var source in new[]{row,archive}){
+                        Match(source,"videos",1);
+                        var pages=Field(source,"pages");
+                        if(!Absent(pages)&&(pages.ValueKind!=JsonValueKind.Array||pages.GetArrayLength()!=1))throw Invalid();
+                    }
+                }
                 int ep=Number(label.Groups[1].Value);
                 if(ep is <1 or >99999||number!=0&&number!=ep)throw Invalid();
                 number=ep;
@@ -71,7 +96,9 @@ public static class NativeOrder {
         Plan(sectionData,sectionId,expectedAids,0,0);
 
     internal static long[] Plan(JsonElement sectionData,long sectionId,long[] expectedAids,long targetAid,int targetEpisode,
-        long[]? expectedOrder=null){
+        long[]? expectedOrder=null)=>Plan(sectionData,sectionId,expectedAids,targetAid,targetEpisode,out _,expectedOrder);
+    internal static long[] Plan(JsonElement sectionData,long sectionId,long[] expectedAids,long targetAid,int targetEpisode,
+        out long[] observedAids,long[]? expectedOrder=null){
         var section=Field(sectionData,"section");
         if(Id(Field(section,"id"))!=sectionId||expectedAids is not {Length:>0 and <=10000})throw Invalid();
         Match(section,"type",1);
@@ -85,7 +112,7 @@ public static class NativeOrder {
         if(remaining.Count!=expectedAids.Length||targetAid!=0&&!remaining.Contains(targetAid))throw Invalid();
         var numbers=new HashSet<int>();
         var ids=new HashSet<long>();
-        var rows=new List<(int Number,long Id)>();
+        var rows=new List<(int Number,long Id,long Aid)>();
         foreach(var row in episodes.EnumerateArray()){
             Match(row,"sectionId",sectionId);
             Match(row,"section_id",sectionId);
@@ -97,10 +124,11 @@ public static class NativeOrder {
             int number=Episode(row,archive);
             if(targetAid==aid&&number!=targetEpisode)throw Invalid();
             if(!remaining.Remove(aid)||!ids.Add(id)||!numbers.Add(number))throw Invalid();
-            rows.Add((number,id));
+            rows.Add((number,id,aid));
         }
         var sorted=rows.OrderBy(x=>x.Number).Select(x=>x.Id).ToArray();
         if(expectedOrder!=null&&!expectedOrder.SequenceEqual(sorted))throw Invalid();
+        observedAids=rows.Select(x=>x.Aid).ToArray();
         return sorted.SequenceEqual(rows.Select(x=>x.Id))?[]:sorted;
     }
 }

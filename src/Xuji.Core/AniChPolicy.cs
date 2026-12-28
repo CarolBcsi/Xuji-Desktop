@@ -6,6 +6,7 @@ public sealed partial class Store {
     internal static void CheckAniChLine(AniChLine line){
         PlaybackLineBlocklist.Check("AniCh",line.Caption);
         PlaybackLineBlocklist.Check("AniCh",line.Source);
+        PlaybackLineBlocklist.Check("AniCh",line.StableAdLine);
         PlaybackLineBlocklist.Check(line.Media);
     }
     // A grant revoked and restored while an HTTP request was outstanding must

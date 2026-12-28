@@ -49,8 +49,12 @@ public sealed partial class CreatorWorkspace:UserControl {
     readonly HashSet<long> standaloneAccepted=new();
     bool restoredLogin,standaloneOnly;
     bool? followBeforeFlow;
-    bool CanFollow(long aid,long collection)=>follow.IsChecked==true&&
-        (slot is {Continuous:true} grant?grant.HasCollection(collection):
+    static string ScopeLabel(NativeAutoSlot grant){
+        var episodes=grant.ApprovedSingleSplits.Count;
+        return episodes==0?$"{grant.Count} 部":$"{grant.Approved.Count} 部 · 另选 {episodes} 集分 P";
+    }
+    bool CanFollow(long aid,long collection,int episode)=>follow.IsChecked==true&&
+        (slot is {Continuous:true} grant?grant.CoversEpisode(collection,episode):
          standaloneOnly?standaloneAccepted.Contains(aid):!restoredLogin||acceptedThisSession.Contains(aid));
     bool assigning;
     readonly ComboBox rights=new(){ItemsSource=new[]{"自制","转载"},SelectedIndex=0,Padding=new Thickness(6)};
@@ -79,6 +83,9 @@ public sealed partial class CreatorWorkspace:UserControl {
     public CreatorWorkspace(PostDraft? draft){
         covers.Prefer(queue.SelectedPreferences.Cover);
         queue.CoverChanged+=covers.Prefer;
+        queue.TransmittingEdit=()=>parallelEdit is {State:"transmitting"} run?run.Row:null;
+        queue.DeferredEdits=uid=>trafficDeferred.Where(x=>x.Key.Owner==uid&&x.Value>DateTimeOffset.UtcNow)
+            .Select(x=>x.Key.Aid).ToHashSet();
         queue.PrioritySaved+=dispatch=>flowOwner?.SyncPostingPriority(dispatch);
         Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/CreatorTheme.xaml",UriKind.Relative)});
         FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;UseLayoutRounding=true;
@@ -113,14 +120,18 @@ public sealed partial class CreatorWorkspace:UserControl {
             Content=child==home?child:CreatorVisual.Card(child,2),Padding=new Thickness(10,6,10,7)});
         Tab("排片与投稿",home);Tab("稿件与合集",library);Tab("详情与名单对照",map);
         library.DeleteRequested+=async row=>await RequestRemoval(row);
+        library.ReadProcessing=ReadCreatorProcessing;
         repairs.Navigate+=LocateArchive;
         Tab("补档与复核",new TabControl{Name="RepairViews",Items={
             new TabItem{Header="补档对照",Content=repairs,Padding=new Thickness(12,6,12,6)},
-            new TabItem{Header="锁定与退回 · 原片核对",Content=repairPlan,Padding=new Thickness(12,6,12,6)}
+            new TabItem{Header="锁定与退回 · 原片核对",Content=repairPlan,Padding=new Thickness(12,6,12,6)},
+            new TabItem{Header="旧稿清理",Content=BuildReplacementCleanup(),Padding=new Thickness(12,6,12,6)}
         }});
         Tab("回执与核序",BuildJournal());
         Tab("审核与修订",ReviewTab());
         notes.NavigateRequested+=LocateArchive;
+        notes.CurrentReceipts=uid=>uid>0&&client?.Account?.Uid==uid&&journalUid==uid?
+            receiptRows.Take(localReceiptCount):[];
         Tab("手工记录",notes);
         Tab("旧回执核对",olderReceipts);
         Tab("合集核序",existingOrder);
@@ -160,12 +171,12 @@ public sealed partial class CreatorWorkspace:UserControl {
             if(slot==null&&!waitingForFlow&&!controlling&&CanConnectManually())await Run(Refresh);
         };
         timer.Tick+=async(_,_)=>{
-            if(slot==null&&!CreatorProfile.Paused&&running==null&&!waitingForFlow&&!controlling&&client?.Account!=null)
+            if(slot==null&&reconnectAt==null&&!CreatorProfile.Paused&&running==null&&!waitingForFlow&&!controlling&&client?.Account!=null)
                 await Run(Refresh);
         };
         submit.Click+=async(_,_)=>await Run(Upload);
         leave.Click+=(_,_)=>Logout();
-        cancel.Click+=(_,_)=>{if(slot!=null||waitingForFlow)CancelAutomation();running?.Cancel();};
+        cancel.Click+=(_,_)=>{RevokeInterruptedFlow();if(slot!=null||waitingForFlow||startRequested)CancelAutomation();running?.Cancel();};
         open.Click+=(_,_)=>new CreatorOpenWindow{Owner=Window.GetWindow(this)}.ShowDialog();
         queue.Picked+=item=>inspection=Inspect(item);
         rights.SelectionChanged+=(_,_)=>{origin.Visibility=rights.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;Controls();};
@@ -187,6 +198,7 @@ public sealed partial class CreatorWorkspace:UserControl {
     internal Task BeginLogin(){
         tabs.SelectedIndex=0;
         if(client?.Account!=null||!CanConnectManually())return Task.CompletedTask;
+        RevokeInterruptedFlow();
         return CreatorProfile.Exists?Run(Restore):Run(Login);
     }
     internal void EndSession(){
@@ -218,7 +230,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         queue.IsEnabled=true;queue.ConfigurationLocked=!idle||slot!=null||controlling||waitingForFlow;queue.UpdateLiveControls();
         var item=queue.Current;
         var original=rights.SelectedIndex==0;
-        var block=CreatorProfile.Paused?"平台要求暂停，暂不提交。":!logged?"等待登录。":
+        var block=CreatorProfile.Paused?"已暂停自动操作，暂不提交。":VerificationPending?VerificationLabel:!logged?"等待登录。":
             CurrentQuota is {} due?QuotaLabel(due):
             client!.SubmissionBlock(item,tid.SelectedItem as NativeCategory,item==null?null:media.Verified(item),original,origin.Text.Trim());
         var submitContent=original?"确认自制及发布权，公开投稿 1 条":"确认转载授权，公开投稿 1 条";
@@ -287,10 +299,20 @@ public sealed partial class CreatorWorkspace:UserControl {
         catch(UploadQuotaWaitException hold)when(!closed&&client?.Account?.Uid==hold.Uid&&!cts.IsCancellationRequested){
             MarkQuota(hold.Uid,hold.Until);
             status.Text=result.Text=QuotaLabel(hold.Until);
-            if(slot is not null)Disarm("held",status.Text);
+            if(slot is {Continuous:true} permit&&client.Account is {} user)
+                WaitForQuota(permit,user,hold.Until);
+            else if(slot is not null)Disarm("held",status.Text);
             ok=true;
         }
         catch(Exception ex){
+            // Some posting-only refusals arrive during a directory read,
+            // outside TryAutoSubmit. They carry the generic pause flag too.
+            if(!closed&&!cts.IsCancellationRequested&&client?.Account is {} owner&&slot is {Continuous:true} grant&&
+                IsPostingOnlyLimit(ex)&&HoldPostingOnly(grant,owner,ex)){
+                ok=true;
+                return;
+            }
+            if(!cts.IsCancellationRequested&&WaitForPlatform(ex)){ok=true;return;}
             if(ScheduleReconnect(job,ex,cts.Token))return;
             if(!cts.IsCancellationRequested)RecordIssue(ex);
             if(slot!=null)Disarm("held","工作台操作中断，已停止自动投稿。");
@@ -343,8 +365,12 @@ public sealed partial class CreatorWorkspace:UserControl {
                         ClearJournal();
                         journalStatus.Text=status.Text=message;
                     }
+                    if(ok&&VerificationPending&&slot is {Continuous:true})KeepVerificationWait();
                     if(ok){
-                        if(NextReadAt is {} due&&slot!=null)ScheduleDirectoryRetry(due);
+                        if(slot!=null){
+                            if(renderReady&&retryDirectoryAt==null)ScheduleDirectoryRetry(DateTimeOffset.UtcNow.AddSeconds(1));
+                            else if(NextReadAt is {} due)ScheduleDirectoryRetry(due);
+                        }
                         timer.Start();
                     }
                 }
@@ -352,6 +378,7 @@ public sealed partial class CreatorWorkspace:UserControl {
                 // The shell can request the continuous flow before this read-only
                 // restore/sync finishes. Continue that request after the workspace
                 // is idle instead of requiring a second click in the posting page.
+                if(ok&&!VerificationPending&&(job==Restore||job==ReadOnlySync)&&slot==null)await ResumeInterruptedFlow();
                 ScheduleRequestedWorkflow();
             }
         }
@@ -361,18 +388,37 @@ public sealed partial class CreatorWorkspace:UserControl {
         using var db=new Store(RuntimePaths.Database);
         var records=db.NativePosts(user.Uid);
         receiptCount=records.Length;
-        var views=records.Select(r=>NativeReceiptView.From(r,client.Directory)).ToArray();
+        var observed=client.ObservedDirectory;
+        var missing=observed!=null&&NativeRepairPlan.Complete(observed)?
+            db.MissingReceiptDiagnostics(user.Uid).ToDictionary(m=>m.Aid):null;
+        WorkNames? names=null;
+        var views=records.Select(r=>{
+            var view=NativeReceiptView.From(r,observed);
+            if(view.Online=="等待回查"&&missing?.GetValueOrDefault(r.Aid) is {} info&&observed!=null&&
+               !observed.Videos.Any(v=>v.Bvid==r.Bvid)&&!observed.Seasons.Any(s=>s.Members.Contains(r.Aid)))
+                view=view with{Online=info.Evidence?.Deleted==true?
+                    info.Result!="Protected"?"已删除 · 待核补投":info.Evidence.Reasons.Any(r=>r.Code is
+                        "CopyrightMention" or "CopyrightRestriction" or "RightsComplaint" or "AuthorizationRequired")?
+                        "已删除 · 版权待核":"已删除 · 受限待核":
+                    info.Result=="Protected"?"原稿受限待核":"缺失待回查",
+                    Message=info.Message+(info.Checked is {} at?$" · {at.ToLocalTime():MM-dd HH:mm} 核对":"")};
+            if(view.Collection!="待核对"&&view.Collection!=r.Collection.ToString()&&!string.IsNullOrWhiteSpace(view.Collection))return view;
+            // The local name is a navigation hint only. Never claim remote membership from a binding.
+            names??=CreatorLabels.Names(db);
+            var title=names.Resolve(r.Collection.ToString());
+            return view with{Collection=title=="未匹配番名"?"待确认合集":title+"（待确认）"};
+        }).ToArray();
         if(lastAccepted is {} prior&&views.FirstOrDefault(v=>v.Aid==prior.Aid&&v.Bvid==prior.Bvid) is {} view){
             lastAccepted=view;
             if(result.Text.StartsWith("平台已受理 ·",StringComparison.Ordinal))
                 result.Text=$"平台已受理 · {view.Online}\n{view.Title}\nav{view.Aid} / {view.Bvid}";
             if(queue.Current==null&&view.Online!="等待回查")queue.ShowReceipt(view);
         }
-        timer.Interval=TimeSpan.FromMinutes(records.Zip(views).Any(x=>CanFollow(x.First.Aid,x.First.Collection)&&
+        timer.Interval=TimeSpan.FromMinutes(records.Zip(views).Any(x=>CanFollow(x.First.Aid,x.First.Collection,x.First.Episode)&&
             x.Second.Online is not ("退回" or "锁定" or "仅自见" or "身份待核")&&
             x.First.Stage is "已受理" or "等待排序" or "入集待核" or "排序待核")?5:30);
         // Trial rows are for display only, outside the follow, retry and scheduling inputs.
-        var rows=views.Concat(SeasonTrialReceipts.Read(user.Uid,client.Directory)).ToArray();
+        var rows=views.Concat(SeasonTrialReceipts.Read(user.Uid,observed)).ToArray();
         BindJournal(user.Uid,rows,views.Length);
         UpdateMembershipAudit();
     }
@@ -390,6 +436,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         sign.Content="扫码登录";
         loginHint.Visibility=Visibility.Visible;loginHint.Text=status.Text;
         var active=client=new NativeCreator();
+        CheckSavedWait(active);
         var watch=new Progress<NativeScan>(x=>{
             if(closed||client!=active||active.Account!=null||ct.IsCancellationRequested)return;
             status.Text=x.Message;
@@ -440,27 +487,38 @@ public sealed partial class CreatorWorkspace:UserControl {
         if(ready is {Fresh:not null}&&permit.Includes(ready)&&long.TryParse(ready.Collection,out long id)&&id>0)
             targets.Add(id);
         if(permit.IncludesLocal&&local is {Collection:>0}&&permit.OriginReady(local.Subject,DateTimeOffset.UtcNow)&&
-            permit.Approved.Contains((local.Raw.Show,local.Subject,local.Collection.ToString(System.Globalization.CultureInfo.InvariantCulture))))
+            permit.CoversFresh(local))
             targets.Add(local.Collection);
         return targets;
     }
     Task RefreshDirectory(CancellationToken ct,bool allowActions,bool starting=false)=>
         RefreshAccount(ct,allowActions,starting,false);
+    void TrackRemovalChecks(RemovedReceiptReport report,string prefix=""){
+        nextRemovalBatch=report.Remaining>0?DateTimeOffset.UtcNow.AddSeconds(5):null;
+        nextRemovalSnapshot=report.NextCheck;
+        if(report.Read==0&&report.Remaining==0&&report.NextCheck==null)return;
+        result.Text=prefix+$"原稿移除核对 · 本轮确认删除 {report.Released} 条，其中 {report.Continued} 条按原修订档次接续，"+
+            $"{report.Released-report.Continued} 条按短版排片 · 待复核 {report.Waiting} 条"+
+            (report.Remaining>0?$" · 同批尚待查询 {report.Remaining} 条":"")+
+            (report.NextCheck is {} at?$" · {at.ToLocalTime():MM-dd HH:mm:ss} 后复核完整目录":"");
+    }
     async Task RefreshAccount(CancellationToken ct,bool allowActions,bool starting,bool afterRender,bool readOnlyLogin=false){
         step=new("同步账号稿件和合集");
         var active=client!;var user=active.Account!;
+        if(starting&&allowActions&&!readOnlyLogin&&slot is {Continuous:true} startGrant)
+            CheckInterruptedTransfers(active,user,startGrant,ct);
         var previous=recentlyChecked;
         recentlyChecked=null;
         var elapsed=DateTimeOffset.UtcNow-checkedAt;
         long target=0;
         HashSet<long>? receipts=null;
-        if(starting&&slot is {Continuous:true} permit&&approvedRestores.Count==0&&acceptedThisSession.Count==0&&
+        if(starting&&!fullReadRequired&&slot is {Continuous:true} permit&&approvedRestores.Count==0&&acceptedThisSession.Count==0&&
             previous!=null&&ReferenceEquals(previous,active.Directory)&&elapsed>=TimeSpan.Zero&&elapsed<=TimeSpan.FromMinutes(2)){
             var targets=StartTargets(permit,queue.Current,queue.NextLocal);
             if(targets.Count>0&&targets.All(id=>previous.Seasons.Any(s=>s.Id==id&&s.Complete&&s.State==0))){
                 using var db=new Store(RuntimePaths.Database);
                 var records=db.NativePosts(user.Uid);
-                if(!records.Any(p=>p.Stage=="未提交，待复核")){
+                if(!records.Any(p=>p.Aid<=0||p.Stage=="未提交，待复核")){
                     target=targets.First();
                     receipts=records.Select(x=>x.Collection).ToHashSet();
                     receipts.UnionWith(targets);
@@ -488,6 +546,8 @@ public sealed partial class CreatorWorkspace:UserControl {
             ct.ThrowIfCancellationRequested();
             if(active!=client||active.Account!=user||!ReferenceEquals(active.Directory,data))
                 throw new InvalidDataException("账号或目录已变化，停止本次核对。");
+            if(VerificationPending)throw NativeCreator.Verification(0,verification.Until);
+            if(verification!=default)PersistVerification(default);
             retryDirectoryAt=null;directoryFailures=deferredTransferEpisode=0;
             ResetFocusedReviews();
             // A completed refresh consumes its due time even if the GPU is
@@ -496,7 +556,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         }
         catch(Exception ex)when((allowActions||afterRender)&&slot is {Continuous:true}&&!ct.IsCancellationRequested&&
             active==client&&active.Account==user&&!NativeCreator.RequiresPause(ex)&&!NativeCreator.NeedsLogin(ex)&&
-            (CreatorReadRecovery.Temporary(ex)||NativeCreator.LocalProxyRefused(ex))){
+            (CreatorReadRecovery.Temporary(ex)||NativeCreator.LocalProxyRefused(ex)||TransientCollectionRead(ex))){
             autoState="waiting";
             summary.Text="目录同步未完成，已保留原有回执，暂不投稿。";
             library.SetDirectory(null);
@@ -514,9 +574,16 @@ public sealed partial class CreatorWorkspace:UserControl {
         ct.ThrowIfCancellationRequested();
         step=new("核对审核回执与分区");
         int recovered;
+        RemovedReceiptReport retired=default;
         using(var reviewStore=new Store(RuntimePaths.Database)){
             MarkQuota(user.Uid,reviewStore.UploadQuotaUntil(user.Uid,DateTimeOffset.UtcNow));
             recovered=reviewStore.RecoverUnsubmitted(active,user.Uid,data,slot);
+            nextPartSnapshot=reviewStore.NextPartRecheck(user.Uid,data.Captured);
+            if(!readOnlyLogin&&slot is {Continuous:true} runningGrant&&!CreatorProfile.Paused){
+                retired=await reviewStore.RecoverDeletedReceiptsAsync(active,user.Uid,data,runningGrant,ct);
+                ct.ThrowIfCancellationRequested();
+                if(closed||client!=active||active.Account!=user||!ReferenceEquals(active.Directory,data)||slot!=runningGrant)return;
+            }
             reviewStore.ObserveReviews(user.Uid,data);
             slot?.DropStoppedShows(reviewStore,user.Uid,DateTimeOffset.UtcNow);
             reviewStore.IndexPublished(this,user.Uid,data);
@@ -530,7 +597,9 @@ public sealed partial class CreatorWorkspace:UserControl {
             categoryHint.Text=active.CategoryStatus;
         }finally{assigning=false;}
         ShowData();UpdateJournal();
-        if(recovered>0)result.Text=$"已完整核对账号，{recovered} 条中断任务尚未提交，已解除占位并重新检查排片条件。";
+        if(recovered>0)result.Text=$"已核对账号目录，{recovered} 条提交前中断或明确被拒的占位已释放，按当前名单重新排片。";
+        if(!readOnlyLogin&&slot is {Continuous:true})
+            TrackRemovalChecks(retired,recovered>0?result.Text+" ":"");
         step=new("核对历史稿件和本地原片");
         status.Text="正在核对历史公开记录与本地原片…";
         var localRepairs=await RepairPlanAsync(user.Uid,data,ct);
@@ -540,7 +609,12 @@ public sealed partial class CreatorWorkspace:UserControl {
         try{
             string root=RuntimePaths.TestDirectory is {} lab?Path.Combine(lab,"CreatorReports"):
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji","CreatorReports");
-            await NativeArchiveHistory.SaveChangedAsync(root,user.Uid,data,ct);
+            string? changes=null;
+            await NativeArchiveHistory.SaveChangedAsync(root,user.Uid,data,ct,value=>changes=value);
+            if(changes!=null){
+                using var journal=new Store(RuntimePaths.Database);
+                journal.NoteDirectoryChanges(changes);
+            }
         }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){summary.Text+=" · 历史未写入";}
         ct.ThrowIfCancellationRequested();
         step=new("回读投稿回执与合集顺序");
@@ -556,6 +630,16 @@ public sealed partial class CreatorWorkspace:UserControl {
             checkedAt=DateTimeOffset.UtcNow;
         }
         status.Text="已同步 · "+DateTime.Now.ToString("HH:mm:ss")+" · 关闭工作台将停止自动回查。";
+    }
+
+    // Bilibili occasionally rejects one collection/member page with a transient
+    // 21107 response while the account directory is otherwise usable. Treat that
+    // read as a retryable directory refresh, not as a global workflow failure.
+    static bool TransientCollectionRead(Exception error){
+        for(var current=error;current!=null;current=current.InnerException){
+            if(NativeCreator.ResponseCode(current)==21107)return true;
+        }
+        return false;
     }
     async Task Inspect(CreatorQueueItem? item){
         long request=++version;
@@ -579,7 +663,10 @@ public sealed partial class CreatorWorkspace:UserControl {
         else if(media.Verified(item) is {} proof)covers.LoadVideo(item.File,proof,item.Fresh?.Local?.Raw.Path);
         Controls();
     }
-    async Task<NativePost> Upload(CancellationToken ct){
+    string splitRendering="",splitUploading="";
+    Task<NativePost> Upload(CancellationToken ct)=>UploadPrepared(ct,null);
+    async Task<NativePost> UploadPrepared(CancellationToken ct,PreparedSeriesParts? prepared){
+        splitRendering=splitUploading="";
         recentlyChecked=null;
         lastAccepted=null;
         bool standalone=slot is not {Continuous:true};
@@ -595,11 +682,22 @@ public sealed partial class CreatorWorkspace:UserControl {
         var uploadItem=row;
         if(slot is {Continuous:true} permit&&row.Fresh!=null){
             EpisodeSplit? split;
-            using(var plan=new Store(RuntimePaths.Database))split=plan.SeriesSplitFor(user.Uid,row);
+            using(var plan=new Store(RuntimePaths.Database)){
+                split=plan.SeriesSplitFor(user.Uid,row);
+                var live=SeriesPartRequest.For(plan,user.Uid,row);
+                if(prepared!=null||live!=null){
+                    if(prepared==null||live==null||!prepared.Request.Same(live)||!prepared.Current(plan)||split!=live.Recipe)
+                        throw new InvalidDataException("分 P 预制名单已变化，未继续投稿。");
+                }
+            }
+            if(row.Fresh.Local?.HeldSplit!=null&&split==null)
+                throw new InvalidDataException("指定的单集分 P 方案已变化，不会改投普通整集。");
             if(split!=null){
                 step=new("核对分 P 原片并 GPU 出片",row.Fresh.Subject,row.Episode);
+                splitRendering=prepared==null?row.Title+" · 正在核对分 P 原片":"";
                 IProgress<string> splitProgress=new Progress<string>(message=>{
-                    if(!closed&&running?.Token==ct){status.Text=message;flowHint.Text=message;}
+                    if(!closed&&running?.Token==ct&&splitRendering.Length!=0)
+                        status.Text=flowHint.Text=splitRendering=row.Title+" · "+message;
                 });
                 void Guard(){
                     ct.ThrowIfCancellationRequested();
@@ -608,26 +706,37 @@ public sealed partial class CreatorWorkspace:UserControl {
                        current.SeriesSplitFor(user.Uid,row)!=split)
                         throw new InvalidOperationException("分 P 期间投稿授权、Bangumi 范围或保存方案已变化。");
                 }
-                var parts=await NativePartRender.RenderFreshAsync(RuntimePaths.Database,user.Uid,row,split,
-                    splitProgress,ct,Guard);
+                EpisodePart[] parts;
+                try{
+                    parts=prepared?.Parts??await NativePartRender.RenderFreshAsync(RuntimePaths.Database,user.Uid,row,split,splitProgress,ct,Guard);
+                }finally{splitRendering="";}
                 using var bind=new Store(RuntimePaths.Database);
-                uploadItem=permit.BindSeriesParts(bind,user.Uid,row,split,parts);
-                digest=NativePartUpload.ReceiptDigest(uploadItem)??throw new InvalidDataException("分 P 首集指纹缺失。");
+                uploadItem=permit.BindSeriesParts(bind,user.Uid,row,split,parts,prepared?.Request.Token);
+                digest=NativePartUpload.ReceiptDigest(uploadItem)??throw new InvalidDataException("分 P 首段指纹缺失。");
+                // The cover panel keys its selection by file AND digest. The bound
+                // P1 is no longer the queue input, so sample the actual submitted file.
+                covers.LoadVideo(uploadItem.File,digest);
             }
         }
         var submission=slot is {Continuous:true} grant?uploadItem with{ContinuousReview=(grant,grant.AcceptedThisRun)}:uploadItem;
+        if(submission.ContinuousReview!=null&&row.Fresh is {} source&&active.Directory is {} snapshot&&
+           DateTimeOffset.UtcNow-snapshot.Captured>TimeSpan.FromMinutes(40)&&long.TryParse(row.Collection,out var seasonId))
+            throw new PreSubmitInterruption(user.Uid,seasonId,source.Subject,row.Episode,digest,null,
+                new ArchiveRefreshRequiredException(context:"准备成片时目录已过期"));
         var command=active.PrepareSubmission(submission,category,digest,rights.SelectedIndex==0,origin.Text.Trim());
         var jpeg=await covers.SelectedAsync(uploadItem.File,digest,ct);
         if(slot is {Continuous:true}&&jpeg==null)throw new InvalidDataException("自动抽帧未取得视频封面，未上传。");
         var transfer=System.Diagnostics.Stopwatch.StartNew();
-        bool signalled=false;
+        bool signalled=false,transferClosed=false;
         var report=new Progress<NativeProgress>(x=>{
-            if(closed||running?.Token!=ct)return;
+            if(transferClosed||closed||running?.Token!=ct)return;
+            if(uploadItem.Parts!=null)splitUploading=x.Step;
             status.Text=x.Step;
             if(x.Total>0){
                 if(!signalled&&x.Bytes>0&&slot is {Continuous:true} permit&&autoState=="transferring"){
                     signalled=true;
                     BeginParallelReview(permit,user,row);
+                    BeginParallelEdit(permit,user,row);
                 }
                 bar.IsIndeterminate=false;bar.Value=(double)x.Bytes/x.Total;
                 var speed=x.Bytes/Math.Max(.01,transfer.Elapsed.TotalSeconds);
@@ -640,22 +749,27 @@ public sealed partial class CreatorWorkspace:UserControl {
         result.Text="正在重新核对指纹、账号和名单…";
         step=new("传输与平台提交，先查回执",row.Fresh?.Subject??0,row.Episode);
         try{
-            Task<NativePost> StartTransfer(CancellationToken token)=>
-                Task.Run(()=>command.SubmitAsync(RuntimePaths.Database,report,token,jpeg),token);
+            Task<NativePost> StartTransfer(CancellationToken token){
+                token.ThrowIfCancellationRequested();
+                prepared?.HandOff();
+                return Task.Run(()=>command.SubmitAsync(RuntimePaths.Database,report,token,jpeg),token);
+            }
             var post=submission.ContinuousReview is {} run
                 ?await TransferWithReviews(active,user,run.Grant,row,StartTransfer,ct)
                 :await StartTransfer(ct);
             acceptedThisSession.Add(post.Aid);
             if(standalone)standaloneAccepted.Add(post.Aid);
             lastAccepted=NativeReceiptView.From(post,active.Directory);
-            result.Text=$"平台已受理 · av{post.Aid} / {post.Bvid} · 等待审核与公开回查。";
+            result.Text=$"平台已受理 · 等待审核与公开回查\n{post.Title}\nav{post.Aid} / {post.Bvid}";
             status.Text="已记录回执，不重复投稿。";
             return post;
         }catch(PreSubmitInterruption ex){result.Text=ex.Message+" 请同步全部，核对目录后再排片。";throw;}
         catch(EpisodeSynopsisException ex){result.Text=ex.Message;throw;}
         catch{result.Text="没有确认受理。请查看回执与账号稿件，不自动重投。";throw;}
         finally{
-            queue.BeginRecheck();
+            transferClosed=true;
+            splitUploading="";
+            await queue.BeginTargetedRecheck();
             if(lastAccepted!=null)queue.ShowReceipt(lastAccepted);
         }
     }

@@ -46,6 +46,28 @@ RuntimePaths.TestDirectory=root;
 var path=Path.Combine(root,"mock.db");
 var now=new DateTimeOffset(2026,12,31,23,59,55,TimeSpan.FromHours(8)).AddTicks(1123);
 var due=now.ToUniversalTime().AddDays(1);
+var january=new DateTimeOffset(2027,1,1,8,30,0,TimeSpan.FromHours(8)).ToUniversalTime();
+foreach(var phrase in new[]{"明日 08:30 后再试。","明天8点30分恢复投稿","次日北京时间08：30起可上传",
+    "2027年1月1日8时30分再试","北京时间 2027-01-01 08:30:00 后重试","2027/1/1 08:30 投稿额度重置"}){
+    var retry=NativeCreator.DailyRetryAt("今日投稿次数已达上限，请于"+phrase,now);
+    Check(retry==january&&retry.Value.Offset==TimeSpan.Zero,"明确时刻按北京时间跨年 "+phrase);
+}
+Check(NativeCreator.DailyRetryAt("每日投稿次数已达上限，明天0点恢复",now)==january.AddHours(-8.5)&&
+    NativeCreator.DailyRetryAt("每日投稿次数已达上限，明天8:30:17再试",now)==january.AddSeconds(17),
+    "明确午夜与精确秒均保留，不依赖本机时区");
+foreach(var phrase in new[]{"明天再试","08:00后再试","今日20:00再试","明天24:00再试","明天08:60再试",
+    "明天8点到明天12点再试","明天8点后不可上传","预计明日9点恢复","UTC 明天08:00后再试","2027-02-30 09:00后再试",
+    "明天8:00之前","今日10:00或明天11点后重试","请明天8点核对账号","明天10点继续验证"})
+    Check(NativeCreator.DailyRetryAt("今日投稿次数已达上限，"+phrase,now)==null,"不推断不确定时间 "+phrase);
+var live=DateTimeOffset.UtcNow;
+var local=live.ToOffset(TimeSpan.FromHours(8));
+var exact=new DateTimeOffset(local.Year,local.Month,local.Day,local.Hour,local.Minute,0,local.Offset).AddHours(2);
+Exception Timed(DateTimeOffset instant,int code=-400)=>Failure(code,
+    FormattableString.Invariant($"今日投稿次数已达上限，请于北京时间 {instant:yyyy-MM-dd HH:mm:ss} 后再试。"),true);
+var shortWait=Timed(exact);
+Check(NativeCreator.QuotaDeadline(shortWait)==exact&&NativeCreator.QuotaDeadline(Timed(exact,137022))==null&&
+    NativeCreator.QuotaDeadline(Timed(exact,-101))==null&&NativeCreator.QuotaDeadline(Timed(exact,-412))==null&&
+    NativeCreator.QuotaDeadline(new IOException(shortWait.Message))==null,"只从平台真实日限分类提取时刻");
 try{
     using(var db=new Store(path)){
         using var observer=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
@@ -68,10 +90,17 @@ try{
             Number("PRAGMA data_version")==version,"重复回报不写入、不延长");
         Check(db.UploadQuotaUntil(12,now)==null&&db.StartUploadQuota(12,now.AddHours(3))==due.AddHours(3),"跨账号隔离");
         Check(db.Control()==control,"不改队列运行权限或代次");
+        Check(db.StartUploadQuota(45,live,shortWait)==exact&&db.StartUploadQuota(45,live)==exact&&
+            db.StartUploadQuota(45,live,Timed(exact.AddHours(-1)))==exact&&db.SubmissionFrequencyUntil(45,live)==null,
+            "明确时刻优先于固定退避，重复回报和较早时刻不覆盖");
+        Check(db.StartUploadQuota(46,live)==live.AddDays(1)&&
+            db.StartUploadQuota(46,live,Timed(exact.AddDays(1)))==exact.AddDays(1),"更晚明确时刻延长已有退避");
     }
     SqliteConnection.ClearAllPools();
     using(var db=new Store(path)){
         Check(db.UploadQuotaUntil(11,due.AddTicks(-1))==due,"重开后到期前一刻仍阻止");
+        Check(db.UploadQuotaUntil(45,exact.AddTicks(-1))==exact&&db.UploadQuotaUntil(45,exact)==null&&
+            db.UploadQuotaUntil(46,exact)==exact.AddDays(1),"重启后定点到期且不同账号互不影响");
         Check(db.UploadQuotaUntil(11,due)==null&&db.UploadQuotaUntil(12,due)==due.AddHours(3),"准时到期且不影响其他账号");
         Check(db.StartUploadQuota(11,due)==due.AddHours(24),"到期后再次收到明确拒绝才开始新一轮");
     }

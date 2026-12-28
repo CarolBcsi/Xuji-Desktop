@@ -8,14 +8,15 @@ namespace Xuji.Core;
 public static class ContinuitySampler {
     public static async Task Run(string database,CancellationToken token){
         try{
+            using var poll=new Store.WorkerPoll(database);
             while(!token.IsCancellationRequested){
                 try{
-                    using var store=new Store(database);
-                    var state=store.Control();
+                    var store=poll.Next(out var state);
                     if(state.Intent=="simulation"&&!token.IsCancellationRequested)
                         store.SampleContinuity(DateTimeOffset.UtcNow,state.Generation);
                 }catch(Exception ex)when(ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or InvalidDataException){
                     // Never insert a synthetic success for missed samples.
+                    poll.Reset();
                     System.Diagnostics.Trace.TraceWarning("Continuity unavailable: {0}",ex.GetType().Name);
                 }
                 await Task.Delay(800,token);

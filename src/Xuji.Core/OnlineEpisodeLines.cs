@@ -49,8 +49,8 @@ public sealed partial class Store {
         string anchor,int offset,string revision,EditionRule rule){
         var candidates=PlaybackLineBlocklist.Filter(pack).Lines
             .Select(line=>(Line:line,Mark:PlaybackMark(hit,line.Name)))
-            .Where(x=>CanWatch(x.Mark)&&rule.Accepts(x.Mark))
-            .OrderBy(x=>WatchRank(x.Mark)).ThenByDescending(x=>x.Line.Name==anchor)
+            .Where(x=>CanStageLine(hit.Source,x.Mark)&&rule.Accepts(x.Mark))
+            .OrderBy(x=>InspectionRank(x.Mark)).ThenByDescending(x=>x.Line.Name==anchor)
             .ThenByDescending(x=>x.Line.Episodes.Length).ToArray();
         var pinned=PinnedEpisodeLines(hit,revision);
         var chosen=new Dictionary<int,string>();

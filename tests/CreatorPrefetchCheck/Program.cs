@@ -93,9 +93,19 @@ Check(disappeared.NeedsFullSync&&!client.AdoptPrefetch(disappeared,ct)&&Referenc
 var limited=current with{Videos=current.Videos.Select(v=>v.Aid==102?v with{Reason="稿件流量受影响"}:v).ToArray()};
 Set(nameof(NativeCreator.Directory),limited);
 fixture.Mode="";
-var conflict=await client.PrefetchDirectoryAsync(limited,99,new HashSet<long>(),[Fixture.Post(102)],null,ct);
-Check(conflict.NeedsFullSync&&!client.AdoptPrefetch(conflict,ct)&&ReferenceEquals(client.Directory,limited)&&
-    conflict.Directory.Videos[0].Reason=="稿件流量受影响","目录已有限流而单稿显示开放浏览，不能单凭详情解除限流");
+var conflict=await client.PrefetchDirectoryAsync(limited,99,new HashSet<long>{71},[Fixture.Post(102)],null,ct);
+Check(!conflict.NeedsFullSync&&conflict.CheckedGroup(71)&&conflict.CheckedAids.SequenceEqual([102L])&&
+    conflict.Directory.Videos[0].Reason=="稿件流量受影响"&&client.AdoptPrefetch(conflict,ct)&&
+    client.Directory!.Captured==limited.Captured&&client.Directory.Videos[0].Reason=="稿件流量受影响"&&
+    client.Details.Single(v=>v.Aid==102).Status=="稿件流量受影响"&&fixture.Lists==0,
+    "已核实本人公开单稿可定点回查合集，保留目录和详情的限流提示，不提前全量刷新");
+Set(nameof(NativeCreator.Directory),limited);
+foreach(var mode in new[]{"bad-title","bad-review","sensitive"}){
+    fixture.Mode=mode;
+    var unsafeChange=await client.PrefetchDirectoryAsync(limited,99,new HashSet<long>{71},[Fixture.Post(102)],null,ct);
+    Check(unsafeChange.NeedsFullSync&&!client.AdoptPrefetch(unsafeChange,ct)&&ReferenceEquals(client.Directory,limited),
+        mode+" 限流后身份、审核状态或敏感说明不符，仍需完整回查");
+}
 Set(nameof(NativeCreator.Directory),current);
 foreach(var mode in new[]{"bad-mid","bad-status","bad-state"}){
     var fresh=await Read(mode,103,true);
@@ -150,6 +160,8 @@ changed=await Read("");
 Set(nameof(NativeCreator.Account),new NativeIdentity(100,"changed"));
 try{client.AdoptPrefetch(changed,ct);throw new Exception("跨账号接收");}
 catch(InvalidDataException e)when(NativeCreator.NeedsLogin(e)){Check(ReferenceEquals(current,client.Directory),"账号切换后禁止接收");}
+await TrafficPrefetchTests.Run(Check);
+Console.WriteLine($"TOTAL {count} checks passed");
 
 sealed class Fixture:HttpMessageHandler {
     internal TaskCompletionSource Sending=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -189,7 +201,7 @@ sealed class Fixture:HttpMessageHandler {
                 return Reply(new{OK=1});
             }
             if(request.Method!=HttpMethod.Post)throw new Exception("意外传输请求");
-            return uri.Query.StartsWith("?uploads&")?Reply(new{upload_id="offline"}):Reply(new{OK=1});
+            return uri.Query.StartsWith("?uploads=&output=json&")?Reply(new{upload_id="offline"}):Reply(new{OK=1});
         }
         if(request.Method!=HttpMethod.Get||request.Content!=null)throw new Exception("不允许写平台");
         if(uri.AbsolutePath=="/x/web-interface/nav")Identities++;
@@ -206,7 +218,7 @@ sealed class Fixture:HttpMessageHandler {
                 title=Mode=="bad-title"?"不同稿件":Title(aid),
                 state=Mode=="bad-state"?(int?)null:Mode=="deleted"?-100:aid==101?-2:0,
                 state_desc=Mode=="bad-status"?" ":Mode=="deleted"?"已删除":aid==101?"审核退回":"开放浏览",
-                is_auditing=Mode=="bad-review"?1:0,reject_reason=Mode=="same-reason"?"开放浏览":aid==101?"说明":"",audit=new{reason=aid==101?"补充":""}
+                is_auditing=Mode=="bad-review"?1:0,reject_reason=Mode=="sensitive"?"账号操作受限":Mode=="same-reason"?"开放浏览":aid==101?"说明":"",audit=new{reason=aid==101?"补充":""}
             },videos=new[]{new{cid=12}}}});
         }
         if(uri.AbsolutePath=="/x2/creative/web/season"&&Mode=="member-pause")return Reply(new{code=-412});

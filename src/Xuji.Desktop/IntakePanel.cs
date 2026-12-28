@@ -8,6 +8,11 @@ public partial class MainWindow {
         var selected=(IntakeRows.SelectedItem as IntakeJob)?.Id;
         var list=store.Intakes();
         if(IntakeRows.ItemsSource is IEnumerable<IntakeJob> prior&&prior.SequenceEqual(list))return;
+        var names=list.Count>0?WorkNames.Read(store):WorkNames.Empty;
+        var title=(System.Windows.Controls.DataGridTextColumn)IntakeRows.Columns[1];
+        title.Header="番名";
+        title.Binding=new System.Windows.Data.Binding("Show"){Mode=System.Windows.Data.BindingMode.OneWay,
+            Converter=new SourceUi.Display<string>(id=>names.ForShow(id))};
         IntakeRows.ItemsSource=list;
         if(selected!=null)IntakeRows.SelectedItem=list.FirstOrDefault(x=>x.Id==selected);
     }

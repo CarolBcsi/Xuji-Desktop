@@ -29,6 +29,16 @@ if(args is ["--replay",var left,var right,var protectedId]){
 }
 var original=Enumerable.Range(1,476).Select(i=>new DirectoryVideo(i,$"BV{i:D10}",$"其他作品 第{i}话",0,"开放浏览")).ToArray();
 var baseline=new CreatorDirectory(DateTimeOffset.UtcNow,original,[new(72,"星港",0,0,[],true)],10);
+var aged=baseline with{Captured=baseline.Captured.AddMinutes(-48)};
+var fewer=baseline with{Videos=original[1..]};
+Check(NativeCreator.SameUploadScope(aged,fewer,72)&&aged.Captured<baseline.Captured.AddMinutes(-40),
+    "只读完整目录允许无关稿件消失，未延长原工作台目录有效期");
+Check(!NativeCreator.SameUploadScope(aged,fewer with{Videos=[original[0] with{Title="不同稿件"},..original[2..]]},72)&&
+    !NativeCreator.SameUploadScope(aged,fewer with{Videos=[original[0] with{Aid=9000},..original[2..]]},72)&&
+    !NativeCreator.SameUploadScope(aged,fewer with{Seasons=[new(72,"星港",0,1,[2],true)]},72)&&
+    !NativeCreator.SameUploadScope(aged,fewer with{Pages=1},72)&&
+    !NativeCreator.SameUploadScope(aged,fewer with{Captured=aged.Captured},72),
+    "长传复核拒绝标题或身份替换、目标合集变化、缺页和过期快照");
 var reads=0;
 var guards=0;
 Task<DirectoryVideo[]> Head(DirectoryVideo[] data,NativePost[]? receipts=null,CreatorDirectory? old=null,
@@ -73,6 +83,7 @@ var queued=earlier with{Videos=[processing with{State=-30},..original[1..]]};
 reads=0;
 Check((await Head(earlier.Videos,old:queued)).Length==0&&reads==1,"无关稿件审核中 -30 转 -1 只读首屏");
 await Refuse(()=>Head(queued.Videos,old:earlier),"无关稿件审核中 -1 倒退为 -30");
+await Refuse(()=>Head([queued.Videos[0] with{State=-60,Reason="转码中"},..original[1..]],old:queued),"无回执审核中转码中必须复核");
 await Head(original,old:earlier);
 await Head([original[0] with{State=-2,Reason="退回仅自见 · 稿件中发现问题。"},..original[1..]],old:earlier);
 Check(true,"无关稿件从审核中进入正常公开或普通退回可继续");
@@ -83,8 +94,40 @@ Check(true,"无关稿件同为普通退回，单稿和列表文案有差别");
 await Refuse(()=>Head([returned,..original[1..]],old:detailOnly,pinned:[returned.Aid]),"原稿退回说明变化");
 await Refuse(()=>Head([returned with{Reason="退回仅自见 · 账号禁止投稿"},..original[1..]],old:detailOnly),"退回说明变为账号限制");
 await Refuse(()=>Head(original,old:detailOnly),"退回和公开不可视为同一状态");
+{
+    var precise=returned with{Reason="已退回 · 第 10 P 涉及身体部位裸露（如露点）"};
+    Task<DirectoryVideo[]> CheckHold(DirectoryVideo next,bool matched,bool pinned=false)=>
+        NativeCreator.RecheckArchiveHead(earlier with{Videos=[precise,..original[1..]]},
+            p=>Page([next,..original[1..]],p),()=>{},[],pinned?new HashSet<long>{precise.Aid}:new HashSet<long>(),
+            stoppedDetail:prior=>matched&&prior==precise);
+    Check((await CheckHold(returned,true)).Length==0,"其他已停集的具体原因与目录通用标签不冲掉本集传输");
+    await Refuse(()=>CheckHold(returned,false),"无独立单集停投证据");
+    await Refuse(()=>CheckHold(returned,true,true),"受保护原稿必须完整核查");
+    await Refuse(()=>CheckHold(returned with{Reason="退回仅自见 · 账号禁止投稿"},true),"新限制不能被既有单集停投掩盖");
+    await Refuse(()=>CheckHold(returned with{Bvid="BV1NN1111111"},true),"停投稿身份变化");
+}
 await Refuse(()=>Head(original,old:earlier,pinned:[processing.Aid]),"关联旧稿状态变化");
 await Refuse(()=>Head([processing,..original[1..]]),"已公开稿件倒退为审核中");
+// Observed during an ordinary upload: a different edited original in the
+// first 50 changed from traffic restriction to -6. No increase in AID count.
+{
+    var limited=original[0] with{Reason="稿件流量受影响 · 稿件中发现问题。"};
+    var revised=limited with{State=-6,Reason="修改内容待审核… · 稿件中发现问题。"};
+    Task<DirectoryVideo[]> Recheck(DirectoryVideo before,DirectoryVideo now,bool hasCid=true,bool pinned=false)=>
+        NativeCreator.RecheckArchiveHead(baseline with{Videos=[before,..original[1..]]},
+            page=>Page([now,..original[1..]],page),()=>{},[],pinned?new HashSet<long>{limited.Aid}:new HashSet<long>(),
+            _=>true,v=>hasCid&&v.Aid==limited.Aid);
+    Check((await Recheck(limited,revised)).Length==0,"另一已回读新 CID 的限流原稿修改待审，不阻塞普通投稿");
+    Check((await Recheck(revised,original[0])).Length==0,"同一异集正常开放不再中断下一稿");
+    await Refuse(()=>Recheck(limited,revised,false),"只有普通受理回执没有编辑 CID");
+    await Refuse(()=>Recheck(limited,revised,pinned:true),"本集原稿变化不放宽");
+    await Refuse(()=>Recheck(limited,revised with{Bvid="BV9999999999"}),"修改审核对应 BV 变化");
+    await Refuse(()=>Recheck(limited,revised with{Title="别的原稿"}),"修改审核标题冲突");
+    await Refuse(()=>Recheck(limited,revised with{Reason="修改内容待审核… · 需要验证"}),"修改待审核附验证要求");
+    await Refuse(()=>Recheck(limited,revised with{State=-4,Reason="已锁定"}),"修改期间锁定不可忽略");
+    await Refuse(()=>Recheck(limited with{Reason=limited.Reason+" · 版权投诉"},revised),"原状态另有权利限制");
+    await Refuse(()=>Recheck(revised,original[0] with{Reason="开放浏览 · 账号受限"}),"复审后新状态另有账号限制");
+}
 await Refuse(()=>Head([original[0] with{Reason="稿件流量受影响"},..original[1..]],old:earlier),"审核后出现流量限制");
 await Refuse(()=>Head([original[0] with{State=-2,Reason="退回仅自见 · 账号禁止投稿"},..original[1..]],old:earlier),"敏感退回");
 await Refuse(()=>Head([shown with{State=-4,Reason="已锁定"},..original],[known]),"受理稿已锁定");
@@ -115,6 +158,15 @@ try{
     var (_,first)=Take(grant,1);
     var accepted=db.AdvancePost(first,"已受理",known.Aid,known.Bvid);
     grant.Complete(db,accepted);
+    db.SetScopePaused("upload","",true);
+    var permission=typeof(NativeCreator).GetMethod("Permission",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+    bool Allowed(NativePost? row){
+        try{return permission.Invoke(null,[db,"72",1,null,grant,row])!=null;}
+        catch(System.Reflection.TargetInvocationException error)when(error.InnerException is InvalidDataException){return false;}
+    }
+    Check(Allowed(accepted)&&!Allowed(null)&&!Allowed(accepted with{Title="已改名"})&&!grant.SameScope(db,99,DateTimeOffset.UtcNow),
+        "暂停新上传只保留原授权和精确回执的入集资格，不允许新投稿或变更身份");
+    db.SetScopePaused("upload","",false);
     var (item,pending)=Take(grant,12);
     var snapshot=grant.AcceptedThisRun;
     snapshot[0]=snapshot[0] with{Title="被替换"};
@@ -137,6 +189,37 @@ try{
         Check(reads==1,index==0?"478 条中仅第 4 话由审核中转普通退回，继续上传":
             "同一合集第 1 话本轮受理后普通退回，不阻塞第 12 话");
     }
+    var transcoding=shown with{State=-60,Reason="转码中"};
+    var affected=shown with{State=0,Reason="稿件流量受影响 · 稿件中发现问题。"};
+    var reviewing=shown with{State=-1,Reason="审核中 · 稿件中发现问题。"};
+    Check(NativeReceiptView.From(accepted,baseline with{Videos=[reviewing,..original]}).Online=="审核中",
+        "账号目录 -1 状态展示为审核中，不显示状态待核");
+    Task OtherTraffic(DirectoryVideo old,DirectoryVideo next)=>NativeCreator.RecheckContinuousArchives(
+        baseline with{Videos=[old,..original]},n=>Page([next,..original],n),
+        _=>throw new Exception("异集无需读取原稿"),()=>{},db,pending,item with{ContinuousReview=(grant,grant.AcceptedThisRun)});
+    await NativeCreator.RecheckContinuousArchives(baseline,n=>Page([affected,..original],n),
+        _=>throw new Exception("异集无需读取原稿"),()=>{},db,pending,item with{ContinuousReview=(grant,grant.AcceptedThisRun)});
+    Check(true,"首屏新增本轮已受理的限流稿，仍按实际回执逐集核对");
+    await OtherTraffic(transcoding,affected);
+    await OtherTraffic(reviewing with{State=-30,Reason="审核中"},transcoding);
+    Check(true,"另集已受理且身份不变，审核中 -30 转转码中 -60 不打断当前传输");
+    await Refuse(()=>OtherTraffic(reviewing with{State=-30,Reason="审核中"},transcoding with{Reason="转码中 · 权利人投诉"}),"转码伴随投诉仍需复核");
+    Check(true,"真实回归：同合集已受理的另一集从转码转公开限流，本次提交仍可进行");
+    await OtherTraffic(reviewing,shown with{State=0,Reason="开放浏览"});
+    Check(true,"定点回读的审核中含空说明，其他集已正常开放时不打断上传");
+    foreach(var text in new[]{"等待审核","待审","稿件审核中","审核中，请耐心等待","视频正在审核中 · 稿件中发现问题。"}){
+        await OtherTraffic(reviewing with{State=-30,Reason=text},reviewing with{Reason="审核中"});
+        await OtherTraffic(reviewing with{Reason=text},reviewing with{Reason="审核中"});
+        await OtherTraffic(reviewing with{Reason=text},shown with{State=0,Reason="开放浏览"});
+        Check(true,$"异集「{text}」与列表在审或开放相容");
+    }
+    await Refuse(()=>OtherTraffic(reviewing with{Reason="等待审核 · 投稿受限"},shown with{State=0,Reason="开放浏览"}),"等待审核混有账号限制");
+    await Refuse(()=>OtherTraffic(reviewing with{Reason="视频审核中，需验证"},shown with{State=0,Reason="开放浏览"}),"未知在审说明不能通过");
+    await Refuse(()=>OtherTraffic(reviewing with{Reason="审核中 · 账号受限"},shown with{State=0,Reason="开放浏览"}),"审核中的账号限制不能忽略");
+    await Refuse(()=>OtherTraffic(fourth,fourth with{State=0,Reason=affected.Reason}),"无本地回执的其他限流稿");
+    await Refuse(()=>OtherTraffic(transcoding,affected with{Reason=affected.Reason+" · 投稿受限"}),"流量提示中混入账号限制");
+    await Refuse(()=>OtherTraffic(transcoding,affected with{Bvid=fourth.Bvid}),"同 AID 回读错误 BV");
+    await Refuse(()=>OtherTraffic(transcoding with{State=-2,Reason="退回"},affected),"旧稿退回转公开限流");
     await Refuse(()=>Verify([accepted with{Uid=88}]),"其他账号同名回执");
     await Refuse(()=>Verify([accepted with{Sha256=new string('A',64)}]),"本轮回执摘要被替换");
     await Refuse(()=>Verify([accepted],Arm()),"其他授权提供的回执");

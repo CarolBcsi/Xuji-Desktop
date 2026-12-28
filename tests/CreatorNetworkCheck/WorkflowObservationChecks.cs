@@ -37,6 +37,21 @@ static partial class Program {
         using(var legacy=JsonDocument.Parse("{\"ok\":true,\"state\":\"waiting\"}"))
             Check(projection.Invoke(null,[legacy.RootElement])==null,
                 "旧版桌面没有阶段快照时明确返回空，不虚构工作空闲或权限开放");
+        var worker=new WorkerRenderActivity(42,3,5,"星港",7,DateTimeOffset.UtcNow);
+        pane.ObserveWorkerRender(worker);
+        JsonElement RenderStage()=>Project(Snapshot()).GetProperty("stages").EnumerateArray()
+            .Single(x=>x.GetProperty("stage").GetString()=="render");
+        Check(RenderStage().GetProperty("state").GetString()=="rendering"&&
+            RenderStage().GetProperty("message").GetString()!.Contains("星港 · 第 7 话"),
+            "桌面未发起出片时，MCP 仍能看到在岗 Worker 的本轮集号");
+        Check(!(worker with{Job=6}).CompletedSince(worker)&&(worker with{Completed=4}).CompletedSince(worker)&&
+            !(worker with{Generation=43,Completed=0}).CompletedSince(worker),
+            "仅本轮新增的完工记录发出唤醒，新任务领取和换代清空不触发");
+        pane.ObserveWorkerRender(worker with{At=DateTimeOffset.UtcNow.AddMinutes(-1)});
+        Check(RenderStage().GetProperty("state").GetString()=="idle","过期的工作进程心跳不冒充实时编码");
+        pane.ObserveWorkerRender(null);
+        Check(RenderStage().GetProperty("state").GetString()=="idle"&&!Read<bool>(pane,"renderReady"),
+            "未启动全流程的后台观察不能打开投稿授权或唤醒排片");
         WorkflowIssueProjectionChecks(pane,Snapshot,Project);
         ProcessIdentityProjectionChecks(initial);
         using var fixture=new DirectoryFixture();

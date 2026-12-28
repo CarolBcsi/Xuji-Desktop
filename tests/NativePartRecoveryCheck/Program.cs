@@ -3,14 +3,15 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
-if(args.Length!=1||!Path.GetFullPath(Path.GetTempPath()).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
+if((args.Length!=1&&args is not [_,"--series" or "--edit-series" or "--fresh-series" or "--preload-series" or "--series-round" or "--series-convert" or "--series-source"])||!Path.GetFullPath(Path.GetTempPath()).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException("请指定 FFmpeg 和 E 盘隔离临时目录。");
 var root=Directory.CreateTempSubdirectory("Xuji-PartFlow-").FullName;
 MediaEngine.RejectLinks(root);
 Console.WriteLine(root);
 string Folder(string name)=>Directory.CreateDirectory(Path.Combine(root,name)).FullName;
 RuntimePaths.TestDirectory=Folder("模拟资料");
-using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+// Real NVENC work, with virtual preupload waits on the injected HTTP peers.
+using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(args is [_,"--series-source"]?8:3));
 var ct=timeout.Token;
 var ff=Path.GetFullPath(args[0]);
 int count=0;
@@ -39,9 +40,34 @@ string raw=MediaLibraryPaths.EpisodePath(folders.Download,show,2);
 string output=MediaLibraryPaths.EpisodePath(folders.Output,show,2);
 string quick=Path.Combine(Folder("拼接素材"),"快速上传.mp4");
 string tail=Path.Combine(Folder("拼接素材"),"审核.mp4");
-await Clip(raw,400);await Clip(quick,700);await Clip(tail,900);
+if(args is [_,"--series-source"]){
+    await Clip(quick,700);
+    await SeriesSourceChecks.Run(db,quick,raw,output,ff,Check,ct);
+    return;
+}
+await Clip(raw,400,args is [_,"--fresh-series" or "--series-round" or "--series-convert"]);await Clip(quick,700);await Clip(tail,900);
 var config=AutoTailSettings.Read();
 await AutoTailSettings.SaveAsync(config,config with{First=[tail]},ct);
+if(args is [_,"--series-convert"]){
+    await SeriesConversionChecks.Run(db,quick,raw,output,ff,Check,ct);
+    return;
+}
+if(args is [_,"--series-round"]){
+    await SeriesRoundChecks.Run(db,quick,raw,output,ff,Clip,Check,ct);
+    return;
+}
+if(args is [_,"--fresh-series"]){
+    await FreshSingleChecks.Run(db,folders,quick,raw,output,ff,Clip,Check,ct);
+    return;
+}
+if(args is [_,"--preload-series"]){
+    await PreloadSeriesChecks.Run(db,quick,raw,output,ff,Check,ct);
+    return;
+}
+if(args.Length==2){
+    await SeriesPartChecks.Run(db,folders,quick,tail,ff,Clip,Check,ct,args[1]=="--edit-series");
+    return;
+}
 var receipt=await LocalEpisodeRender.PrepareAsync(raw,output,ff,quick,null,ct,ct.ThrowIfCancellationRequested);
 File.WriteAllText(raw+".download.json",JsonSerializer.Serialize(new{ok=true,status="downloaded-validated",title=show,output=raw,
     playUrl="https://www.fsdm03.com/vodplay/90312-1-2.html",media=new{duration=1440}}));
@@ -64,6 +90,9 @@ var archive=Path.Combine(root,"old.mp4");
 File.Move(raw,archive);
 await Clip(raw,440,true);
 string hash=MediaEngine.Hash(raw);
+try{await db.ResumePostingHoldAsync(uid,held,directory,ct,plan);throw new Exception("只换文件不能恢复");}
+catch(InvalidDataException e){Check(e.Message.Contains("核对原片")&&db.PostingHolds(uid).Contains(held),"分 P 选择不替代本集新素材的手动核验");}
+await db.CheckPostingHoldAsync(uid,held,directory,ct);
 await db.ResumePostingHoldAsync(uid,held,directory,ct,plan);
 var active=db.NativeReviews(uid).Single();
 Check(active.Split==plan&&active.Aid==old.Aid&&active.Tail=="审核.mp4"&&active.Input?.Digest==hash,

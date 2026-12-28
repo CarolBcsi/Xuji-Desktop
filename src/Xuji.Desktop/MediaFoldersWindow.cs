@@ -48,16 +48,17 @@ internal sealed class MediaFoldersWindow:Window {
         Width=700;Height=410;MinWidth=490;MinHeight=366;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         MediaSurface.Setup(this);
-        var root=new DockPanel{Margin=new Thickness(14)};
+        var root=new DockPanel{Margin=new Thickness(14),MaxWidth=960,VerticalAlignment=VerticalAlignment.Center};
         var footer=new DockPanel{Margin=new Thickness(0,14,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var cancel=new Button{Name="CancelMediaFolders",Content=stopped?"取消":"关闭",IsCancel=true,Padding=new Thickness(16,7,16,7),Margin=new Thickness(12,0,0,0)};
         cancel.Click+=(_,_)=>Close();
         save.Click+=(_,_)=>Save();
         MediaSurface.Highlight(save);
+        save.VerticalAlignment=cancel.VerticalAlignment=VerticalAlignment.Center;
         DockPanel.SetDock(save,Dock.Right);footer.Children.Add(save);
         DockPanel.SetDock(cancel,Dock.Right);footer.Children.Add(cancel);
-        footer.Children.Add(notice);
+        footer.Children.Add(MediaSurface.Notice(notice,58));
         AutomationProperties.SetLiveSetting(notice,AutomationLiveSetting.Polite);
         var body=new StackPanel();
         root.Children.Add(MediaSurface.Card(new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}));
@@ -66,12 +67,14 @@ internal sealed class MediaFoldersWindow:Window {
             TextWrapping=TextWrapping.Wrap,Foreground=MediaSurface.Muted,FontSize=13});
         TextBox Row(string key,string label,string path){
             var box=new TextBox{Name=key+"Folder",Text=path,IsReadOnly=!stopped,Padding=new Thickness(8,7,8,7),
-                HorizontalScrollBarVisibility=ScrollBarVisibility.Hidden,VerticalContentAlignment=VerticalAlignment.Center};
+                TextWrapping=TextWrapping.Wrap,MaxLines=3,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalContentAlignment=VerticalAlignment.Center};
             box.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("Text"){Source=box});
             AutomationProperties.SetName(box,label);
             body.Children.Add(new Label{Content=label,Target=box,FontWeight=FontWeights.SemiBold,Padding=new Thickness(0,10,0,5)});
             var row=new DockPanel();
-            var browse=new Button{Name="Browse"+key,Content="选择…",IsEnabled=stopped,Padding=new Thickness(14,6,14,6),Margin=new Thickness(10,0,0,0)};
+            var browse=new Button{Name="Browse"+key,Content="选择…",IsEnabled=stopped,Padding=new Thickness(14,6,14,6),
+                Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Center};
             AutomationProperties.SetName(browse,"选择"+label);
             browse.Click+=(_,_)=>Browse(box,label);
             DockPanel.SetDock(browse,Dock.Right);row.Children.Add(browse);row.Children.Add(box);

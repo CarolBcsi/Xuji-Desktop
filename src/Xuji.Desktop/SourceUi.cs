@@ -9,6 +9,38 @@ namespace Xuji.Desktop;
 // Shared by the embedded source board and its stand-alone editors. Retain
 // native controls for focus, high contrast, narrator and automation clients.
 internal static class SourceUi {
+    // Keep the original row for selection, cancellation, sorting and receipts.
+    // The caller supplies a snapshot from its existing refresh, never a query
+    // triggered by generating a cell.
+    internal sealed class Display<T>(Func<T,string> label):IValueConverter {
+        public object Convert(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>
+            value is T item?label(item):"—";
+        public object ConvertBack(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>
+            Binding.DoNothing;
+    }
+    internal static Style ReadableCell(){
+        var style=new Style(typeof(TextBlock));
+        style.Setters.Add(new Setter(FrameworkElement.MarginProperty,new Thickness(5,3,5,3)));
+        style.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center));
+        style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
+        style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(nameof(TextBlock.Text)){
+            RelativeSource=RelativeSource.Self}));
+        return style;
+    }
+    internal static TextBlock WorkHeading(Window owner){
+        var heading=new TextBlock{FontSize=17,FontWeight=FontWeights.SemiBold,
+            TextTrimming=TextTrimming.CharacterEllipsis,Margin=new Thickness(3,0,3,4)};
+        heading.SetBinding(TextBlock.TextProperty,new Binding(nameof(Window.Title)){Source=owner});
+        heading.SetBinding(FrameworkElement.ToolTipProperty,new Binding(nameof(Window.Title)){Source=owner});
+        return heading;
+    }
+    internal static DataTemplate Option<T>(Func<T,string> caption){
+        var text=new FrameworkElementFactory(typeof(TextBlock));
+        text.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+        text.SetBinding(TextBlock.TextProperty,new Binding{Mode=BindingMode.OneWay,Converter=new Display<T>(caption)});
+        text.SetBinding(FrameworkElement.ToolTipProperty,new Binding(nameof(TextBlock.Text)){RelativeSource=RelativeSource.Self});
+        return new DataTemplate{VisualTree=text};
+    }
     static Brush Paint(byte r,byte g,byte b){
         var brush=new SolidColorBrush(Color.FromRgb(r,g,b));brush.Freeze();return brush;
     }
@@ -82,9 +114,14 @@ internal static class SourceUi {
     }
     internal static FrameworkElement Heading(string glyph,string title,UIElement? badge=null){
         var row=new DockPanel{LastChildFill=true,Margin=new Thickness(0,0,0,6)};
-        if(badge!=null){DockPanel.SetDock(badge,Dock.Right);row.Children.Add(badge);}
+        if(badge!=null){
+            DockPanel.SetDock(badge,Dock.Right);
+            row.Children.Add(badge);
+            if(badge is FrameworkElement info)
+                row.SizeChanged+=(_,e)=>info.MaxWidth=Math.Max(0,e.NewSize.Width-150);
+        }
         row.Children.Add(Icon(glyph,17));
-        row.Children.Add(new TextBlock{Text=title,Foreground=Ink,FontSize=17,FontWeight=FontWeights.SemiBold,
+        row.Children.Add(new TextBlock{Text=title,ToolTip=title,Foreground=Ink,FontSize=17,FontWeight=FontWeights.SemiBold,
             TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
         return row;
     }
@@ -95,6 +132,7 @@ internal static class SourceUi {
     };
     internal static FrameworkElement Search(TextBox box,string prompt){
         var root=new Grid{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,3,8,3)};
+        root.SetBinding(FrameworkElement.WidthProperty,new Binding(nameof(box.Width)){Source=box});
         box.Padding=new Thickness(30,5,6,5);
         box.MinHeight=32;box.VerticalContentAlignment=VerticalAlignment.Center;
         AutomationProperties.SetName(box,prompt);

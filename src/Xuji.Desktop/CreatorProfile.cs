@@ -7,7 +7,7 @@ namespace Xuji.Desktop;
 
 // The user profile is separate from the media library and from versioned app
 // directories. No secrets in the database, developer logs, backups or installer.
-internal sealed class CreatorProfile:ICreatorProfile,IDisposable {
+internal sealed partial class CreatorProfile:ICreatorProfile,IDisposable {
     const int Limit=65536;
     static readonly byte[] Purpose=Encoding.UTF8.GetBytes("Xuji.Studio.Creator.CurrentUser.v1");
     static string Folder=>RuntimePaths.TestDirectory is {} test?Path.Combine(test,"LoginTest"):
@@ -16,14 +16,17 @@ internal sealed class CreatorProfile:ICreatorProfile,IDisposable {
     static string FileName=>Path.Combine(Folder,"local.bin");
     static string PauseName=>Path.Combine(Folder,"platform.pause");
     FileStream? lease;
+    internal bool OwnsLogin=>lease is {CanRead:true,CanWrite:true};
     internal static bool Exists=>File.Exists(FileName);
     internal static bool Paused=>File.Exists(PauseName);
     internal void Pause(){
         Acquire();MediaEngine.RejectLinks(PauseName);
         if(!File.Exists(PauseName))using(File.Open(PauseName,FileMode.CreateNew,FileAccess.Write,FileShare.None)){}
+        ClearInterruptedFlow();
     }
     internal void ContinueManually(){
         Acquire();MediaEngine.RejectLinks(PauseName);
+        ClearInterruptedFlow();
         File.Delete(PauseName);
     }
     internal void Acquire(){
@@ -59,6 +62,7 @@ internal sealed class CreatorProfile:ICreatorProfile,IDisposable {
     }
     internal void Forget(){
         Acquire();MediaEngine.RejectLinks(FileName);
+        ClearInterruptedFlow();
         ArchiveRemovalWindow.ForgetSavedProfiles();
         File.Delete(FileName);
         if(File.Exists(FileName))throw new IOException();

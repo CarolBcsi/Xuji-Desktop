@@ -51,7 +51,9 @@ public static class NativeShelfTests {
             }
             hits=db.SourceCandidates(Show,1);
             Test(hits.Length==5&&hits.All(h=>h.Bound&&h.Title==Title)&&
-                hits[^1] is {Source:"AniCh",Link:"AniCh-35"},"四种搜索布局和 AniCh 解码响应按来源分别绑定，备选在后");
+                hits[0].Provider=="xfdmnext"&&hits[1] is {Source:"AniCh",Link:"AniCh-35"}&&
+                hits[2..].Select(h=>h.Provider).SequenceEqual(["七色动漫","AGE动漫","girigiri愛動漫"]),
+                "四种搜索布局和 AniCh 解码响应按来源分别绑定，稀饭、AniCh 优先");
             if(!db.StartOffline(db.Control().Generation,false))throw new InvalidOperationException("离线启动失败");
             generation=db.Control().Generation;
             foreach(var hit in hits){
@@ -78,14 +80,15 @@ public static class NativeShelfTests {
             }
             Test(Poll(at,5)&&Routes() is [{Provider:"xfdmnext",Episode:1,Original:3,Alternatives:4,Attachment:false}],
                 "重开库读取五种详情，无番薯时按稀饭优先合并同集，当日不重放");
-            foreach(var hit in hits[..^1])File.WriteAllText(FileFor(hit),Detail(hit,newer:true));
+            foreach(var hit in hits.Where(h=>h.Source!="AniCh"))File.WriteAllText(FileFor(hit),Detail(hit,newer:true));
             Test(Poll(at.AddDays(1),5)&&Routes() is [{Episode:1,Alternatives:4},{Episode:2,Original:4,Alternatives:3}]&&
                 Routes().All(x=>!x.Attachment),"次日四源追加集，备选仅保留已证实的当前集");
-            foreach(var hit in hits[..^1])File.WriteAllText(FileFor(hit),Detail(hit,foreign:true));
+            foreach(var hit in hits.Where(h=>h.Source!="AniCh"))File.WriteAllText(FileFor(hit),Detail(hit,foreign:true));
             Test(Poll(at.AddDays(2),5)&&db.ShelfSchedules().Count(x=>x.State=="待复核")==4&&
                 Routes() is [{Source:"AniCh",Episode:1,Original:3,Line:"更新集",Attachment:false,Alternatives:0}],
                 "主源同名换作品仅撤下相应路线，已核准备选仍可观察");
-            File.WriteAllText(FileFor(hits[^1]),Detail(hits[^1],newer:true));
+            var fallback=hits.Single(h=>h.Source=="AniCh");
+            File.WriteAllText(FileFor(fallback),Detail(fallback,newer:true));
             Test(Poll(at.AddDays(3),1)&&Routes().Length==0&&db.ShelfSchedules().All(x=>x.State=="待复核"),
                 "当前集替换但缺失历史基线时保留待复核，不据总集数补齐");
             Test(db.FeedObservations().Count==0&&db.MirrorJobs().Length==0&&db.Inbox().Count==0&&

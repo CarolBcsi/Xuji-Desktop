@@ -77,7 +77,8 @@ internal sealed class PlaybackLineWindow:Window {
         });
         reset.ToolTip="补回默认规则及原因，不移除其他自定义规则。";
         remove.Foreground=SourceUi.Danger;
-        form.Children.Add(new WrapPanel{Children={ActionButton("AddRule","添加",()=>Edit(true)),edit,remove,reset}});
+        form.Children.Add(new WrapPanel{Children={ActionButton("AddRule","添加",()=>Edit(true)),edit,remove,reset,
+            ActionButton("ShowInspectionHistory","线路检测记录…",()=>new PlaybackInspectionWindow(db,display){Owner=this}.ShowDialog())}});
         DockAt(SourceUi.Card(form));
         var bottom=new DockPanel{Margin=new Thickness(0,8,0,0)};
         var save=ActionButton("SaveRules","保存黑名单",()=>{

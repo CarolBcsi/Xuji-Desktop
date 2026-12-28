@@ -40,10 +40,28 @@ static class EpisodeRecovery {
         try{
             await Rejections(check);
             if(Path.GetPathRoot(home.FullName)?[0] is not ('C' or 'c'))await Cache(check);
+            await Secondary(check);
         }finally{
             RuntimePaths.TestDirectory=before;
             home.Delete(true);
         }
+    }
+    static async Task Secondary(Action<bool,string> check){
+        const string local="小队在旅途中意外发现了藏在原野的飞船。";
+        static async Task<string> Read(Func<int,HttpResponseMessage> response,string backup=local){
+            using var source=new HttpClient(new Endpoint(response));
+            return await TrackingCalendar.Synopsis(source,554779,5,default,NoTranslation,backup);
+        }
+        check(await Read(_=>Page(Row()))==Zh,"优先原始 Bangumi 单集中文");
+        check(await Read(_=>Page(Row(Ja)))==local,"有独立核验的本集中文时不先花费翻译额度");
+        check(await Read(_=>Page(Row("")))==local&&await Read(_=>Page(Row(ep:6)))==local,"相应分集无简介时只用独立核验的同集中文");
+        check(await Read(_=>Page(Row("")),"<p>网站广告</p>")==""&&await Read(_=>Page(Row("")),Ja)=="",
+            "外文和标记不冒充中文单集说明");
+        check(await Read(_=>throw new TimeoutException())==local,"首次连接超时即用本集已核验中文，不额外重查");
+        await Blocked(()=>Read(_=>Page(Row(),Row(id:1738540))));
+        await Blocked(()=>Read(_=>new HttpResponseMessage(HttpStatusCode.Forbidden)));
+        await Blocked(()=>Read(_=>Page(new{subject_id=554779,type=0,sort=17,ep=5,id=1738539})));
+        check(true,"分集身份冲突、站点拒绝或响应损坏不使用其他来源掩盖");
     }
     static async Task Cache(Action<bool,string> check){
         static HttpResponseMessage Unavailable(int n)=>new(HttpStatusCode.ServiceUnavailable);

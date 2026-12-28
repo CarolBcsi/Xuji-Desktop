@@ -16,7 +16,8 @@ public sealed class SweepAuthorWindow : Window {
     bool busy;
     public string? SavedFile{get;private set;}
 
-    readonly ComboBox source=new(){Name="SweepAuthorSource",DisplayMemberPath="Name",SelectedValuePath="Id",Width=200};
+    readonly ComboBox source=new(){Name="SweepAuthorSource",SelectedValuePath="Id",Width=200,
+        ItemTemplate=SourceUi.Option<SourceProvider>(provider=>SourceWorkspace.Friendly(provider.Name))};
     readonly TextBox search=Field("Search"),detail=Field("Detail"),line=Field("Line"),offset=Field("Offset"),filename=Field("Name");
     readonly Button searchPick=ActionButton("SearchPick","选择搜索结果…"),detailPick=ActionButton("DetailPick","选择详情…"),
         add=ActionButton("Add","加入清单"),clear=ActionButton("Clear","清空输入"),
@@ -42,9 +43,9 @@ public sealed class SweepAuthorWindow : Window {
         return bar;
     }
 
-    public SweepAuthorWindow(SourceProvider[] providers,int subject,int season){
+    public SweepAuthorWindow(SourceProvider[] providers,int subject,int season,string workName=""){
         this.subject=subject;this.season=season;
-        Title=$"制作本机联搜清单 · 第 {season} 季 · "+(subject==0?"未关联 Bangumi":$"Bangumi #{subject}");
+        Title=$"制作本机联搜清单 · 第 {season} 季 · "+(workName==""?"":workName+" · ")+(subject==0?"未关联 Bangumi":$"Bangumi #{subject}");
         Width=910;Height=650;MinWidth=750;MinHeight=550;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this,new NameScope());
@@ -52,6 +53,7 @@ public sealed class SweepAuthorWindow : Window {
             RegisterName(el.Name,el);
         var root=new DockPanel{Margin=new Thickness(12)};Content=root;
         void Put(FrameworkElement control,Dock edge=Dock.Top){DockPanel.SetDock(control,edge);root.Children.Add(control);}
+        Put(SourceUi.WorkHeading(this));
         Put(Note("","每个来源加入一次，可选择或粘贴同一目录下的快照完整路径。优先级以来源设置为准。这里只制作清单，不联网、不绑定作品、不启动任务。"));
         Put(Row(Note("","启用来源"),source,hint));
         Put(PathRow("搜索结果",search,searchPick));

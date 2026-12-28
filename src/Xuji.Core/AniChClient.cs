@@ -5,10 +5,14 @@ using System.Text.Json;
 
 namespace Xuji.Core;
 
-public sealed record AniChItem(long Id,string Title,long Episode);
+public sealed record AniChItem(long Id,string Title,long Episode){
+    public int? DeclaredCount {get;init;}
+    public string Status {get;init;}="";
+}
 public sealed record AniChLine(string Caption,string Url,string Source,long Episode,string Type="",int Sort=0){
     public string WorkTitle{get;init;}="";
     public int LineIndex{get;init;}
+    internal string StableAdLine=>PlaybackIdentity.AniCh(this);
     internal string SubtitleLabel()=>EpisodeFile.Version("",Caption+" "+Source+" "+Type);
     internal static AniChLine[] ForEpisode(IEnumerable<AniChLine> lines,long number){
         // LineIndex participates in saved receipts. Assign it in historical upstream
@@ -16,7 +20,8 @@ public sealed record AniChLine(string Caption,string Url,string Source,long Epis
         return lines.Where(x=>x.Episode==0||x.Episode==number).OrderBy(x=>x.Sort)
             .Select((x,i)=>x with{LineIndex=i+1})
             .Where(x=>!PlaybackLineBlocklist.Listed("AniCh",x.Caption)&&
-                !PlaybackLineBlocklist.Listed("AniCh",x.Source)&&!PlaybackLineBlocklist.Listed(x.Media))
+                !PlaybackLineBlocklist.Listed("AniCh",x.Source)&&
+                !PlaybackLineBlocklist.Listed("AniCh",x.StableAdLine)&&!PlaybackLineBlocklist.Listed(x.Media))
             .OrderBy(x=>x.SubtitleLabel() switch{
                 "简中字幕"=>0,"简繁字幕"=>1,"繁中字幕"=>2,"字幕待核"=>3,_=>4
             }).ToArray();
@@ -26,7 +31,6 @@ public sealed record AniChLine(string Caption,string Url,string Source,long Epis
         return Uri.TryCreate(decoded,UriKind.Absolute,out var uri)&&uri.Scheme=="https"?uri:null;
     }}
 }
-public sealed record AniChEpisode(long Number,double Seconds,string Title);
 public sealed record AniChLogin(bool Ok,string Message,string Token,string User);
 
 // Wire helpers for the public client's request and response envelopes only.
@@ -45,49 +49,59 @@ static class Proto {
         while(value>=0x80){output.Add((byte)(value|0x80));value>>=7;}
         output.Add((byte)value);
     }
-    public static IEnumerable<(int Field,int Wire,uint Number,byte[] Bytes)> Read(byte[] b){
+    static bool TryUInt(byte[] bytes,ref int at,out uint value){
+        value=0;
+        for(int shift=0;shift<=28&&at<bytes.Length;shift+=7){
+            byte next=bytes[at++];
+            if(shift==28&&next>15)return false;
+            value|=(uint)(next&127)<<shift;
+            if(next<128)return true;
+        }
+        return false;
+    }
+    public static IEnumerable<(int Field,int Wire,uint Number,byte[] Bytes)> Read(byte[] b,bool strict=false){
         int i=0;
         while(i<b.Length){
-            uint key=0;int shift=0;
-            while(true){if(i>=b.Length)yield break;byte x=b[i++];key|=(uint)(x&0x7f)<<shift;shift+=7;if(x<0x80)break;}
+            if(!TryUInt(b,ref i,out uint key))break;
             int field=(int)(key>>3),wire=(int)(key&7);
-            if(field<=0)yield break;
+            if(field<=0)break;
             if(wire==0){
-                uint value=0;shift=0;
-                while(true){if(i>=b.Length)yield break;byte x=b[i++];value|=(uint)(x&0x7f)<<shift;shift+=7;if(x<0x80)break;}
+                if(!TryUInt(b,ref i,out uint value))break;
                 yield return(field,0,value,[]);
-            }else if(wire==2){
-                uint length=0;shift=0;
-                while(true){if(i>=b.Length)yield break;byte x=b[i++];length|=(uint)(x&0x7f)<<shift;shift+=7;if(x<0x80)break;}
-                if(length>b.Length-i)yield break;
+            }else{
+                uint length=wire switch{1=>8,5=>4,2 when TryUInt(b,ref i,out uint n)=>n,_=>uint.MaxValue};
+                if(length>b.Length-i)break;
                 var slice=new byte[length];Array.Copy(b,i,slice,0,(int)length);i+=(int)length;
-                yield return(field,2,0,slice);
-            }else if(wire==5){if(i+4>b.Length)yield break;var slice=new byte[4];Array.Copy(b,i,slice,0,4);i+=4;yield return(field,5,0,slice);}
-            else if(wire==1){if(i+8>b.Length)yield break;var slice=new byte[8];Array.Copy(b,i,slice,0,8);i+=8;yield return(field,1,0,slice);}
-            else yield break;
+                yield return(field,wire,0,slice);
+            }
+            if(i==b.Length)yield break;
         }
+        if(strict&&b.Length>0)throw new InvalidDataException("AniCh 数据不完整或字段格式有误。");
     }
     public static string Text(byte[] b)=>Encoding.UTF8.GetString(b);
 }
 
-public static class AniChClient {
+public static partial class AniChClient {
     public const string Origin="https://ani.emmmm.eu.org";
     const string Agent="com.sle2p.anich Android 1.0.0";
-    static HttpClient Client()=>new(new SocketsHttpHandler{AllowAutoRedirect=false,UseCookies=false}){
+    static HttpClient Client(HttpMessageHandler? transport=null)=>new(transport??new SocketsHttpHandler{AllowAutoRedirect=false,UseCookies=false}){
         Timeout=TimeSpan.FromSeconds(20),MaxResponseContentBufferSize=8*1024*1024
     };
     static string Csv(byte[] b)=>string.Join(",",b);
     static string? Header(string? token)=>string.IsNullOrEmpty(token)?null:
         Csv(Proto.Strings((1,token),(2,(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+60000).ToString("x",CultureInfo.InvariantCulture))));
     static async Task<(HttpStatusCode Status,byte[] Body,string Type)> Send(HttpMethod method,string path,string? token,
-        HttpContent? content,CancellationToken cancellation){
-        using var client=Client();
+        HttpContent? content,CancellationToken cancellation,HttpMessageHandler? transport=null,bool? catalog=null){
+        using var client=Client(transport);
         using var request=new HttpRequestMessage(method,Origin+path){Content=content};
         request.Headers.UserAgent.ParseAdd(Agent);
         if(Header(token) is {} header)request.Headers.TryAddWithoutValidation("_",header);
         using var response=await client.SendAsync(request,cancellation).ConfigureAwait(false);
         if(response.RequestMessage?.RequestUri is {} actual&&actual!=request.RequestUri)
             throw new InvalidDataException("接口发生跳转，已停止。");
+        if(catalog is {} metadata&&(response.StatusCode==HttpStatusCode.TooManyRequests||
+            !response.IsSuccessStatusCode&&response.Headers.NonValidated.Contains("Retry-After")))
+            throw WatchCatalogBackoff.Measure(response,request.RequestUri!,metadata).Failure();
         return(response.StatusCode,await response.Content.ReadAsByteArrayAsync(cancellation).ConfigureAwait(false),
             response.Content.Headers.ContentType?.MediaType??"");
     }
@@ -167,10 +181,13 @@ public static class AniChClient {
         return true;
     }
     public static Task<AniChItem[]> SearchAsync(string keyword,string? token,CancellationToken cancellation)=>SearchPageAsync(keyword,0,token,cancellation);
-    public static async Task<AniChItem[]> SearchPageAsync(string keyword,long skip,string? token,CancellationToken cancellation){
+    public static Task<AniChItem[]> SearchPageAsync(string keyword,long skip,string? token,CancellationToken cancellation)=>
+        ReadSearchPageAsync(keyword,skip,token,cancellation,null);
+    internal static async Task<AniChItem[]> ReadSearchPageAsync(string keyword,long skip,string? token,CancellationToken cancellation,
+        HttpMessageHandler? transport){
         if(string.IsNullOrWhiteSpace(keyword)||keyword.Length>180)throw new InvalidOperationException("请输入搜索词。");
         if(skip<0)throw new ArgumentOutOfRangeException(nameof(skip));
-        var (status,body,_)=await Send(HttpMethod.Get,"/bangumi/search?keyword="+Uri.EscapeDataString(keyword)+"&skip="+skip.ToString(CultureInfo.InvariantCulture),token,null,cancellation).ConfigureAwait(false);
+        var (status,body,_)=await Send(HttpMethod.Get,"/bangumi/search?keyword="+Uri.EscapeDataString(keyword)+"&skip="+skip.ToString(CultureInfo.InvariantCulture),token,null,cancellation,transport,catalog:true).ConfigureAwait(false);
         RequireSuccess(status,"搜索");
         return ParseSearch(body);
     }
@@ -180,28 +197,31 @@ public static class AniChClient {
             if(list.ValueKind!=JsonValueKind.Array)throw new InvalidDataException("搜索返回了未识别的结构。");
             var rows=new List<AniChItem>();
             foreach(var item in list.EnumerateArray())
-                if(item.ValueKind==JsonValueKind.Object&&item.TryGetProperty("id",out var id)&&id.TryGetInt64(out long value)&&value>0)
-                    rows.Add(new(value,Str(item,"title","name"),0));
+                if(item.ValueKind==JsonValueKind.Object&&item.TryGetProperty("id",out var id)&&id.ValueKind==JsonValueKind.Number&&id.TryGetInt64(out long value)&&value>0)
+                    rows.Add(Work(value,Str(item,"title","name"),Count(item,"episode"),
+                        Count(item,"episodesTotal","episodes_total"),Str(item,"status")));
             return rows.ToArray();
         }
         RejectHtml(body);
         var found=new List<AniChItem>();
-        foreach(var (field,wire,_,bytes) in Proto.Read(body)){
+        foreach(var (field,wire,_,bytes) in Proto.Read(body,strict:true)){
             if(field!=1||wire!=2)continue;
-            long id=0,episode=0;string title="";
-            foreach(var (inner,innerWire,number,innerBytes) in Proto.Read(bytes)){
+            long id=0,episode=0,total=0;string title="",status="";
+            foreach(var (inner,innerWire,number,innerBytes) in Proto.Read(bytes,strict:true)){
                 if(inner==1&&innerWire==0)id=number;
                 else if(inner==2&&innerWire==2)title=Proto.Text(innerBytes);
                 else if(inner==3&&innerWire==0)episode=number;
+                else if(inner==4&&innerWire==0)total=number;
+                else if(inner==5&&innerWire==2)status=Proto.Text(innerBytes);
             }
-            if(id>0&&title.Length>0)found.Add(new(id,title,episode));
+            if(id>0&&title.Length>0)found.Add(Work(id,title,episode,total,status));
         }
         return found.ToArray();
     }
 
     public static async Task<AniChEpisode[]> EpisodesAsync(long id,string? token,CancellationToken cancellation){
         if(id<=0)throw new InvalidOperationException("请先选择作品。");
-        var (status,body,_)=await Send(HttpMethod.Get,"/bangumi/episodes/"+id.ToString(CultureInfo.InvariantCulture),token,null,cancellation).ConfigureAwait(false);
+        var (status,body,_)=await Send(HttpMethod.Get,"/bangumi/episodes/"+id.ToString(CultureInfo.InvariantCulture),token,null,cancellation,catalog:true).ConfigureAwait(false);
         RequireSuccess(status,"分集");
         return ParseEpisodes(body);
     }
@@ -214,32 +234,22 @@ public static class AniChClient {
         if(QueryJson(body,out var root)){
             var list=root.ValueKind==JsonValueKind.Array?root:root.TryGetProperty("data",out var d)?d:default;
             if(list.ValueKind!=JsonValueKind.Array)throw new InvalidDataException("分集返回了未识别的结构。");
-            foreach(var item in list.EnumerateArray()){
-                if(item.ValueKind!=JsonValueKind.Object||
-                   !(item.TryGetProperty("episode",out var ep)||item.TryGetProperty("number",out ep))||
-                   ep.ValueKind!=JsonValueKind.Number||!ep.TryGetInt64(out var n)||n<=0)continue;
-                rows.Add(new(n,0,Str(item,"title","name")));
-            }
+            foreach(var item in list.EnumerateArray())
+                if(item.ValueKind==JsonValueKind.Object&&ReadEpisode(item) is {} entry)rows.Add(entry);
             if(list.GetArrayLength()>0&&rows.Count==0)throw new InvalidDataException("无法识别分集编号。");
             return rows.OrderBy(x=>x.Number).ToArray();
         }
         RejectHtml(body);
-        foreach(var (field,wire,_,bytes) in Proto.Read(body)){
+        foreach(var (field,wire,_,bytes) in Proto.Read(body,strict:true)){
             if(field!=1||wire!=2)continue;
-            long number=0;double seconds=0;string title="";
-            foreach(var (inner,innerWire,innerNumber,innerBytes) in Proto.Read(bytes)){
-                if(inner==2&&innerWire==0)number=innerNumber;
-                else if(inner==4&&innerWire==0)seconds=innerNumber;
-                else if(inner==8&&innerWire==2)title=Proto.Text(innerBytes);
-            }
-            if(number>0)rows.Add(new(number,seconds,title));
+            if(ReadEpisode(bytes) is {} item)rows.Add(item);
         }
         return rows.OrderBy(x=>x.Number).ToArray();
     }
 
     public static async Task<AniChLine[]> VodAsync(long id,long episode,string? token,CancellationToken cancellation){
         if(id<=0||episode<=0)throw new InvalidOperationException("请先选择作品和分集。");
-        var (status,body,_)=await Send(HttpMethod.Get,"/vod/"+id.ToString(CultureInfo.InvariantCulture)+"/"+episode.ToString(CultureInfo.InvariantCulture),token,null,cancellation).ConfigureAwait(false);
+        var (status,body,_)=await Send(HttpMethod.Get,"/vod/"+id.ToString(CultureInfo.InvariantCulture)+"/"+episode.ToString(CultureInfo.InvariantCulture),token,null,cancellation,catalog:false).ConfigureAwait(false);
         RequireSuccess(status,"线路");
         return Lines(body);
     }
@@ -259,9 +269,9 @@ public static class AniChClient {
                 if(item.ValueKind!=JsonValueKind.Object)continue;
                 string url=Str(item,"url");
                 if(url.Length==0)continue;
-                int sort=item.TryGetProperty("sort",out var order)&&order.TryGetInt32(out int value)?value:0;
+                int sort=Count(item,"sort");
                 rows.Add(new(Str(item,"caption","name"),url,Str(item,"source"), 
-                    item.TryGetProperty("episode",out var ep)&&ep.TryGetInt64(out long e)?e:0,
+                    Count(item,"episode"),
                     Str(item,"type"),sort));
             }
             return rows.ToArray();
@@ -271,20 +281,9 @@ public static class AniChClient {
         var stream=new byte[numbers.Length];
         for(int i=0;i<numbers.Length;i++)
             if(!numbers[i].TryGetByte(out stream[i]))throw new InvalidDataException("线路字节数据无效。");
-        var found=new List<AniChLine>();
-        foreach(var (field,wire,_,bytes) in Proto.Read(stream)){
-            if(field!=1||wire!=2)continue;
-            string url="",caption="",source="";long episode=0;
-            foreach(var (inner,innerWire,number,innerBytes) in Proto.Read(bytes)){
-                if(inner==1&&innerWire==2)url=Proto.Text(innerBytes);
-                else if(inner==2&&innerWire==0)episode=number;
-                else if(inner==4&&innerWire==2)caption=Proto.Text(innerBytes);
-                else if(inner==5&&innerWire==2)source=Proto.Text(innerBytes);
-            }
-            if(url.Length>0)found.Add(new(caption,url,source,episode));
-        }
-        return found.ToArray();
-    }    public static string DecodeUrl(string value){
+        return ReadLines(stream);
+    }
+    public static string DecodeUrl(string value){
         if(value.Length<5)return "";
         try{
             var normalized=value[..3]+value[4..];
@@ -310,6 +309,8 @@ public sealed partial class Store {
     public void SaveAniChAccount(string token,string user)=>Atomic(()=>{
         ShelfStopped();InitAniCh();
         string encrypted=AniChToken.Protect(token,user);
+        ClearAniChNotes();
+        CancelCatalogRecovery(AniChWatchHost);
         Exec("INSERT OR REPLACE INTO anich_account VALUES(1,$0,$1,$2)",encrypted,user,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         Event("ANICH_LOGIN","");
         return true;
@@ -317,6 +318,8 @@ public sealed partial class Store {
     public void ClearAniChAccount()=>Atomic(()=>{
         ShelfStopped();InitAniCh();
         Exec("DELETE FROM anich_account WHERE id=1");
+        ClearAniChNotes();
+        CancelCatalogRecovery(AniChWatchHost);
         Event("ANICH_LOGOUT","");
         return true;
     });

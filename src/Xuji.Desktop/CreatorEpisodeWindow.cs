@@ -66,9 +66,9 @@ internal sealed class CreatorEpisodeWindow:Window {
     readonly Func<bool> current;
     readonly Func<int,int,CancellationToken,Task<string>>? lookup;
     readonly Action<string> copyText;
-    readonly Action<Uri> openEditor;
-    readonly Button editOriginal=new(){Content="原稿编辑页 ↗",Name="OpenOriginalEpisode",Margin=new Thickness(0,0,8,0),
-        ToolTip="在默认浏览器打开这条原稿的官方编辑页。不会自动填入、提交或更换视频。"};
+    readonly Func<CreatorEpisodeTarget,bool>? locateOriginal;
+    readonly Button editOriginal=new(){Content="查看原稿",Name="OpenOriginalEpisode",Margin=new Thickness(0,0,8,0),
+        ToolTip="在「稿件与合集」定位这条原稿，查看平台状态和合集归属。不会自动修改简介或投稿。"};
     readonly Button retry=new(){Content="重试",Name="RetryEpisodeLookup",Margin=new Thickness(0,0,8,0)};
     readonly Button terms=new(){Content="本作译名…",Name="EditEpisodeTerms",Margin=new Thickness(0,0,8,0),
         ToolTip="调整本作的机翻用词，只在本机保存，不改线上稿件。"};
@@ -79,18 +79,21 @@ internal sealed class CreatorEpisodeWindow:Window {
     bool closed;
 
     internal CreatorEpisodeWindow(CreatorEpisodeTarget target,Func<bool> current,
-        Func<int,int,CancellationToken,Task<string>>? lookup=null,Action<string>? copyText=null,Action<Uri>? openEditor=null){
+        Func<int,int,CancellationToken,Task<string>>? lookup=null,Action<string>? copyText=null,Func<CreatorEpisodeTarget,bool>? locateOriginal=null){
         this.target=target;this.current=current;this.lookup=lookup;this.copyText=copyText??Clipboard.SetText;
-        this.openEditor=openEditor??(uri=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true}));
+        this.locateOriginal=locateOriginal;
         CreatorVisual.WindowStyle(this);
         Title="核对中文简介";WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        Width=850;Height=496;MinWidth=470;MinHeight=430;
+        Width=850;Height=496;MinWidth=470;MinHeight=468;
         var body=new DockPanel{Margin=new Thickness(18)};
-        var head=new StackPanel{Margin=new Thickness(0,0,0,12)};
-        head.Children.Add(CreatorVisual.Heading("\uE8A5",target.Video.Title));
-        head.Children.Add(CreatorVisual.Text($"{target.Video.Bvid}  ·  Bangumi {target.Subject}  ·  第 {target.Post.Episode} 话"));
-        head.Children.Add(CreatorVisual.Text($"{target.CollectionTitle}  ·  合集 {target.Post.Collection}  ·  "+
+        var head=new StackPanel{Margin=new Thickness(0,0,0,8)};
+        var title=CreatorVisual.Text(target.Video.Title,CreatorVisual.Ink,17,true);
+        title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;
+        title.ToolTip=target.Video.Title;
+        head.Children.Add(title);
+        head.Children.Add(CreatorVisual.Text($"{target.CollectionTitle} · 第 {target.Post.Episode} 话 · "+
             (target.Pending?"回执已匹配，尚未确认入集":"已核对合集成员")));
+        head.Children.Add(CreatorVisual.Text($"{target.Video.Bvid} · Bangumi {target.Subject} · 合集 {target.Post.Collection}",CreatorVisual.Muted,12));
         DockPanel.SetDock(head,Dock.Top);body.Children.Add(head);
         var close=new Button{Content="关闭",IsCancel=true};
         var footer=new StackPanel{Margin=new Thickness(0,10,0,0)};
@@ -117,12 +120,12 @@ internal sealed class CreatorEpisodeWindow:Window {
         retry.Click+=async(_,_)=>await RefreshAsync();
         copy.Click+=(_,_)=>Copy();
         editOriginal.Click+=(_,_)=>{
-            if(!editOriginal.IsEnabled||!CheckCurrent())return;
+            if(!editOriginal.IsEnabled||this.locateOriginal==null||!CheckCurrent())return;
             try{
-                this.openEditor(new Uri(FormattableString.Invariant($"https://member.bilibili.com/platform/upload/video/frame?aid={target.Post.Aid}")));
-                State("已请求打开原稿。请核对网页账号和 BV 号，软件未提交修改。",true);
-            }catch(Exception e)when(e is InvalidOperationException or System.ComponentModel.Win32Exception or IOException){
-                State("未能打开编辑页，可复制中文后到创作中心核对。",true);
+                if(this.locateOriginal(target)){Close();return;}
+                State("当前目录无法唯一匹配原稿，请同步后再查看。");
+            }catch(Exception e)when(e is not OutOfMemoryException){
+                State("原稿暂时无法核对，未更改稿件。");
             }
         };
         Loaded+=async(_,_)=>await RefreshAsync();
@@ -148,7 +151,8 @@ internal sealed class CreatorEpisodeWindow:Window {
         status.Text=message;
         status.Foreground=canRetry?CreatorVisual.Danger:canCopy?CreatorVisual.Success:CreatorVisual.Muted;
         copy.IsEnabled=canCopy;CreatorVisual.SetAction(copy,canCopy);
-        editOriginal.IsEnabled=canCopy&&target.Video.State==0&&target.Post.Aid>0&&target.Post.Aid==target.Video.Aid&&target.Post.Bvid==target.Video.Bvid;
+        editOriginal.IsEnabled=locateOriginal!=null&&(canCopy||canRetry)&&target.Video.State==0&&target.Post.Aid>0&&
+            target.Post.Aid==target.Video.Aid&&target.Post.Bvid==target.Video.Bvid&&target.Post.Title==target.Video.Title;
         editOriginal.Visibility=editOriginal.IsEnabled?Visibility.Visible:Visibility.Collapsed;
         retry.IsEnabled=canRetry;retry.Visibility=canRetry?Visibility.Visible:Visibility.Collapsed;
     }

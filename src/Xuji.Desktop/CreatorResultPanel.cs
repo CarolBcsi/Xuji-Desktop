@@ -11,9 +11,12 @@ namespace Xuji.Desktop;
 // A user's notes, never platform evidence or a trigger for the background queue.
 public sealed class CreatorResultPanel : UserControl {
     public event Action<string>? NavigateRequested;
+    internal Func<long,IEnumerable<NativeReceiptView>>? CurrentReceipts {get;set;}
     static readonly string[] States=["待核","已受理","审核中","公开","退回","仅自见","锁定","未受理"];
     sealed record Note(string Uid,string Aid,string Bvid,int Episode,string State,DateTimeOffset Recorded){
-        [JsonIgnore] public string Label=>$"{Recorded.ToLocalTime():yyyy-MM-dd HH:mm}  ·  第 {Episode} 集  ·  {State}\n"+
+        [JsonIgnore] public string Work {get;init;}="";
+        [JsonIgnore] public string Label=>$"{(Work.Length>0?Work:"未匹配本机回执")}  ·  第 {Episode} 集  ·  {State}\n"+
+            $"{Recorded.ToLocalTime():yyyy-MM-dd HH:mm}  ·  "+
             $"AV {Show(Aid)}  /  {Show(Bvid)}";
         static string Show(string id)=>id==""?"未取得":id;
     }
@@ -134,7 +137,14 @@ public sealed class CreatorResultPanel : UserControl {
         }
     }
     void ShowNotes(List<Note> rows,string message){
+        // Never associate on an episode number alone, or on an unverified
+        // manually entered UID. A display label must not enter the note file.
+        var matches=(boundAccount>0?CurrentReceipts?.Invoke(boundAccount):null)??[];
+        var titles=matches.Where(r=>r.Aid>0&&r.Bvid.Length>0&&r.Episode>0&&r.Online!="身份待核")
+            .GroupBy(r=>(r.Aid.ToString(CultureInfo.InvariantCulture),r.Bvid,r.Episode)).Where(g=>g.Count()==1)
+            .ToDictionary(g=>g.Key,g=>g.First().Title);
         history.Visibility=rows.Count>0?Visibility.Visible:Visibility.Collapsed;
-        history.ItemsSource=rows.AsEnumerable().Reverse().ToArray();status.Text=message;
+        history.ItemsSource=rows.AsEnumerable().Reverse().Select(n=>n with{
+            Work=titles.GetValueOrDefault((n.Aid,n.Bvid,n.Episode),"")}).ToArray();status.Text=message;
     }
 }

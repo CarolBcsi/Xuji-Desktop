@@ -21,7 +21,8 @@ public sealed class BatchAuthorWindow : Window {
     CancellationTokenSource? hashing;
     public string? SavedFile{get;private set;}
 
-    readonly ComboBox source=new(){Name="AuthorSource",DisplayMemberPath="Name",SelectedValuePath="Id",MinWidth=190,MaxWidth=290};
+    readonly ComboBox source=new(){Name="AuthorSource",SelectedValuePath="Id",MinWidth=190,MaxWidth=290,
+        ItemTemplate=SourceUi.Option<SourceProvider>(provider=>SourceWorkspace.Friendly(provider.Name))};
     readonly TextBox files=new(){Name="AuthorFiles",AcceptsReturn=true,Height=65,Margin=new Thickness(5),
         HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
         ToolTip="可粘贴已获准的本机 MP4 完整路径，每行一份。"};
@@ -43,17 +44,23 @@ public sealed class BatchAuthorWindow : Window {
         return panel;
     }
 
-    public BatchAuthorWindow(string show,int season,SourceProvider[] providers){
+    public BatchAuthorWindow(string show,int season,SourceProvider[] providers,string workName=""){
         this.show=show;this.season=season;
-        Title=$"制作附件清单 · {show} 第 {season} 季";
+        CreatorVisual.WindowStyle(this);
+        Title=$"制作附件清单 · 第 {season} 季"+(workName==""?"":" · "+workName);
         Width=940;Height=645;MinWidth=775;MinHeight=580;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this,new NameScope());
         foreach(var el in new FrameworkElement[]{source,files,filename,example,status,summary,choose,add,cancel,undo,save,progress,rows})
             RegisterName(el.Name,el);
-        var root=new DockPanel{Margin=new Thickness(14)};Content=root;
+        var root=new DockPanel{Margin=new Thickness(15,10,15,12)};Content=root;
         void DockItem(FrameworkElement el,Dock edge=Dock.Top){DockPanel.SetDock(el,edge);root.Children.Add(el);}
-        DockItem(Note("","只选获准的测试副本。每组选择一个来源，所有组共用同一目录。这里只计算指纹并新建清单，不改名、不联网、不入队。"));
+        DockItem(SourceUi.WorkHeading(this));
+        var help=CreatorVisual.Text("选择已获准的测试副本，每组一个来源，所有组共用同一目录。仅在本机校验文件、生成清单。");
+        help.Margin=new Thickness(5,0,5,3);DockItem(help);
+        CreatorVisual.SetAction(choose,true);
+        System.Windows.Automation.AutomationProperties.SetName(files,"本组 MP4 路径，每行一条");
+        System.Windows.Automation.AutomationProperties.SetName(filename,"清单文件名");
         DockItem(Line(Note("","已绑定来源"),source,choose,Note("","或在下方每行粘贴一条完整路径")));
         DockItem(example);DockItem(files);
         DockItem(Line(add,cancel,progress,undo));
@@ -66,7 +73,7 @@ public sealed class BatchAuthorWindow : Window {
         Column("组","Group",45);Column("集","File.Episode",55);Column("来源","Provider",125);
         Column("文件名","File.Name",220);Column("字节","File.Bytes",108);
         Column("来源代号","File.Source",165);Column("SHA-256","File.Sha256",545);
-        root.Children.Add(rows);
+        root.Children.Add(CreatorVisual.Table(rows,"选择本组样片并通过校验后，在这里核对集号和来源。"));
         source.ItemsSource=providers.Where(x=>x.Enabled).ToArray();
         source.SelectionChanged+=(_,_)=>UpdateActions();
         source.SelectedIndex=0;

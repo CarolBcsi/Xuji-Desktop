@@ -123,6 +123,13 @@ internal static class NativeReviewTests {
             return stopped;
         }
         var first=Fail(2);
+        var neverApproved=first with{Passed=false,Action=NativeReview.First,Reason="露点",Output="",Digest="",Input=null,Edit=null};
+        Assert(NativeReview.SexualReason("露点",false),"未通过稿件的露点原因归入色情停投");
+        Assert(!NativeReview.SexualReason("露点",true),"已有通过记录的露点原因不直接停投");
+        Assert(NativeReview.SexualReason("色情",true),"明确色情原因始终进入涉色情停投");
+        Assert(neverApproved.Observe(-2,"露点").Action==NativeReview.SexualHold,"未通过稿件露点回执进入涉色情停投");
+        var publicAfterLock=neverApproved with{Passed=true,Action=NativeReview.Public,Reason="已公开"};
+        Assert(publicAfterLock.Observe(-4,"露点").Action==NativeReview.Repair,"已通过稿件露点锁定走短版补档");
         var finalReceipt=first with{Action=NativeReview.Final,Reason="退回仅自见 · 稿件中发现问题。"};
         var finalVideo=new DirectoryVideo(finalReceipt.Aid,finalReceipt.Bvid,finalReceipt.Title,-2,finalReceipt.Reason);
         var finalPost=db.NativePosts(1).Single(p=>p.Aid==finalReceipt.Aid);
@@ -141,6 +148,23 @@ internal static class NativeReviewTests {
         var passed=Accept(5);
         Assert(Observe(passed,-30).Action=="待回查","审核中不计退回");
         Assert(Observe(passed,0).Passed&&Observe(passed,-2).Action==NativeReview.Repair,"通过后退回，短版补档");
+        var publicLocked=Observe(passed,0,"已公开");
+        publicLocked=Observe(passed,-4,"已锁定");
+        Assert(!Store.AutomaticReview(publicLocked with{Reason="账号受限"},Snapshot(passed,-4,"账号受限")),
+            "账号受限与单稿锁定分开处理");
+        var savedLocked=publicLocked with{Output="saved.mp4",Digest=new string('A',64),Input=new("source",1920,1080,new string('B',64))};
+        Assert(savedLocked.Observe(-4,"已锁定")==savedLocked,"同一锁定状态回读不丢失修订成片");
+        Assert((savedLocked with{Passed=false,PreviouslyPublic=true,Attempt=0}).Observe(-2,"露点").Action==NativeReview.First,
+            "原先公开的短版补档再次退回按新的计次进入第一次加长");
+        Assert(publicLocked.Action==NativeReview.Repair&&publicLocked.CanEdit&&publicLocked.Tail=="快速上传.mp4"&&
+            Store.AutomaticReview(publicLocked,Snapshot(passed,-4,"已锁定")),
+            "已通过历史遇到无权限时仍走短版补档并进入受管修订");
+        var passedRow=db.NativeReviews(1).Single(x=>x.Aid==passed.Aid);
+        var failedLocked=passedRow with{Passed=false,Action=NativeReview.First,Attempt=0,Reason="已锁定",
+            Output="",Digest="",Input=null,Edit=null};
+        Assert(failedLocked.Observe(-4,"已锁定") is {Action:NativeReview.First,CanEdit:true,Tail:"审核.mp4"}&&
+            Store.AutomaticReview(failedLocked,Snapshot(passed,-4,"已锁定")),
+            "未通过历史遇到无权限时保留当前加长档并进入受管修订");
         Assert(db.Shows().Single().Upload&&db.PostingHolds(1).Length==2,"仅两个不同集停投时整部继续投稿");
         db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
         db.StartDrill();
@@ -154,6 +178,10 @@ internal static class NativeReviewTests {
         Assert(!Store.StopUpload([sixth with{Attempt=0},oldThird,first])&&
                !Store.StopUpload([sixth with{Uid=2},oldThird,first])&&
                !Store.StopUpload([sixth with{Collection=73},oldThird,first]),"分 P 单次退回、其他账号、其他合集不计入三集");
+        Assert(!Store.StopUpload([sixth with{PreviouslyPublic=true},oldThird,first])&&
+            !Store.StopUpload([sixth,oldThird,first,first with{Passed=true,Action=NativeReview.Public}])&&
+            Store.StopUpload([sixth,oldThird,first,first with{Uid=2,Passed=true,Action=NativeReview.Public}]),
+            "本集任一历史稿曾公开均排除末次失败，不借用另一账号的通过证据");
         Assert(!Store.StopUpload([sixth with{Action="待回查"},sixth,oldThird,first]),"同集只认当前回执，不复用旧轮失败");
         using(var reopen=new Store(data)){
             var hold=reopen.NativeSeriesHolds(1).Single();
@@ -188,13 +216,19 @@ internal static class NativeReviewTests {
                 split.Observe(-2,split.Reason)==split,"整部恢复为分 P，在原稿状态改变时还原"+action+"的回执");
         }
         var wrongHash=db.PreviousForCleanup(1).First(x=>x.Episode==2).Sha256;
+        var beforeWrongHash=again;
         db.SaveRevision(again,new CutResult("wrong",wrongHash,null!){Source=Path.Combine(folder,"original-3.mp4"),
             SourceWidth=1920,SourceHeight=1080},3.ToString("X64"));
         again=db.NativeReviews(1).Single(x=>x.Aid==again.Aid);
         var wrong=new NativePost(1,72,3,again.Title,wrongHash,0,"","传输中",DateTimeOffset.UtcNow);
         Assert(Blocked(()=>db.ClaimPost(wrong,again))&&db.NativePosts(1).Any(r=>r.Aid==again.Aid),
             "恢复后不允许借用其他集的成片指纹");
-        Fail(3,again);
+        // Reset only the deliberately corrupt output used in the previous
+        // assertion. A real render must never overwrite an occupied slot.
+        Assert(Blocked(()=>db.SaveRevision(beforeWrongHash,new CutResult("other",3.ToString("X64"),null!))),
+            "过期出片回调不能覆盖已绑定成片");
+        SetReviewFixture(beforeWrongHash);
+        Fail(3,beforeWrongHash);
         Assert(db.Shows().Single().Upload&&db.NativeSeriesHolds(1).Length==0,"同集旧轮摘要可复用，恢复前的失败不再计入新一轮");
         Fail(12);
         Assert(db.Shows().Single().Upload,"恢复后仅有两个不同集达到终次失败");
@@ -205,6 +239,10 @@ internal static class NativeReviewTests {
             db.Shows().Single().Upload,"明确色情只停本集，不进入整部失败计数");
         Assert(Observe(adult,-2,"").Action==NativeReview.SexualHold&&Observe(adult,0,"已公开").Passed,
             "空文案不解除色情停投，后续真实公开按通过更新");
+        var previouslyPublic=Observe(adult,0,"已公开");
+        Assert(previouslyPublic.Observe(-2,"露点内容").Action!=NativeReview.SexualHold&&
+            previouslyPublic.Observe(-2,"露点内容").Action==NativeReview.Repair,
+            "历史已通过稿件遇到露点文案不按色情停投，按短版补档");
         var newSource=RestoreFixture(Observe(adult,-2,"淫秽色情"));
         Assert(Store.AutomaticReview(newSource,Snapshot(adult,-2,newSource.Reason))&&
             !Store.AutomaticReview(newSource,Snapshot(adult,-2,newSource.Reason+" · 账号受限"))&&

@@ -3,11 +3,11 @@ using System.Globalization;
 namespace Xuji.Core;
 
 public sealed partial class Store {
-    // Manual repair, scheduled repair and missing-original recovery share the
-    // same source and subtitle limits. Regular downloads keep their own policy.
-    internal static bool RepairSource(string source)=>source is "FSDM" or "AniCh"||source==RiceFlowId;
-    bool RepairLine(SourceRoute route,string? line=null)=>RepairSource(route.Source)&&
-        AutomaticEligible(PlaybackMark(route,line));
+    // Repair and recovery use the same eligible sources and language tiers as
+    // initial downloads. Actual media access still requires the current grant,
+    // account, series binding, blocklist and availability checks.
+    bool RepairLine(SourceRoute route,string? line=null)=>WatchSupported(route.Source)&&
+        EligibleWatchCaption(route,line);
     internal async Task<string> AcquireRepairRawAsync(string show,int subject,int season,int episode,
         Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,Action check,
         IProgress<string>? progress,CancellationToken ct,Func<HttpMessageHandler>? transport=null,
@@ -24,8 +24,8 @@ public sealed partial class Store {
         var now=DateTimeOffset.UtcNow;
         var day=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);
         if(proof==null||proof.Subject!=subject||proof.Title!=owner.Site||proof.Season!=season||
-           proof.At>now||now-proof.At>TimeSpan.FromHours(8)||proof.Air.Count(a=>a.Episode==episode&&
-           DateOnly.TryParseExact(a.Airdate,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var aired)&&aired<=day)!=1)
+           proof.At>now||now-proof.At>TimeSpan.FromHours(8)||!WatchEpisodeDue(proof.Air,episode,day)||
+           !ProgrammeEpisodeAllowed(show,subject,season,episode))
             throw new InvalidDataException("尚无同番同季已播的有效日历和来源记录。");
         var repair=ReadRepair(show,season,episode);
         void Guard(){
@@ -50,22 +50,28 @@ public sealed partial class Store {
         var routes=SourceOptions(show,season).Where(r=>r.Episode==episode&&
             RepairLine(r)&&ProofHasRoute(proof,r)&&
             WatchRouteAllowed(r,subject)&&!WatchHostPaused(OnlineWatchHolds(),WatchHost(r))).ToArray();
-        if(routes.Length==0)throw new InvalidDataException("授权的三源均无本集可核对线路。");
+        if(routes.Length==0)throw new InvalidDataException("可用来源均无本集可核对线路。");
         var options=await CompareWatchDurations(routes,resolve,ct,transport,reader,progress,Guard).ConfigureAwait(false);
-        foreach(var option in options){
+        var captions=CaptionPlan(options);
+        foreach(var option in captions.Choices()){
             Guard();
             var route=option.Route;
             var holds=OnlineWatchHolds();
             if(!RepairLine(route,option.Line)||WatchHostPaused(holds,WatchHost(route))||
                option.AniCh?.Media is {} uri&&WatchHostPaused(holds,uri.IdnHost))continue;
-            try{return await ReceiveWatch(option,"",resolve,ct,transport,reader,progress,Guard,repairOnly:true).ConfigureAwait(false);}
+            if(option.Media is {} media&&(PlaybackLineBlocklist.Listed(media.Url)||PlaybackLineBlocklist.Listed(media.Page)||
+               WatchMediaHeld(media)||WatchMediaCooling(route,option.AniCh?.StableAdLine??option.Line,media,DateTimeOffset.UtcNow)))continue;
+            try{
+                var result=await ReceiveWatch(option,captions,"",resolve,ct,transport,reader,progress,Guard,repairOnly:true).ConfigureAwait(false);
+                if(result!=null)return result;
+            }
             catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)){
                 Guard();
                 progress?.Report($"{route.Provider} · {option.Line} · {WatchReason(e)}");
                 if(ReadWatch(show,season,episode)!=before)throw;
-                if(WatchHold(e))PauseWatchHost(option.AniCh?.Media?.IdnHost??WatchHost(route));
+                if(WatchHold(e))PauseWatchHost(option.AniCh?.Media?.IdnHost??WatchHost(route),e);
             }
         }
-        throw new InvalidDataException("本集暂未取得可核实的 1080p 或更高的简中正片。");
+        throw new InvalidDataException("本集暂未取得可核实的 1080p 或更高的中文字幕正片。");
     }
 }

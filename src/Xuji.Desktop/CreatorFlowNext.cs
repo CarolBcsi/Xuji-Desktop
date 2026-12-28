@@ -10,70 +10,55 @@ public sealed partial class CreatorWorkspace {
         void Guard(){
             ct.ThrowIfCancellationRequested();
             if(closed||slot!=permit||client!=active||active.Account!=user||CreatorProfile.Paused||
-                flowOwner?.PreparingFlow!=true||!permit.SameScope(db,user.Uid,DateTimeOffset.UtcNow)||
+                flowOwner?.PreparingFlow!=true||!permit.SameWorkflow(db,user.Uid,DateTimeOffset.UtcNow)||
                 permit.Count==0||rights.SelectedIndex!=0||follow.IsChecked!=true)
                 throw new InvalidDataException(flowOwner?.PreparationFailure??"全流程已停止，账号、追踪、名单或准备队列发生变化。");
         }
         Guard();
-        var postingHeld=db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow);
-        if(!postingHeld&&nextAfterReceipt is {} due&&DateTimeOffset.UtcNow<due){
-            autoState="waiting";return false;
-        }
-        nextAfterReceipt=null;
+        // Receipt polling has its own deadline. Never hold a ready upload
+        // behind a different episode's review or a local FFmpeg task.
         if(active.Directory is not {} directory||queue.RankingFailed||permit.SelectedCategory is not {Animation:true} selected||
             !active.Categories.Contains(selected))
             throw new InvalidDataException("排片、账号目录或授权分区未通过核对，全流程已暂停。");
+        BeginParallelReview(permit,user,queue.Current);
+        if(parallelSeries is {} series&&series.Grant==permit&&series.Transfer.Waiting){
+            if(db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)||db.ManualUploadPaused())CancelParallelSeries();
+            else if(EditCommitTurn.RequiresRefresh(DateTimeOffset.UtcNow-directory.Captured)){
+                fullReadRequired=renderReady=true;
+                autoState="waiting";
+                status.Text=automaticHint.Text=flowHint.Text="分 P 传输完成，刷新账号目录后再核实本集。";
+                ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
+                return false;
+            }
+            else if(await CommitReadySeries(series,ct))return false;
+            Guard();
+        }
+        if(parallelEdit!=null){
+            if(db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow))CancelParallelEdit();
+            else if(parallelEdit.Turn.Waiting&&EditCommitTurn.RequiresRefresh(DateTimeOffset.UtcNow-directory.Captured)){
+                fullReadRequired=renderReady=true;
+                autoState="waiting";
+                status.Text=automaticHint.Text=flowHint.Text="修订传输完成，先刷新目录并复核原稿。";
+                ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
+                return false;
+            }
+            else await CommitReadyEdit(permit,ct);
+            Guard();
+        }
         var priority=queue.Priority;
         var rank=queue.Current==null?int.MaxValue:DispatchSettings.Rank(priority,queue.CurrentKind);
-        async Task<bool> TryRevision(bool includeRestricted){
-            var revision=db.ManagedRevision(user.Uid,permit,directory);
-            if(revision==null){
-                if(ParallelReviewRunning)return false;
-                var allowed=db.ReviewScope(user.Uid,permit,directory,includeRestricted);
-                if(!await RenderNextReview(ct,user.Uid,allowed))return false;
-                Guard();
-                // Only the edited episode and its membership need to be
-                // re-read unless the account baseline is no longer usable.
-                var finished=DateTimeOffset.UtcNow;
-                var rendered=finishedReview;
-                var target=rendered==null?null:db.NativePosts(user.Uid).SingleOrDefault(p=>p.Aid==rendered.Aid&&
-                    p.Bvid==rendered.Bvid&&p.Title==rendered.Title&&p.Collection==rendered.Collection&&p.Episode==rendered.Episode);
-                bool verified=false;
-                if(target!=null&&finished-directory.Captured<FullRefreshAge&&directory.Videos.Any(x=>x.Aid==target.Aid)){
-                    var slice=await ReadTargets(active,user,permit,directory,[target],[target.Collection],0,ct);
-                    Guard();
-                    if(slice is {NeedsFullSync:false}&&slice.CheckedAids.Contains(target.Aid)&&active.AdoptPrefetch(slice,ct)&&
-                       active.VerifiedSince(active.Directory!,target.Aid,finished,target.Collection)){
-                        ApplyReviewChanges(active,user,permit,[target.Aid]);
-                        await queue.UseDirectory(active.Directory!,user.Uid);
-                        await inspection;
-                        verified=true;
-                    }
-                }
-                if(!verified)await RefreshAccount(ct,false,false,true);
-                Guard();
-                if(active.Directory is not {} refreshed||!verified&&refreshed.Captured<finished||
-                    !active.Categories.Contains(selected)||queue.RankingFailed)
-                    throw new InvalidDataException("修订已保留，请重新核对目录和分区。");
-                directory=refreshed;
-                revision=db.ManagedRevision(user.Uid,permit,directory);
-            }
-            if(revision==null)return false;
-            queue.SelectRevision(revision);
-            await inspection;
-            Guard();
-            if(media.Verified(revision)!=revision.Revision!.Digest)
-                throw new InvalidDataException("修订成片指纹已变化，停止提交。");
-            return true;
+        // A second foreground edit would monopolize the dispatcher while
+        // the staged edit waits to commit. A fresh upload can still use its lane.
+        if(parallelEdit!=null&&queue.Current?.Revision!=null){
+            autoState="waiting";
+            var due=DateTimeOffset.UtcNow.AddSeconds(30);
+            if(nextAfterReceipt==null||nextAfterReceipt>due)nextAfterReceipt=due;
+            status.Text=automaticHint.Text=flowHint.Text="原稿修订正在传输，完成后接续下一份编辑。"+ParallelEditLabel;
+            return false;
         }
-        // Never create an empty collection while a ready, higher priority item
-        // will use this turn. The new binding and its first submission stay paired.
-        if(priority==PriorityMode.Repairs&&await TryRevision(false))return true;
-        if(priority==PriorityMode.Repairs&&!ParallelReviewRunning&&queue.Current==null&&queue.NextLocal is {} fallback){
-            await PrepareLibraryItem(fallback,permit,user,ct);
-            Guard();
-            if(queue.Current!=null)return true;
-        }
+        // Ready repairs are ranked with ordinary uploads in AutoQueuePanel.
+        // Do not override the user's saved order or re-render synchronously.
+        if(queue.Current!=null||db.ManualUploadPaused())return true;
         if(rank>DispatchSettings.Rank(priority,"新增")&&permit.Pending.Count>0){
             var missing=permit.Pending;
             if(db.Intakes().Any(j=>missing.Contains(j.Show)&&j.State=="ready"&&!j.Bind)){
@@ -85,6 +70,10 @@ public sealed partial class CreatorWorkspace {
                     Guard();
                     await RefreshDirectory(ct,false);
                     Guard();
+                    if(queue.PendingSeries.Any(x=>x.Item.Fresh?.ShowId==binding.Show&&x.Collection==binding.Collection)){
+                        BeginParallelReview(permit,user,queue.Current);
+                        return true;
+                    }
                     if(queue.Current is not {Fresh:{} proof} item||proof.ShowId!=binding.Show||
                        item.Collection!=binding.Collection.ToString()||!permit.Includes(item))
                         throw new InvalidDataException("已绑定合集但未重新核实同一部首集，已停止，请同步目录后检查。");
@@ -93,20 +82,12 @@ public sealed partial class CreatorWorkspace {
             }
         }
         Guard();
-        if(priority!=PriorityMode.Repairs&&rank>DispatchSettings.Rank(priority,"补档")&&await TryRevision(false))return true;
-        if(!ParallelReviewRunning&&ShouldPrepareTraffic(priority,queue.Current==null?null:queue.CurrentKind)){
-            // Never let a long revision take the GPU from a ready first release.
-            // Evaluate after local rendering, new collections and archive repairs.
-            if(await PrepareTraffic(active,user,directory,permit,Guard,ct) is bool trafficStep)
-                return trafficStep;
-        }
-        if(queue.Current==null&&!ParallelReviewRunning){
-            // Restricted items stay visible. Only prepare a local draft once
-            // regular uploads, returned items and gaps have no work this turn.
-            var remaining=db.ReviewScope(user.Uid,permit,directory,true);
-            if(remaining.Count>0)await RenderNextReview(ct,user.Uid,remaining);
-            Guard();
-        }
+        // A ready episode owns the ordinary lane. Its first transmitted
+        // bytes start a separate edit transfer, leaving both lanes active.
+        if(parallelEdit==null&&ShouldPrepareTraffic(priority,queue.Current==null?null:queue.CurrentKind)&&
+           !db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)&&
+           await PrepareTraffic(active,user,directory,permit,Guard,ct) is bool trafficStep)
+            return trafficStep;
         return true;
     }
     internal static bool ShouldPrepareTraffic(PriorityMode priority,string? readyKind)=>

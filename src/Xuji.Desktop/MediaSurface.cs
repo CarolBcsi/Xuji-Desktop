@@ -26,6 +26,12 @@ internal static class MediaSurface {
         Background=Brushes.White,BorderBrush=Edge,BorderThickness=new Thickness(1),
         CornerRadius=new CornerRadius(11),Padding=new Thickness(padding),Child=child
     };
+    internal static ScrollViewer Notice(TextBlock message,double maxHeight=66){
+        message.TextWrapping=TextWrapping.Wrap;
+        return new ScrollViewer{Content=message,MaxHeight=maxHeight,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+    }
     internal static StackPanel Heading(string title,string glyph){
         var icon=new DecorativeGlyph{Text=glyph,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=17,
             Foreground=Primary,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,9,0)};

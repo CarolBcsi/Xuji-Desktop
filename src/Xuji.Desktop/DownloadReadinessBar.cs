@@ -43,9 +43,10 @@ sealed class DownloadReadinessBar:DockPanel {
             var live=state();
             var phase=!data.Running?"队列已停止":data.Paused?"准备已暂停":!data.PrepareMode?"主队列运行中":"准备队列运行中";
             summary.Foreground=data.Running&&!data.Paused?SourceUi.Good:SourceUi.Ink;
-            summary.Text=$"{phase}　下载已关联 {data.Bound}/{data.Downloads} · 跳过未关联 {data.Unbound} 部 · 媒体工具{(data.Encoder?"已配置":"待配置")}";
+            summary.Text=$"{phase}　下载已关联 {data.Bound}/{data.Downloads}"+
+                (data.Unbound>0?$" · 跳过未关联 {data.Unbound} 部":"")+$" · 媒体工具{(data.Encoder?"已配置":"待配置")}";
             summary.ToolTip=$"番薯精确匹配 {data.ExactPrimary} 部，可查番薯 {data.DirectSources} 部。订阅有效 {data.VerifiedFeeds} / 已授权 {data.GrantedFeeds}。\n实际下载还会核对来源、线路、分集和画质。";
-            next.Text=integrated()?"按已播日期、精确分集与本地盘点查缺。仅开启下载时保留原片，开启投稿后接续出片。":
+            next.Text=integrated()?"按已播分集补缺。仅下载保留原片，开启投稿后自动出片。":
                 live.Receiving?data.Next(live.Tail,true,live.Watching):
                 data.Tracked==0?"请从「Bangumi 名单」添加要追踪的作品。":
                 data.Downloads==0?"为已追踪的番剧勾选下载。":
@@ -53,7 +54,7 @@ sealed class DownloadReadinessBar:DockPanel {
                 !data.Encoder?"请到「环境与路径」选择同一目录中的 FFmpeg 和 ffprobe。":
                 data.Paused?"准备已暂停，点击「恢复准备」继续。":
                 live.Watching?"独立查集只更新分集。请先停止独立查集，再启动全流程。":
-                "在「B 站投稿与回查」确认启动全流程。仅接收附件请用「本地队列设置」的「仅准备」。";
+                "右上角可启动全流程。仅接收附件请在「本地队列设置」选择「仅准备」。";
         }catch(OperationCanceledException)when(owner.IsCancellationRequested){}
         catch(Exception){
             if(owner.IsCancellationRequested)return;

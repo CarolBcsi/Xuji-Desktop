@@ -61,7 +61,7 @@ static class UploadRehearsal {
                 chunks++;
                 return new{};
             }
-            if(r.RequestUri.Query.StartsWith("?uploads&"))return new{upload_id="fixture"};
+            if(r.RequestUri.Query.StartsWith("?uploads=&output=json&"))return new{upload_id="fixture"};
             using var manifest=JsonDocument.Parse(await r.Content!.ReadAsStringAsync());
             merged=manifest.RootElement.GetProperty("parts").GetArrayLength()==chunks;
             return new{OK=merged?1:0};

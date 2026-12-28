@@ -52,6 +52,7 @@ public sealed partial class Store {
         if(automatic)GuardSeasonPermission(candidate);
         if(id<=0||Shows().Any(x=>x.Season==id.ToString()))throw new InvalidDataException("合集编号已占用，请核对绑定。");
         Exec("UPDATE shows SET season=$0 WHERE id=$1 AND season='' ",id.ToString(),candidate.Show);
+        BindSeriesMode(uid,candidate.Show,candidate.Subject,0,id);
         if(MigrationTable("native_season_attempt"))
             Exec("DELETE FROM native_season_attempt WHERE uid=$0 AND subject=$1",uid,candidate.Subject);
         if(MigrationTable("native_season_result"))

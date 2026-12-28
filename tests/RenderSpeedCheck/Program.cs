@@ -21,6 +21,10 @@ foreach(var speed in Enum.GetValues<RenderSpeed>()){
     Check(options.Contains(preset)&&options[Array.IndexOf(options,"-cq")+1]=="25",speed.Label()+" 保留 CQ");
 }
 if(args.Length==0)return;
+if(args[0]=="--cache"&&args.Length<=2){
+    await SessionCheck.Run(args.Length==2?Path.GetFullPath(args[1]):null,Check);
+    return;
+}
 if(args.Length is <4 or >6)throw new ArgumentException("ffmpeg 原片 片尾 独立空输出目录 [Balanced|Fast|Quality] [encode|reuse]");
 var dir=Path.GetFullPath(args[3]);
 if(Directory.Exists(dir)&&Directory.EnumerateFileSystemEntries(dir).Any())throw new IOException("测试目录必须为空");

@@ -10,6 +10,10 @@ public partial class MainWindow {
     void RefreshDiscovery(object sender,RoutedEventArgs e){
         try{using var store=new Store(RuntimePaths.Database);
             var rows=store.Discoveries(DateTimeOffset.UtcNow);
+            var names=rows.Any(x=>x.Bound&&!WorkNames.IsName(x.Title,x.Id))?WorkNames.Read(store):WorkNames.Empty;
+            ((DataGridTextColumn)DiscoveryGrid.Columns[0]).Binding=new System.Windows.Data.Binding{
+                Mode=System.Windows.Data.BindingMode.OneWay,Converter=new SourceUi.Display<DiscoveryRow>(
+                    x=>WorkNames.IsName(x.Title,x.Id)?x.Title:x.Bound?names.ForShow(x.Id):"番名待核")};
             DiscoveryGrid.ItemsSource=rows;
             DiscoveryTotals.Text=$"记录 {rows.Count}  ·  已核准 {rows.Count(x=>x.Bound)}  ·  可准备 {rows.Sum(x=>x.Eligible)} 集。各处进度为集数 / 最高集；失效时保留上次可信值。";
         }catch(Exception ex){DiscoverySummary.Text=ex.Message;}

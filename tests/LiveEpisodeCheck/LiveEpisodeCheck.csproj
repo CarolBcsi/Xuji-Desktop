@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Xuji.Core/Xuji.Core.csproj"/>
     <Compile Include="../../src/Xuji.Desktop/LiveEpisodesPanel.cs" Link="LiveEpisodesPanel.cs"/>
+    <Compile Include="../../src/Xuji.Desktop/WorkNames.cs" Link="WorkNames.cs"/>
     <Compile Include="../../src/Xuji.Desktop/MediaSurface.cs" Link="MediaSurface.cs"/>
   </ItemGroup>
 </Project>

@@ -11,8 +11,8 @@ namespace Xuji.Desktop;
 public sealed class ShelfScheduleWindow : Window {
     sealed record Preview(string File,string Line,int Offset,int Day,int Hour,int Minute,
         (string Intent,long Generation) Control,string Digest);
-    sealed record ScheduleRow(ShelfSchedule Item){
-        public string Show=>$"{Item.Hit.Title} · S{Item.Hit.Season}";
+    sealed record ScheduleRow(ShelfSchedule Item,string Work){
+        public string Show=>$"第 {Item.Hit.Season} 季 · {Work}";
         public string Frequency=>$"{Days[Item.Weekday]} {Item.Hour:00}:{Item.Minute:00}";
         public string Last=>Stamp(Item.Last);
         public string Next=>Stamp(Item.Next);
@@ -20,6 +20,7 @@ public sealed class ShelfScheduleWindow : Window {
     }
     static readonly string[] Days=["每日","周一","周二","周三","周四","周五","周六","周日"];
     readonly SourceCandidate? hit;
+    readonly TextBlock identity=Label("");
     readonly TabControl tabs=new(){Name="ShelfTabs"};
     readonly TextBox file=new(){Name="ShelfFile",ToolTip="可粘贴本机 JSON 的完整路径，再点读取线路"};
     readonly ComboBox line=new(){Name="ShelfLine",Width=162};
@@ -49,7 +50,8 @@ public sealed class ShelfScheduleWindow : Window {
     static DataGrid Table(string name,params (string Caption,string Key,int Width)[] fields){
         var grid=new DataGrid{Name=name,IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=false,
             HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Single};
-        foreach(var f in fields)grid.Columns.Add(new DataGridTextColumn{Header=f.Caption,Binding=new Binding(f.Key),Width=f.Width});
+        foreach(var f in fields)grid.Columns.Add(new DataGridTextColumn{Header=f.Caption,Binding=new Binding(f.Key),Width=f.Width,
+            ElementStyle=SourceUi.ReadableCell()});
         return grid;
     }
     static WrapPanel Row(params FrameworkElement[] elements){
@@ -75,9 +77,9 @@ public sealed class ShelfScheduleWindow : Window {
         root.Children.Add(tabs);Content=root;
         if(hit!=null){
             var editor=new DockPanel{Margin=new Thickness(10)};
-            var identity=Label($"{hit.Provider} · {hit.Source}  /  {hit.Show} 第 {hit.Season} 季 · {hit.Title}");
+            identity.Text=$"{SourceWorkspace.Friendly(hit.Provider)} · 第 {hit.Season} 季 · {hit.Title}";
             identity.TextWrapping=TextWrapping.NoWrap;identity.TextTrimming=TextTrimming.CharacterEllipsis;
-            identity.ToolTip=identity.Text+"\n"+hit.Link;
+            identity.ToolTip=$"{hit.Title}\n番库 ID {hit.Show} · 来源 {hit.Source}\n{hit.Link}";
             var path=new DockPanel{LastChildFill=true};
             DockAt(path,Row(choose,read),Dock.Right);
             file.Margin=new Thickness(5);file.VerticalContentAlignment=VerticalAlignment.Center;path.Children.Add(file);
@@ -94,9 +96,10 @@ public sealed class ShelfScheduleWindow : Window {
         DockAt(records,detail,Dock.Bottom);records.Children.Add(schedules);
         tabs.Items.Add(new TabItem{Header="计划记录",Content=records});
         schedules.SelectionChanged+=(_,_)=>{
-            var selected=(schedules.SelectedItem as ScheduleRow)?.Item;
+            var row=schedules.SelectedItem as ScheduleRow;
+            var selected=row?.Item;
             revoke.IsEnabled=selected?.State=="等待";
-            detail.Text=selected==null?"选择记录查看本机路径与复核说明。":$"#{selected.Id} · {selected.Hit.Show} · {selected.File}\n{selected.Note}";
+            detail.Text=selected==null?"选择记录查看本机路径与复核说明。":$"{row!.Show} · 计划 #{selected.Id} · {selected.File}\n{selected.Note}";
         };
         file.TextChanged+=(_,_)=>{line.ItemsSource=null;InvalidatePreview();};
         line.SelectionChanged+=(_,_)=>InvalidatePreview();
@@ -153,8 +156,11 @@ public sealed class ShelfScheduleWindow : Window {
         var result=await InStore(db=>{
             var subject=hit==null?null:db.BangumiFor(hit.Show);
             int day=subject==null?0:db.BangumiEntries().SingleOrDefault(x=>x.Id==subject)?.Weekday??0;
-            return (Day:day,List:db.ShelfSchedules().Select(x=>new ScheduleRow(x)).ToArray());
+            var names=WorkNames.Read(db);
+            return (Day:day,Title:hit==null?"":names.ForShow(hit.Show,hit.Title),
+                List:db.ShelfSchedules().Select(x=>new ScheduleRow(x,names.ForShow(x.Hit.Show,x.Hit.Title))).ToArray());
         });
+        if(hit!=null)identity.Text=$"{SourceWorkspace.Friendly(hit.Provider)} · 第 {hit.Season} 季 · {result.Title}";
         weekday=result.Day;
         frequency.ItemsSource=weekday is >=1 and <=7?new[]{"每日","Bangumi · "+Days[weekday]}:new[]{"每日"};
         frequency.SelectedIndex=0;

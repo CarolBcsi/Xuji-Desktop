@@ -40,7 +40,7 @@ internal sealed partial class ArchiveRemovalWindow {
             CreationProperties=ManagerBrowser(profile)};
         var cancel=new Button{Content="停止并转人工核对",Margin=new Thickness(6),Padding=new Thickness(8,4,8,4)};
         var text=new TextBlock{Margin=new Thickness(8),TextWrapping=TextWrapping.Wrap,
-            Text=$"仅核对旧稿 · UID {target.Uid} · {target.Row.Bvid} · {target.Row.Title} · {target.Row.Label}"};
+            Text=$"仅核对旧稿 · {target.Row.Title} · {target.Row.Label} · {target.Row.Bvid} · UID {target.Uid}"};
         DockPanel.SetDock(cancel,Dock.Right);
         var head=new DockPanel{Children={cancel,text}};
         DockPanel.SetDock(head,Dock.Top);

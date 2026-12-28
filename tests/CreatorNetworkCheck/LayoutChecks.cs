@@ -220,14 +220,19 @@ static partial class Program {
                     Check(!check.IsEnabled&&resume.IsEnabled&&Equals(resume.Content,"恢复整部"),"整部无核对按钮");
                     Click(resume);
                     await Capture("holds-series");
-                    Check(yes.IsEnabled&&message.Text.Contains("单集保持停投"),"整部恢复独立确认");
+                    Check(yes.IsEnabled&&message.Text.Contains("未来新集"),"整部恢复默认方案明确后续新集");
                     Click(Read<Button>(panel,"cancelHold"));
                     var recipe=Read<EpisodeSplitEditor>(panel,"holdSplit");
                     var recipeMode=Read<ComboBox>(recipe,"mode");
                     var minutes=Read<TextBox>(recipe,"minutes");
                     var seconds=Read<TextBox>(recipe,"seconds");
                     var jitter=Read<TextBox>(recipe,"jitter");
-                    Check(recipe.IsVisible&&recipeMode.SelectedIndex==0,"整部可改为逐集分 P，默认只恢复整部开关");
+                    Check(recipe.IsVisible&&recipeMode.SelectedIndex==1&&recipe.TryRead(out var standard,out _)&&
+                        standard is {TargetSeconds:120,JitterSeconds:5,NoTail:true},"整部默认两分钟浮动五秒且不拼接");
+                    recipeMode.SelectedIndex=0;
+                    Click(resume);
+                    Check(yes.IsEnabled&&message.Text.Contains("单集保持停投"),"普通模式仍可独立确认整部恢复");
+                    Click(Read<Button>(panel,"cancelHold"));
                     recipeMode.SelectedIndex=1;
                     Read<ComboBox>(recipe,"tail").SelectedIndex=3;
                     seconds.Text="10";jitter.Text="500";
@@ -238,7 +243,9 @@ static partial class Program {
                     Check(yes.IsEnabled&&!recipe.IsEnabled&&message.Text.Contains("每集单独成稿")&&
                         message.Text.Contains("未成功集")&&message.Text.Contains("单集设置优先")&&
                         message.Text.Contains("已公开、在审")&&message.Text.Contains("±15")&&
-                        message.Text.Contains("不拼接")&&htable.ActualHeight>=72,"整部分 P 明确范围、优先级与片尾");
+                        message.Text.Contains("不拼接")&&message.Text.Contains("短片尾、加长、最长")&&
+                        message.Text.Contains("曾公开的从基础档重试")&&message.Text.Contains("未公开过的本集停投")&&
+                        !message.Text.Contains("只试投一次")&&htable.ActualHeight>=72,"整部分 P 明确范围、优先级与片尾");
                     htable.SelectedIndex=1;
                     Check(check.IsEnabled&&resume.IsEnabled&&message.Text.Contains("沿用")&&message.Text.Contains("整部上传仍关闭"),"单集正常提示");
                     await Capture("holds-episode");
@@ -252,7 +259,8 @@ static partial class Program {
                     Click(resume);
                     await Capture("holds-no-tail");
                     Check(yes.IsEnabled&&message.Text.Contains("不拼接")&&message.Text.Contains("±10")&&
-                        message.Text.Contains("整部上传仍关闭"),"停投恢复确认包含浮动、无片尾及整部开关状态");
+                        message.Text.Contains("整部上传仍关闭")&&message.Text.Contains("仅本集按分 P 投稿")&&message.Text.Contains("只试投一次"),
+                        "停投恢复确认包含浮动、无片尾、单集授权及整部开关状态");
                     Click(Read<Button>(panel,"cancelHold"));
                     Read<ComboBox>(recipe,"tail").SelectedIndex=4;
                     Check(!resume.IsEnabled,"恢复单集自选片尾缺少素材不可确认");

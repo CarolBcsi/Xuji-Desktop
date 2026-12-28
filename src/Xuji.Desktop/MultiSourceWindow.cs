@@ -51,7 +51,9 @@ public sealed class SourceWorkspace:UserControl {
     readonly TextBlock status=Note("全部停止时可按顺序联网检索公开标题，或导入本机快照。");
     readonly Button online=new(){Name="OnlineSourceSearch",Content="按顺序联网搜索",Padding=new Thickness(11,6,11,6)};
     readonly Button cancel=new(){Name="CancelSourceSearch",Content="取消搜索",Visibility=Visibility.Collapsed};
-    readonly Button syncUpstream=new(){Name="SyncAnimeFlowUpstream",Content="检查 AnimeFlow 上游更新",Padding=new Thickness(11,6,11,6),ToolTip="自动跟踪 AnimeFlow 插件目录，缓存完整 JSON 规则及每个站点的线路配置；仅保存数据，不执行上游代码或自动替换已验证适配器。"};
+    readonly Button syncUpstream=new(){Name="SyncAnimeFlowUpstream",Content="检查 AnimeFlow 上游更新",Padding=new Thickness(11,6,11,6),ToolTip="每 12 小时核对一次。只采用与内置请求兼容的搜索字段。全源模式下自动纳入新增且已适配的来源，保留手动关闭和排序。"};
+    readonly Button syncAnimeko=new(){Name="SyncAnimekoUpstream",Content="更新 Animeko 订阅",Padding=new Thickness(11,6,11,6),
+        ToolTip="核对网页、JSON 和 RSS 两份目录。全源模式将自动启用可查集的订阅。正片仍须由本机授权的同站来源核实。"};
     readonly DispatcherTimer upstreamTimer=new(){Interval=TimeSpan.FromHours(12)};
     CancellationTokenSource? searchToken;
     SourceRoute? playRoute;
@@ -60,10 +62,30 @@ public sealed class SourceWorkspace:UserControl {
     Dictionary<int,DownloadPreview> previews=new();
     Dictionary<string,string> access=new();
     SourceProvider[] allSources=[];
+    IReadOnlyDictionary<string,AnimekoPeer> peers=new Dictionary<string,AnimekoPeer>();
+    HashSet<string> poolCandidates=[];
+    bool sourcePoolActive;
+    readonly Button allAdapted=new(){Name="UseAllAdaptedSources",Content="启用全部适配来源（简中优先）",Padding=new Thickness(10,5,10,5)};
     Dictionary<string,int> ranks=new();
     Dictionary<string,string> blockedLines=new();
+    Dictionary<string,WatchHostStatus> restricted=new();
+    static bool FeedInfo(SourceProvider source)=>source.Subscription?.Type=="rss";
+    string SourceUsage(SourceProvider source){
+        if(!source.Enabled)return !source.CanLookup&&!source.SupportsDownload?"未适配":"已停用";
+        if(restricted.TryGetValue(source.Id,out var site))return site.SummaryLabel;
+        if(FeedInfo(source))return "BT 订阅 · 查集";
+        if(!source.SupportsDownload)return source.CanLookup?"只查集":"未适配";
+        return access.GetValueOrDefault(source.Id,"待核对");
+    }
+    string SourceCondition(SourceProvider source){
+        string note=restricted.TryGetValue(source.Id,out var site)?site.ReviewLabel(DateTimeOffset.UtcNow)+" · ":"";
+        if(FeedInfo(source))return note+"RSS 只读取番名与集号，不下载种子或正片";
+        var peer=peers.GetValueOrDefault(source.Id);
+        return note+(blockedLines.TryGetValue(source.Id,out var names)?"已排除 "+names+" · ":"")+
+            (peer is {Provider.Length:>0}?"同站 "+Friendly(peer.Name)+" · "+peer.Status+" · ":"")+source.Format;
+    }
     readonly ComboBox sourceScope=new(){Name="SourceScope",Width=135,SelectedIndex=0,
-        ItemsSource=new[]{"全部来源","已授权待核验","仅搜索","搜索停用","待适配或复核","有黑名单线路"}};
+        ItemsSource=new[]{"全部来源","可参与下载","仅搜索","搜索停用","待适配或受限","有黑名单线路","Animeko 订阅","可查集的订阅","全部适配来源","有同站正片源","站点受限","BT / RSS 查集"}};
     readonly TextBox sourceQuery=new(){Name="SourceFilter",Width=166,MaxLength=120};
     readonly TextBlock orderMatches=Note("");
     readonly Button moveUp=new(){Name="SourceUp",Content="上移"},moveDown=new(){Name="SourceDown",Content="下移"};
@@ -76,6 +98,8 @@ public sealed class SourceWorkspace:UserControl {
     bool updating,busy,syncingUpstream,sourceReady;
     string directoryNotice="";
     readonly TextBlock blockedNotice=Note(PlaybackLineBlocklist.Notice);
+    readonly CheckBox allRouteDetails=new(){Name="AllRouteDetails",Content="全部列",VerticalAlignment=VerticalAlignment.Center,
+        Margin=new Thickness(10,0,12,0),ToolTip="窄窗口也显示番名、备选数和记录。可横向滚动查看。"};
     string ShowId=>shows.SelectedValue as string??throw new InvalidOperationException("请在「我的追番」中添加或选择番剧。");
     int Season=>int.TryParse(season.Text,out var n)&&n is >=1 and <=9999?n:throw new InvalidOperationException("季号须为 1–9999");
     string ProviderId=>provider.SelectedValue as string??throw new InvalidOperationException("请选择来源");
@@ -85,6 +109,8 @@ public sealed class SourceWorkspace:UserControl {
     internal static string Friendly(string name)=>name switch {
         "原站 FSDM" or "FSDM"=>"番薯动漫（原站）",
         "xfdmnext"=>"稀饭动漫（xfdmnext）",
+        "AniCh 备选"=>"AniCh 聚合源",
+        "NeoSekai(需要梯子访问)"=>"NeoSekai",
         "动漫共和国(应该只是个蹭热度的网站)"=>"动漫共和国",
         "Fantuan"=>"饭团（Fantuan）",
         _=>name
@@ -105,20 +131,27 @@ public sealed class SourceWorkspace:UserControl {
         policy.Name="SourcePolicy";
         var label=new FrameworkElementFactory(typeof(TextBlock));
         label.SetBinding(TextBlock.TextProperty,LabelBinding(nameof(SourceProvider.Name)));
+        label.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+        label.SetBinding(ToolTipProperty,LabelBinding(nameof(SourceProvider.Name)));
+        provider.HorizontalContentAlignment=HorizontalAlignment.Stretch;
         provider.ItemTemplate=new DataTemplate{VisualTree=label};
         var box=new FrameworkElementFactory(typeof(CheckBox));
         SourceUi.Toggle(box);
         box.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
         box.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
         box.SetValue(ToolTipProperty,"仅在队列停止时可更改下载授权，不改变搜索设置。");
+        box.SetBinding(IsEnabledProperty,new Binding(nameof(SourceProvider.SupportsDownload)));
         box.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("Name"){StringFormat="允许下载：{0}",Converter=new SourceLabel()});
         box.SetBinding(CheckBox.IsCheckedProperty,new Binding(nameof(SourceProvider.DownloadAllowed)){Mode=BindingMode.OneWay});
         box.AddHandler(CheckBox.ClickEvent,new RoutedEventHandler(ChangeDownload));
         order.Columns.Insert(1,new DataGridTemplateColumn{Header="允许下载",Width=95,CellTemplate=new DataTemplate{VisualTree=box}});
-        order.Columns.Insert(2,SnapshotColumn("自动下载权限",146,x=>x is SourceProvider p?access.GetValueOrDefault(p.Id,"待核对"):""));
+        order.Columns.Insert(2,SnapshotColumn("用途 / 状态",132,x=>x is SourceProvider p?SourceUsage(p):""));
         order.Columns[0]=SnapshotColumn("顺序 · 来源",194,x=>x is SourceProvider p?$"{ranks.GetValueOrDefault(p.Id):00}   {Friendly(p.Name)}":"");
-        order.Columns[4]=SnapshotColumn("适配规则与已屏蔽线路",315,x=>x is SourceProvider p?
-            (blockedLines.TryGetValue(p.Id,out var names)?"屏蔽 "+names+" · ":"")+p.Format:"");
+        order.Columns[4]=SnapshotColumn("线路与站点说明",315,x=>x is SourceProvider p?SourceCondition(p):"");
+        order.SelectionChanged+=(_,_)=>{
+            if(!updating&&order.SelectedItem is SourceProvider p&&tabs.SelectedIndex==0)
+                status.Text=Friendly(p.Name)+" · "+SourceCondition(p);
+        };
         hits.Columns.Insert(1,SnapshotColumn("来源权限",146,x=>x is SourceCandidate h?access.GetValueOrDefault(h.Source,"待核对"):""));
         routes.Columns.Insert(2,SnapshotColumn("该来源自动下载",149,x=>x is SourceRoute r?previews.GetValueOrDefault(r.Episode)?.Status??"":""));
         routes.Columns.Insert(3,SnapshotColumn("本集自动候选",172,x=>x is SourceRoute r&&
@@ -129,11 +162,21 @@ public sealed class SourceWorkspace:UserControl {
             for(int i=0;i<minimum.Length;i++)grid.Columns[i].MinWidth=minimum[i];
             grid.Columns[fill].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
         }
-        Fit(order,4,181,84,126,90,156,85,180);
-        Fit(hits,5,140,126,148,72,72,120);
-        Fit(routes,6,48,142,123,150,93,72,95,71,123);
+        Fit(order,4,177,81,119,90,156,82,180);
+        Fit(hits,5,130,119,138,63,62,106);
+        Fit(routes,4,48,138,123,150,90,72,106,71,123);
         order.Columns[6].Visibility=Visibility.Collapsed;
         order.SizeChanged+=(_,e)=>order.Columns[3].Visibility=e.NewSize.Width<825?Visibility.Collapsed:Visibility.Visible;
+        void FitRouteDetails(){
+            bool all=allRouteDetails.IsChecked==true;
+            double width=routes.ActualWidth;
+            routes.Columns[6].Visibility=all||width>=870?Visibility.Visible:Visibility.Collapsed;
+            routes.Columns[7].Visibility=all||width>=750?Visibility.Visible:Visibility.Collapsed;
+            routes.Columns[8].Visibility=all||width>=965?Visibility.Visible:Visibility.Collapsed;
+            allRouteDetails.Visibility=width<965?Visibility.Visible:Visibility.Collapsed;
+        }
+        routes.SizeChanged+=(_,_)=>FitRouteDetails();
+        allRouteDetails.Click+=(_,_)=>FitRouteDetails();
     }
     void ChangeDownload(object sender,RoutedEventArgs e){
         if(sender is not CheckBox {DataContext:SourceProvider selected} box)return;
@@ -154,13 +197,22 @@ public sealed class SourceWorkspace:UserControl {
             if(query!=""&&!Friendly(item.Name).Contains(query,StringComparison.OrdinalIgnoreCase)&&
                 !item.Name.Contains(query,StringComparison.OrdinalIgnoreCase)&&
                 !item.Family.Contains(query,StringComparison.OrdinalIgnoreCase)&&
-                !item.Id.Contains(query,StringComparison.OrdinalIgnoreCase))return false;
+                !item.Id.Contains(query,StringComparison.OrdinalIgnoreCase)&&
+                !SourceUsage(item).Contains(query,StringComparison.OrdinalIgnoreCase)&&
+                !SourceCondition(item).Contains(query,StringComparison.OrdinalIgnoreCase)&&
+                !(peers.GetValueOrDefault(item.Id) is {Provider.Length:>0} peer&&Friendly(peer.Name).Contains(query,StringComparison.OrdinalIgnoreCase)))return false;
             return sourceScope.SelectedIndex switch{
-                1=>access[item.Id]=="已授权 · 待核验",
+                1=>access[item.Id]=="可参与下载",
                 2=>item.Enabled&&!item.DownloadAllowed,
                 3=>!item.Enabled,
-                4=>item.Enabled&&item.DownloadAllowed&&access[item.Id]!="已授权 · 待核验",
+                4=>item.Enabled&&item.DownloadAllowed&&access[item.Id]!="可参与下载"||item.IsAnimekoRule&&!item.CanLookup,
                 5=>blockedLines.ContainsKey(item.Id),
+                6=>item.IsAnimekoRule,
+                7=>item.IsAnimekoRule&&item.CanLookup,
+                8=>poolCandidates.Contains(item.Id),
+                9=>peers.GetValueOrDefault(item.Id) is {Provider.Length:>0},
+                10=>restricted.ContainsKey(item.Id),
+                11=>FeedInfo(item),
                 _=>true
             };
         }
@@ -203,12 +255,19 @@ public sealed class SourceWorkspace:UserControl {
         if(body==order||body==routes||body==hits){
             var tools=new StackPanel();
             var section=body==order?SourceUi.Heading("\uE8FD","来源与授权",downloadScope):
-                body==routes?SourceUi.Heading("\uE714","逐集选源",blockedNotice):SourceUi.Heading("\uE721","番名与线路核对");
+                body==routes?SourceUi.Heading("\uE714","逐集选源",new DockPanel{Children={allRouteDetails,blockedNotice}}):SourceUi.Heading("\uE721","番名与线路核对");
             tools.Children.Add(section);
             foreach(var element in controls)tools.Children.Add(element);
-            var scroll=new ScrollViewer{Content=SourceUi.Card(tools),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            var card=SourceUi.Card(tools);
+            var scroll=new ScrollViewer{Content=card,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-            root.SizeChanged+=(_,e)=>scroll.MaxHeight=Math.Max(76,e.NewSize.Height-132);
+            root.SizeChanged+=(_,e)=>{
+                bool compact=e.NewSize.Height<410;
+                card.Padding=compact?new Thickness(12,5,12,5):new Thickness(14,11,14,11);
+                card.Margin=new Thickness(0,0,0,compact?4:8);
+                section.Margin=new Thickness(0,0,0,compact?3:6);
+                scroll.MaxHeight=Math.Max(76,e.NewSize.Height-132);
+            };
             DockPanel.SetDock(scroll,Dock.Top);root.Children.Add(scroll);
         }else foreach(var element in controls){DockPanel.SetDock(element,Dock.Top);root.Children.Add(element);}
         root.Children.Add(body is DataGrid list?SourceUi.List(list,body==routes?
@@ -256,7 +315,7 @@ public sealed class SourceWorkspace:UserControl {
         context.Name="SourceContext";
         root.SizeChanged+=(_,e)=>{
             shows.Width=e.NewSize.Width<770?189:260;
-            provider.Width=e.NewSize.Width<770?149:198;
+            provider.Width=e.NewSize.Width<770?242:Math.Min(330,e.NewSize.Width-530);
         };
         header.Children.Add(context);
         header.Children.Add(policy);
@@ -267,13 +326,15 @@ public sealed class SourceWorkspace:UserControl {
         DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
         online.Click+=async (_,_)=>await SearchOnline();
         cancel.Click+=(_,_)=>searchToken?.Cancel();
-        syncUpstream.Click+=async (_,_)=>await SyncAnimeFlowUpstream();
-        upstreamTimer.Tick+=async (_,_)=>{if(AnimeFlowUpstreamTracker.NeedsCheck(Path.Combine(RuntimePaths.Data,"AnimeFlowUpstream"),DateTimeOffset.UtcNow))await SyncAnimeFlowUpstream();};
+        syncUpstream.Click+=async (_,_)=>await SyncAnimeFlowUpstream(true);
+        syncAnimeko.Click+=async (_,_)=>await SyncAnimekoUpstream(true);
+        Task RefreshIndexes()=>Task.WhenAll(SyncAnimeFlowUpstream(false),SyncAnimekoUpstream(false));
+        upstreamTimer.Tick+=async (_,_)=>await RefreshIndexes();
         Loaded+=async (_,_)=>{
             standalone.Visibility=Window.GetWindow(this) is MainWindow?Visibility.Collapsed:Visibility.Visible;
             if(RuntimePaths.TestDirectory==null)upstreamTimer.Start();
             if(tabs.SelectedIndex is 0 or 2 or 3&&!sourceReady)Run(ActivateSources);
-            if(RuntimePaths.TestDirectory==null&&AnimeFlowUpstreamTracker.NeedsCheck(Path.Combine(RuntimePaths.Data,"AnimeFlowUpstream"),DateTimeOffset.UtcNow))await SyncAnimeFlowUpstream();
+            if(RuntimePaths.TestDirectory==null)await RefreshIndexes();
         };
         Unloaded+=(_,_)=>upstreamTimer.Stop();
         root.Children.Add(tabs);Content=root;
@@ -310,10 +371,18 @@ public sealed class SourceWorkspace:UserControl {
             try{SourceNetwork.Mode=mode;status.Text="来源网络已保存："+mode+"。虚拟网卡可能同时接管两种连接。";}
             catch(Exception ex){status.Text="保存网络设置失败："+ex.Message;network.SelectedItem=SourceNetwork.Mode;}
         };
+        var parallel=new ComboBox{Name="SourceParallelSegments",ItemsSource=new[]{1,2,3,4},SelectedItem=SourceNetwork.SegmentParallelism,
+            MinWidth=75,ToolTip="视频分片同时接收的数量。1 路最省资源，4 路为原默认值，下一次接收生效。"};
+        parallel.SelectionChanged+=(_,_)=>{
+            if(parallel.SelectedItem is not int value||SourceNetwork.SegmentParallelism==value)return;
+            try{SourceNetwork.SegmentParallelism=value;status.Text=$"下一次接收视频时，每集最多并行下载 {value} 个分片。";}
+            catch(Exception error){status.Text="并发设置未保存。"+error.Message;parallel.SelectedItem=SourceNetwork.SegmentParallelism;}
+        };
+        network.ToolTip="自动模式在连接失败时切换。内置浏览器和账号接口使用系统设置。";
         var options=new Expander{Header="网络和规则设置",Margin=new Thickness(4),Content=new StackPanel{Children={
-            Line(Note("来源网络"),network,Note("自动模式在连接失败时切换。内置浏览器和账号接口使用系统设置。")),
-            Line(verifySearch,syncUpstream,Act("导入 AnimeFlow 规则",_=>ReadFile("导入授权的搜索规则",json,(db,s)=>$"已读取 {db.ImportAnimeProfiles(s)} 份规则。"))),
-            Note("停机后可改下载权限。AnimeFlow 每 12 小时复查目录，新增来源默认关闭。导入新规则会清除对应旧候选和绑定。AniCh 请到「AniCh 登录与线路」。")
+            Line(Note("来源网络"),network,Note("每集并行下载分片数"),parallel,Note("1 路省资源，4 路为默认值。")),
+            Line(verifySearch,syncUpstream,syncAnimeko,Act("导入 AnimeFlow 规则",_=>ReadFile("导入授权的搜索规则",json,(db,s)=>$"已读取 {db.ImportAnimeProfiles(s)} 份规则。"))),
+            Note("停机后可改下载权限。上游每 12 小时更新。全源模式仅自动纳入新增且适配的来源，保留手动停用、暂停和本季固定。导入新规则会清除对应旧候选和绑定。")
         }}};
         options.Expanded+=(_,_)=>{order.Columns[6].Visibility=Visibility.Visible;ShowContext();};
         options.Collapsed+=(_,_)=>{order.Columns[6].Visibility=Visibility.Collapsed;ShowContext();};
@@ -323,25 +392,35 @@ public sealed class SourceWorkspace:UserControl {
             bool changed=includeAniCh?db.UsePrimaryAndAniChDownloads(before):db.UsePrimaryDownloads(before);
             Reload(db,"FSDM");
             status.Text=(changed?"已保存。":"设置未变。")+
-                (includeAniCh?"仅允许番薯 → 稀饭 → AniCh 下载。AniCh 需已登录，自动下载只选明确标注简中的线路。":"只允许番薯、稀饭下载。")+
-                "其他来源保留搜索开关，固定到其他来源的番季将等待。";
+                (includeAniCh?"三源预设，AniCh 需已登录，简中优先。":"双源预设，番薯、稀饭优先。")+
+                "已关闭自动扩展。保留手动停用，实际可用范围见授权顺序，固定到其他来源的番季将等待。";
         }
+        SourceUi.Primary(allAdapted);
+        allAdapted.Click+=(_,_)=>Run(db=>{
+            if(allSources.Length==0)throw new InvalidOperationException("请先刷新来源目录。");
+            bool enabled=!sourcePoolActive;
+            db.UseAllAdaptedSources(enabled,allSources,sourcePoolActive);
+            Reload(db,"FSDM",false);
+            status.Text=enabled?"全源模式已开启。新适配来源将自动纳入。手动关闭、站点暂停、黑名单和单季限制仍有效。":
+                "已停止自动扩展，现有搜索和下载设置保持不变。";
+        });
         Page("来源顺序",order,
             new WrapPanel{Children={
             Line(SourceUi.Search(sourceQuery,"来源、分组或编号"),sourceScope,orderMatches,clearSources,
                 Act("刷新",db=>Reload(db,(order.SelectedItem as SourceProvider)?.Id),"SourceRefresh")),
-            Line(Act("只允许番薯和稀饭下载",db=>ApplyDownloads(db,false),"OnlyPrimaryDownloads"),
-                Act("只允许番薯 → 稀饭 → AniCh 下载",db=>ApplyDownloads(db,true),"PrimaryAndAniChDownloads"),
+            Line(allAdapted,Act("仅番薯、稀饭",db=>ApplyDownloads(db,false),"OnlyPrimaryDownloads"),
+                Act("仅番薯、稀饭和 AniCh",db=>ApplyDownloads(db,true),"PrimaryAndAniChDownloads"),
+                Act("线路检测…",db=>new PlaybackInspectionWindow(db,Friendly){Owner=Window.GetWindow(this)}.ShowDialog(),"InspectPlaybackLines"),
                 Act("线路黑名单…",db=>{
                 var editor=new PlaybackLineWindow(db,order.SelectedItem is SourceProvider selected?selected.Id:null,Friendly){Owner=Window.GetWindow(this)};
                 editor.ShowDialog();
                 if(editor.Saved){Reload(db,(order.SelectedItem as SourceProvider)?.Id,false);status.Text=PlaybackLineBlocklist.Notice;}
             },"EditPlaybackLines"))}},
-            Note("最低 1080p。日常优先简中、简繁，繁中候补。补档只用番薯、稀饭和 AniCh 简中。"),
+            Note("最低 1080p，优先简中和简繁，繁中候补。广告线路单独屏蔽，站点受限时跳过该站。"),
             Line(Act("只调整顺序，番薯优先",db=>{
                 var changed=db.ApplyPreferredSourceOrder();
                 Reload(db,"FSDM");
-                status.Text=(changed?"已更新":"已是此顺序")+"："+Store.PreferredOrderLabel+"；保留停用、单季顺序及固定来源。";
+                status.Text=(changed?"已更新":"已是此顺序")+" · "+(sourcePoolActive?Store.AdaptedOrderLabel:Store.PreferredOrderLabel)+"。保留停用、单季顺序及固定来源。";
             },"PreferFsdm"),
                 moveUp,moveDown,
                 Act("启用 / 停用搜索",db=>{var p=Row;db.EnableSource(p.Id,!p.Enabled);Reload(db,p.Id);status.Text=Friendly(p.Name)+(p.Enabled?" 已停用搜索":" 已启用搜索");},"SourceToggle"),
@@ -355,6 +434,48 @@ public sealed class SourceWorkspace:UserControl {
         var inspect=new Button{Name="CheckAllSources",Content="检测全部来源",Padding=detail.Padding,
             ToolTip="按本季顺序检测公开来源和已登录的 AniCh，列出搜索和分集结果。不更改绑定，不下载视频。"};
         inspect.Click+=async (_,_)=>await SearchOnline(inspectOnly:true);
+        var subscription=new Button{Name="CheckAnimekoCatalog",Content="查所选订阅分集",Padding=detail.Padding,
+            Visibility=Visibility.Collapsed,ToolTip="核对这一季已经更新到哪一集。仅记录准确匹配的集数，自动沿用有效期内的结果。"};
+        ToolTipService.SetShowOnDisabled(subscription,true);
+        void ShowSubscription(){
+            var p=provider.SelectedItem as SourceProvider;
+            subscription.Visibility=p is {IsAnimekoRule:true}?Visibility.Visible:Visibility.Collapsed;
+            subscription.IsEnabled=!busy&&p is {Enabled:true,CanLookup:true};
+            subscription.ToolTip=p is {CanLookup:false}?"该订阅暂未适配，无法查集。":
+                p is {Enabled:false}?"请先在「来源顺序」中启用这个来源。":"只核对本季更新集数，已有近期记录时直接复用。";
+        }
+        string? subscriptionMessage=null;
+        void ClearSubscription(){
+            if(subscriptionMessage!=null&&status.Text==subscriptionMessage)status.Text="";
+            subscriptionMessage=null;
+        }
+        provider.SelectionChanged+=(_,_)=>{ClearSubscription();ShowSubscription();};
+        shows.SelectionChanged+=(_,_)=>ClearSubscription();
+        season.TextChanged+=(_,_)=>ClearSubscription();
+        ShowSubscription();
+        subscription.Click+=async (_,_)=>{
+            if(busy||updating||provider.SelectedItem is not SourceProvider {IsAnimekoRule:true,Enabled:true,CanLookup:true} p)return;
+            using var cts=new CancellationTokenSource();
+            var originalShow=shows.SelectedValue;
+            var originalSeason=season.Text;
+            void Report(string message){
+                if(!Equals(originalShow,shows.SelectedValue)||season.Text!=originalSeason||provider.SelectedValue as string!=p.Id)return;
+                status.Text=subscriptionMessage=message;
+            }
+            try{
+                string show=ShowId;int n=Season;
+                busy=true;searchToken=cts;cancel.Visibility=Visibility.Visible;subscription.IsEnabled=false;
+                Report("正在核对 "+p.Name+" 已更新的正片…");
+                var result=await Task.Run(async()=>{
+                    using var db=new Store(RuntimePaths.Database);
+                    return await db.ProbeAnimekoAsync(show,n,p.Id,cts.Token).ConfigureAwait(false);
+                },cts.Token);
+                Report(p.Name+" · 订阅"+result.Status+(result.Episodes.Length>0?"\n集号 "+string.Join("、",result.Episodes.Take(80))+
+                        (result.Episodes.Length>80?"…":""):"")+"。仅记录更新进度。");
+            }catch(OperationCanceledException){Report("已取消订阅查集。");}
+            catch(Exception error){Report("查集未完成。"+error.Message);}
+            finally{busy=false;searchToken=null;cancel.Visibility=Visibility.Collapsed;ShowSubscription();}
+        };
         lastCheck.Click+=(_,_)=>{
             if(inspection!=null&&inspection.Show==shows.SelectedValue as string&&
                 int.TryParse(season.Text,out var n)&&n==inspection.Season)
@@ -362,7 +483,7 @@ public sealed class SourceWorkspace:UserControl {
         };
         detail.Click+=async (_,_)=>await ReadEpisodes();
         Page("搜索与核对",hits,
-            Line(online,inspect,lastCheck,SourceUi.Search(keyword,"筛选已保存的番名"),Act("筛选",RefreshSearch)),
+            Line(online,inspect,subscription,lastCheck,SourceUi.Search(keyword,"筛选已保存的番名"),Act("筛选",RefreshSearch)),
             Line(Act("选定作品",db=>Bind(db,true)),Act("解除选定",db=>Bind(db,false)),detail,Act("核对线路字幕…",db=>{
                 var editor=PlaybackCaptionWindow.Create(db,ShowId,Season,(hits.SelectedItem as SourceCandidate)?.Source,Friendly);
                 editor.Owner=Window.GetWindow(this);
@@ -575,17 +696,35 @@ public sealed class SourceWorkspace:UserControl {
         if(tabs.SelectedIndex!=2)tabs.SelectedIndex=2;
         else RefreshSearch(db);
     });
-    async Task SyncAnimeFlowUpstream(){
+    async Task SyncAnimekoUpstream(bool manual){
+        if(busy||updating||!syncAnimeko.IsEnabled||!IsLoaded)return;
+        syncAnimeko.IsEnabled=false;
+        if(manual)status.Text="正在核对 Animeko 网页、JSON 和 RSS 目录…";
+        try{
+            var result=await AnimekoUpstreamSync.RunAsync(manual,CancellationToken.None);
+            if(!IsLoaded||busy||updating||!manual&&result.State is "cached" or "busy")return;
+            if(result.Ok&&sourceReady){
+                using var db=new Store(RuntimePaths.Database);
+                Reload(db,provider.SelectedValue as string,false);
+            }
+            if(manual||tabs.SelectedIndex==0)status.Text=result.Message;
+        }catch(Exception){status.Text="Animeko 订阅未更新，保留原目录。";}
+        finally{syncAnimeko.IsEnabled=true;}
+    }
+    async Task SyncAnimeFlowUpstream(bool manual){
         if(busy||updating||syncingUpstream||!IsLoaded)return;
         syncingUpstream=true;
-        syncUpstream.IsEnabled=false;status.Text="正在检查 AnimeFlow 上游索引及各来源的线路规则…";
+        syncUpstream.IsEnabled=false;
+        if(manual)status.Text="正在检查 AnimeFlow 上游索引及各来源的搜索规则…";
         try{
-            var result=await Task.Run(()=>AnimeFlowUpstreamTracker.SyncAsync(Path.Combine(RuntimePaths.Data,"AnimeFlowUpstream")).GetAwaiter().GetResult());
+            var result=await AnimeFlowUpstreamSync.RunAsync(manual,CancellationToken.None);
+            if(!IsLoaded||busy||updating||!manual&&result.State is "cached" or "busy")return;
             using var db=new Store(RuntimePaths.Database);
-            Reload(db,provider.SelectedValue as string);
-            var count=db.SourceProviders().Count(x=>x.Family=="AnimeFlow");
-            status.Text=$"上游已同步 {result.SourceCount} 个来源，新增/变更规则 {result.ChangedSources.Length} 个。列表现有 {count} 个 AnimeFlow 来源（含内置来源）；快照 {result.SnapshotId[..12]}。"+
-                directoryNotice+" 新增来源默认停用，未自动开启下载。";
+            if(result.Ok&&sourceReady)Reload(db,provider.SelectedValue as string,false);
+            if(manual||tabs.SelectedIndex==0)status.Text=result.Ok&&sourceReady?
+                AnimeFlowCoverage.Read(allSources).Summary+(result.Application is {State:not "synced"} app?
+                    app.Message:$" 新增 {result.Added} 项。"+(sourcePoolActive?
+                        "已按全源设置纳入新适配来源，保留各站的手动选择。":"启用情况及下载授权保持不变。")):result.Message;
         }catch(Exception ex){
             var error=ex.Message;
             try{using var db=new Store(RuntimePaths.Database);Reload(db,provider.SelectedValue as string);}
@@ -640,13 +779,9 @@ public sealed class SourceWorkspace:UserControl {
             cts.Token.ThrowIfCancellationRequested();
             if(!IsLoaded||routes.SelectedItem is not SourceRoute current||current!=route)return;
             status.Text=$"七色线路 {result.Line} · 第 {result.Episode} 集 · 播放位置 {result.Slot}。仅发现地址，未验证视频内容。";
-            var box=new TextBox{Name="SevenPublicLink",Text=result.Mp4,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
-                Margin=new Thickness(8),Padding=new Thickness(6),MaxHeight=125,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-            var close=new Button{Content="关闭",IsCancel=true,HorizontalAlignment=HorizontalAlignment.Right,
-                Padding=new Thickness(12,5,12,5),Margin=new Thickness(8)};
-            new Window{Title="七色动漫 · 公开地址",Owner=owner,Width=570,SizeToContent=SizeToContent.Height,
-                WindowStartupLocation=WindowStartupLocation.CenterOwner,
-                Content=new StackPanel{Margin=new Thickness(12),Children={Note(route.Title+" · "+status.Text),box,close}}}.ShowDialog();
+            var dialog=SevenAddressDialog(route.Title+" · "+status.Text,result.Mp4);
+            dialog.Owner=owner;
+            dialog.ShowDialog();
         }catch(OperationCanceledException){status.Text="已取消七色直链核对。";}
         catch(HttpRequestException){status.Text="七色页面连接失败，未重试。";}
         catch(Exception ex){status.Text="未取得七色直链："+ex.Message;}
@@ -654,6 +789,19 @@ public sealed class SourceWorkspace:UserControl {
             busy=false;searchToken=null;cancel.Visibility=Visibility.Collapsed;
             tabs.IsEnabled=shows.IsEnabled=season.IsEnabled=provider.IsEnabled=true;
         }
+    }
+    internal static Window SevenAddressDialog(string summary,string address){
+        var box=new TextBox{Name="SevenPublicLink",Text=address,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
+            Margin=new Thickness(2,8,2,8),Padding=new Thickness(6),VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var close=new Button{Content="关闭",IsCancel=true,HorizontalAlignment=HorizontalAlignment.Right,
+            Padding=new Thickness(12,5,12,5),Margin=new Thickness(2,4,2,0)};
+        var note=new ScrollViewer{Content=Note(summary),MaxHeight=72,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        DockPanel.SetDock(note,Dock.Top);DockPanel.SetDock(close,Dock.Bottom);
+        var dialog=new Window{Title="七色动漫 · 公开地址",Width=570,Height=292,MinWidth=355,MinHeight=245,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Content=new DockPanel{Margin=new Thickness(14),Children={note,close,box}}};
+        SourceUi.Dialog(dialog);
+        return dialog;
     }
     async Task ReadEpisodes(){
         if(busy||updating)return;
@@ -745,7 +893,10 @@ public sealed class SourceWorkspace:UserControl {
         updating=true;
         try{
             directoryNotice="";
-            if(syncDirectory)try{
+            var sync=db.AnimeFlowSyncStatus();
+            if(syncDirectory&&sync is {LastSuccessAt:not null} synced)
+                directoryNotice=synced.Message;
+            else if(syncDirectory)try{
                 var cached=AnimeFlowUpstreamTracker.DisplaySources(Path.Combine(RuntimePaths.Data,"AnimeFlowUpstream"));
                 if(cached.Length>0){
                     if(db.Control().Intent=="stopped"){
@@ -756,19 +907,38 @@ public sealed class SourceWorkspace:UserControl {
             }catch(Exception ex){directoryNotice="上游缓存目录未应用："+ex.Message;}
             var list=db.SourceProviders();
             allSources=list;
+            sourcePoolActive=db.SourcePoolActive();
+            poolCandidates=db.SourcePoolCandidates(list);
+            var heldHosts=db.OnlineWatchHolds();
+            var diagnoses=db.WatchHostStatuses().Where(h=>h.Held).ToArray();
+            restricted=new();
+            foreach(var p in list)
+                if(Store.WatchCatalogHost(p) is {} host&&diagnoses.FirstOrDefault(h=>Store.WatchHostPaused([h.Host],host)) is {} site)
+                    restricted[p.Id]=site;
+            peers=db.PeerDirectory(list,heldHosts);
+            allAdapted.Content=sourcePoolActive?"全源已开启 · 停止自动扩展":"启用全部适配来源（简中优先）";
+            allAdapted.ToolTip=sourcePoolActive?"停止扩展只影响上游新来源，现有权限不变。下次可单独关闭任一来源。":
+                "将启用全部已适配正片源的搜索和下载，优先番薯、稀饭、AniCh。可用订阅仅查集。以后自动纳入新适配来源，保留后续手动关闭的站点。";
+            var coverage=AnimeFlowCoverage.Read(list);
+            var summary=coverage.Summary+(sync.Application is {State:not "synced"} app?app.Message:"");
+            var animeko=db.AnimekoSyncStatus();
+            if(animeko.Total>0)summary+=$" Animeko 订阅 {animeko.Total} 个，{animeko.Ready} 个可查集。";
+            if(syncDirectory&&coverage.Directory>0&&sync.Ok)directoryNotice=summary;
             ranks=list.Select((s,i)=>(s.Id,Rank:i+1)).ToDictionary(x=>x.Id,x=>x.Rank);
             blockedLines=PlaybackLineBlocklist.Read().GroupBy(x=>x.Source)
                 .ToDictionary(g=>g.Key,g=>string.Join("、",g.Select(x=>x.Line)));
-            access=list.ToDictionary(p=>p.Id,p=>db.DownloadRestriction(p) is {Length:>0} why?why:"已授权 · 待核验");
+            access=list.ToDictionary(p=>p.Id,p=>db.DownloadRestriction(p,heldHosts) is {Length:>0} why?
+                restricted.GetValueOrDefault(p.Id)?.SummaryLabel??why:"可参与下载");
             var live=list.Where(p=>p.Enabled&&p.DownloadAllowed).Select(p=>p.Id switch{
                 "FSDM"=>"番薯","AniCh"=>"AniCh",_ when p.Name=="xfdmnext"=>"稀饭",_=>Friendly(p.Name)
             }).ToArray();
-            downloadScope.Text=live.Length switch{
+            downloadScope.Text=sourcePoolActive?
+                $"全源 · 可选 {access.Count(x=>x.Value=="可参与下载")} / 授权 {live.Length} · 仅查集 {list.Count(p=>!p.SupportsDownload&&p.Enabled&&p.CanLookup)}":live.Length switch{
                 0=>"当前没有启用且授权的来源",
                 <=3=>"全局授权顺序　"+string.Join(" → ",live),
                 _=>$"已启用并授权 {live.Length} 个来源，前两项为 {live[0]}、{live[1]}"
             };
-            downloadScope.ToolTip=string.Join(Environment.NewLine,live);
+            downloadScope.ToolTip=summary+Environment.NewLine+string.Join(Environment.NewLine,live);
             provider.ItemsSource=list;
             var selected=list.FirstOrDefault(x=>x.Id==id)??list.FirstOrDefault();
             FilterOrder(selected?.Id);provider.SelectedValue=selected?.Id;
@@ -796,7 +966,8 @@ public sealed class SourceWorkspace:UserControl {
         hits.ItemsSource=list;
         if(prior!=null)hits.SelectedItem=list.FirstOrDefault(x=>x.Source==prior.Source&&x.Link==prior.Link);
         var preview=db.PreviewDownloads(show,n);
-        previews=preview.ToDictionary(x=>x.Visible.Episode);
+        previews=preview.ToDictionary(x=>x.Visible.Episode,x=>x.Status=="站点暂停待复核"&&restricted.TryGetValue(x.Visible.Source,out var site)
+            ?x with{Status=site.SummaryLabel}:x);
         var choices=preview.Select(x=>x.Visible).ToArray();
         routes.ItemsSource=choices;
         var id=db.PinnedSource(show,n);
@@ -804,7 +975,7 @@ public sealed class SourceWorkspace:UserControl {
         var first=db.SeasonProviders(show,n).FirstOrDefault(x=>x.Enabled);
         var label=Friendly(first?.Name??"暂无启用来源");
         policy.Text=(id==""?$"{db.RoutePolicy(show,n)} · 检索首选 {label}":$"固定来源 {Friendly(p?.Name??id)} · {access.GetValueOrDefault(id,"待核对")}")+
-            $"    |    标题 {list.Length}    |    可见 {choices.Length} 集    |    有自动候选 {preview.Count(x=>x.Candidate!="")} 集";
+            $"    |    标题 {list.Length}    |    可选线路 {choices.Length} 集    |    有自动候选 {preview.Count(x=>x.Candidate!="")} 集";
         status.Text=db.Shows().Single(x=>x.Id==show).Tracking?"这里只显示所选番季的来源与分集。":"当前番剧未开启追踪，可在「我的追番」调整。";
     }
     void Bind(Store db,bool bind){

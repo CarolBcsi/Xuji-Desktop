@@ -33,6 +33,14 @@ static partial class Program {
         await Reject(reordered,"总数变化",rows.Length+1);
     }
     static async Task FlowSafetyChecks(Store db,MainWindow host){
+        var clock=DateTimeOffset.UtcNow;
+        Check(CreatorWorkspace.NextReadDeadline(clock.AddMinutes(5),null,clock.AddSeconds(5),clock.AddMinutes(2))==clock.AddSeconds(5)&&
+            CreatorWorkspace.NextReadDeadline(null,null,null,clock)==clock&&
+            CreatorWorkspace.NextReadDeadline(null,null,null,clock.AddMinutes(5),clock)==clock&&
+            CreatorWorkspace.NextReadDeadline(null,clock.AddMinutes(5),null,null,clock)==clock.AddMinutes(5)&&
+            CreatorWorkspace.NextReadDeadline(clock.AddMinutes(3),clock.AddMinutes(5),clock,clock)==clock.AddMinutes(5)&&
+            CreatorWorkspace.NextReadDeadline(clock.AddMinutes(5),clock.AddMinutes(3),clock,clock)==clock.AddMinutes(5),
+            "原稿删除分批续查、完整目录复查独立唤醒，不提前绕过网络与回执退避");
         Check(NativeCreator.RetryMembershipItem(new InvalidDataException("单稿详情 404"))&&
             !NativeCreator.RetryMembershipItem(NativeCreator.AutomationPause("账号范围变化")),
             "单稿详情缺失只延后该稿，账号或授权范围变化仍暂停");
@@ -45,7 +53,7 @@ static partial class Program {
         Set(panel,"client",creator);
         panel.AttachFlow(host);
         Task Invoke(string name,params object[] values)=>(Task)typeof(CreatorWorkspace).GetMethod(name,Flags)!.Invoke(panel,values)!;
-        bool MayFollow(long aid)=>(bool)typeof(CreatorWorkspace).GetMethod("CanFollow",Flags)!.Invoke(panel,[aid,71L])!;
+        bool MayFollow(long aid)=>(bool)typeof(CreatorWorkspace).GetMethod("CanFollow",Flags)!.Invoke(panel,[aid,71L,1])!;
         try{
             var refresh=typeof(CreatorWorkspace).GetMethod("Refresh",Flags)!
                 .CreateDelegate<Func<CancellationToken,Task>>(panel);
@@ -71,7 +79,7 @@ static partial class Program {
             db.SetScopePaused("preparation","",true);
             db.SetScopePaused("upload","",true);
             int requests=service.Requests;
-            await Invoke("StartFlow");
+            await Invoke("StartFlow",false);
             var hint=Read<TextBlock>(panel,"flowHint").Text;
             Check(hint.Contains("准备")&&hint.Contains("上传")&&hint.Contains("解除暂停")&&
                 requests==service.Requests&&!panel.ContinuousRunning,"启动前明确提示准备和上传暂停，不误报空名单或请求网络");
@@ -89,7 +97,22 @@ static partial class Program {
             fixture.StartDrill();
             NativeAutoSlot Arm()=>NativeAutoSlot.Arm(fixture,99,creator.Categories.Single(),true,DateTimeOffset.UtcNow,true);
             var permit=Arm();
+            var stamp=fixture.Control();
             var local=new LocalQueueEntry(new("local",8,"input.mp4",123,DateTime.UtcNow),901,1,71,"星港乙","render.mp4","第8话","新增","简中");
+            fixture.SetScopePaused("upload","",true);
+            var checkedAt=DateTimeOffset.UtcNow;
+            Check(permit.SameWorkflow(fixture,99,checkedAt)&&fixture.Control()==stamp&&
+                fixture.PostingHoldActive(99,checkedAt)&&!permit.SameScope(fixture,99,checkedAt),
+                "仅暂停上传允许同账号继续接收、出片和合集检查，禁止领取和提交");
+            Check(!permit.SameWorkflow(fixture,98,checkedAt)&&permit.Count==1,"上传暂停时不能更换账号或移除正在检查的作品");
+            Check(CreatorWorkspace.LocalScopeCurrent(fixture,99,local,permit)&&!CreatorWorkspace.LocalScopeCurrent(fixture,98,local,permit)&&
+                !CreatorWorkspace.LocalScopeCurrent(fixture,99,local,null),"上传暂停保留在途本地出片的核验权限，不扩展到其他账号或无授权任务");
+            fixture.SetScopePaused("preparation","",true);
+            Check(!permit.SameWorkflow(fixture,99,checkedAt)&&!CreatorWorkspace.LocalScopeCurrent(fixture,99,local,permit),"停止准备仍撤销当前工作权限");
+            fixture.SetScopePaused("preparation","",false);
+            fixture.SetScopePaused("upload","",false);
+            Check(permit.SameScope(fixture,99,checkedAt)&&!fixture.PostingHoldActive(99,checkedAt)&&fixture.Control()==stamp,
+                "只解除上传暂停后同一流程即可继续，不重新全量启动");
             var reject=new DirectoryVideo(707,"BV0000000707","星港乙 第7话",-2,"退回仅自见 · 稿件中发现问题。");
             var review=new NativeReview(99,71,7,707,reject.Bvid,reject.Title,0,false,NativeReview.First,reject.Reason);
             var parallelDirectory=new CreatorDirectory(DateTimeOffset.UtcNow,[reject],[],1);

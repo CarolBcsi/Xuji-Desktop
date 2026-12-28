@@ -111,7 +111,7 @@ internal sealed partial class ArchiveRemovalWindow:UserControl,IDisposable {
     ArchiveRemoval target=>targets[Position];
     void ShowCurrent(){
         var row=target.Row;
-        caption.Text=$"{Position+1} / {targets.Length} · {row.Label} · UID {target.Uid} · {row.Bvid} · av{row.Aid}\n{row.Title}";
+        caption.Text=$"{Position+1} / {targets.Length} · {row.Label} · {row.Title}\nUID {target.Uid} · {row.Bvid} · av{row.Aid}";
         next.Visibility=Position+1<targets.Length?Visibility.Visible:Visibility.Collapsed;
         locate.IsEnabled=delete.IsEnabled=false;
     }

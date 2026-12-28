@@ -22,7 +22,13 @@ internal sealed class NativeRepairPanel : UserControl {
         DockPanel.SetDock(top,Dock.Top);dock.Children.Add(top);
         DockPanel.SetDock(reason,Dock.Bottom);dock.Children.Add(reason);
         foreach(var (caption,key,width) in new[]{("对照结论","Action",98),("旧稿","Status",80),("番剧","Show",205),("集号","Episode",62),("标题","Title",295),("原稿 BV","OldBvid",145),("公开稿线索","Replacement",165),("判断依据","Reason",360)})
-            grid.Columns.Add(new DataGridTextColumn{Header=caption,Width=width,Binding=new Binding(key){Mode=BindingMode.OneWay}});
+            grid.Columns.Add(new DataGridTextColumn{Header=caption,Width=width,ElementStyle=CreatorLabels.Cell(),Binding=new Binding(key){Mode=BindingMode.OneWay}});
+        CreatorTableLayout.Fit<NativeRepairRow>(grid,
+            [(98,0),(82,0),(-3,0),(56,0),(-4,0),(142,1150),(154,990),(-3,840)],
+            (i,r)=>i switch{5=>CreatorTableLayout.Meaningful(r.OldBvid),6=>CreatorTableLayout.Meaningful(r.Replacement),
+                7=>CreatorTableLayout.Meaningful(r.Reason),_=>true});
+        CreatorLabels.CopyDetails<NativeRepairRow>(grid,"复制补档依据和原稿编号",r=>
+            $"{r.Title}\n{r.Action} · {r.Status} · {r.Reason}\n{r.OldBvid} · {r.OldAid} · {r.Replacement}");
         dock.Children.Add(CreatorVisual.Table(grid,"当前没有符合条件的补档记录"));Content=dock;
         filter.SelectionChanged+=(_,_)=>Apply();
         query.TextChanged+=(_,_)=>Apply();
@@ -49,7 +55,8 @@ internal sealed class NativeRepairPanel : UserControl {
     void Describe(){
         var row=grid.SelectedItem as NativeRepairRow;
         old.IsEnabled=row!=null&&row.Status!="目录未见";other.IsEnabled=row?.Action=="已有公开";
-        reason.Text=row?.Reason??"";
+        reason.Text=row==null?"":string.Join(" · ",new[]{row.Title,row.Reason,row.OldBvid,
+            CreatorTableLayout.Meaningful(row.Replacement)?"公开稿 "+row.Replacement:""}.Where(CreatorTableLayout.Meaningful));
         reason.ToolTip=reason.Text;
     }
 }

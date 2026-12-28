@@ -32,7 +32,7 @@ public sealed partial class Store {
             directory.Videos.DistinctBy(v=>v.Aid).Count()!=directory.Videos.Length||
             directory.Seasons.DistinctBy(g=>g.Id).Count()!=directory.Seasons.Length)return;
         InitShelf();
-        var titles=NativeAlias.Index(this);
+        var titles=NativeAlias.Index(this,directory);
         var groups=directory.Seasons.ToDictionary(s=>s.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         var all=directory.Seasons.SelectMany(s=>s.Members).ToArray();
         if(all.Distinct().Count()!=all.Length)return;
@@ -66,8 +66,8 @@ public sealed partial class Store {
         var repairs=new Dictionary<(string,int,int),NativeRepairItem>();
         foreach(var set in items.Where(r=>r.Uid==uid&&r.ShowId!=""&&r.Season>0&&r.Episode>0&&
             known.GetValueOrDefault(r.Original.Aid)==r.Original).GroupBy(r=>(r.ShowId,r.Season,r.Episode))){
-            if(index.Entries.ContainsKey(set.Key))continue;
             var first=set.First();
+            if(index.Entries.ContainsKey(set.Key)&&!(set.Count()==1&&first is {MemberProbe:true,Original.State:0}&&first.CanInspect))continue;
             repairs[set.Key]=set.Count()==1?first:first with{Blocked="同集多个原稿，暂缓自动备片"};
         }
         Interlocked.CompareExchange(ref publicIndex,index with{Repairs=repairs},index);
@@ -78,16 +78,75 @@ public sealed partial class Store {
         var age=DateTimeOffset.UtcNow-index.Directory.Captured;
         return age>=TimeSpan.Zero&&age<=TimeSpan.FromMinutes(40)?index:null;
     }
+    // This identity is a read-only lookup key for an older account archive.
+    // It grants no rights and must never be inserted as a local receipt.
+    internal NativeRepairItem[] HistoricalRepairTargets(long uid,CreatorDirectory current,bool includeParked=false){
+        return HistoricalTargets(uid,current,includeParked,false);
+    }
+    internal NativeRepairItem[] HistoricalInspectionTargets(long uid,CreatorDirectory current)=>
+        HistoricalTargets(uid,current,false,true);
+    NativeRepairItem[] HistoricalTargets(long uid,CreatorDirectory current,bool includeParked,bool inspect){
+        var index=CurrentPublicIndex();
+        if(index==null||index.Repairs.Count==0||uid<=0||index.Uid!=uid||index.Directory.Captured!=current.Captured||
+            !NativeRepairPlan.Complete(current))return [];
+        var known=NativePosts(uid).Concat(PreviousForCleanup(uid)).ToArray();
+        var existing=NativeReviews(uid);
+        var pending=PendingHistoricalEdits(uid).Select(p=>p.Target).Concat(PendingHistoricalReposts(uid).Select(p=>p.Target)).ToArray();
+        var enabled=NativeAutoSlot.Preview(this,uid).ToHashSet();
+        var excluded=ManualUploadQueue(uid).Where(q=>q.Removed).Select(q=>(q.Collection,q.Episode)).ToHashSet();
+        var preserved=ProtectedForCleanup(uid);
+        var removed=ManualSeasonExclusions(uid);
+        return index.Repairs.Values.Where(r=>r.CanInspect&&r.Uid==uid&&r.Original.Aid>0&&
+            !known.Any(p=>p.Aid==r.Original.Aid||p.Bvid==r.Original.Bvid||p.Title==r.Original.Title||
+                p.Collection==r.Collection&&p.Episode==r.Episode)&&
+            !existing.Any(p=>p.Aid==r.Original.Aid||p.Collection==r.Collection&&p.Episode==r.Episode)&&
+            !pending.Any(p=>p.Original.Aid==r.Original.Aid||p.Original.Bvid==r.Original.Bvid||
+                p.Collection==r.Collection&&p.Episode==r.Episode)&&
+            enabled.Contains((r.ShowId,r.Subject,r.Collection.ToString()))&&
+            (includeParked||!excluded.Contains((r.Collection.ToString(),r.Episode)))&&
+            !preserved.Contains(r.Original.Aid)&&!removed.Contains((r.Collection,r.Original.Aid))&&
+            !IsReviewBlocked(r.ShowId,r.Season,r.Episode)&&
+            current.Videos.Contains(r.Original)&&current.Seasons.Any(g=>g.Id==r.Collection&&g.State==0&&g.Complete)&&
+            !current.Seasons.Any(g=>g.Id!=r.Collection&&g.Members.Contains(r.Original.Aid))&&
+            (!r.MemberProbe||current.Seasons.Single(g=>g.Id==r.Collection).Members.Contains(r.Original.Aid))&&
+            BoundRepair(r)==r)
+            .Select(r=>inspect?r:PromoteRepair(r)).Where(r=>inspect||r.Ready)
+            .OrderBy(r=>r.Collection).ThenByDescending(r=>r.Episode).ToArray();
+    }
     internal NativeRepairItem? ReadRepair(string show,int season,int episode){
         var item=CurrentPublicIndex()?.Repairs.GetValueOrDefault((show,season,episode));
-        if(item==null||!item.Ready)return item;
-        return BangumiFor(show)==item.Subject&&Shows().Any(s=>s.Id==show&&s.Tracking&&s.Download&&
+        if(item==null||!item.CanInspect)return item;
+        return PromoteRepair(BoundRepair(item));
+    }
+    NativeRepairItem BoundRepair(NativeRepairItem item)=>
+        BangumiFor(item.ShowId)==item.Subject&&Shows().Any(s=>s.Id==item.ShowId&&s.Tracking&&s.Download&&
             s.Season==item.Collection.ToString(System.Globalization.CultureInfo.InvariantCulture))?
             item:item with{Blocked="名单或合集已变化，等待重新同步"};
+    NativeRepairItem PromoteRepair(NativeRepairItem item){
+        if(!item.MemberProbe||!item.CanInspect||HistoricalEvidence(item) is not {Code:"edit_attempt",Cid:>0} proof||
+            proof.Due(DateTimeOffset.UtcNow))return item;
+        var traffic=item.Original.State==0?ReadHistoricalTraffic(item,proof):null;
+        return item.Original.State==0&&traffic==null?item:item with{MemberProbe=false,Traffic=traffic};
+    }
+    // UI only. The session index must retain the immutable plan so expiration
+    // or a later negative owner read immediately revokes an earlier result.
+    internal NativeRepairItem DisplayRepair(NativeRepairItem item){
+        if(!item.CanInspect)return item;
+        var proof=HistoricalEvidence(item);
+        if(proof!=null&&!proof.Due(DateTimeOffset.UtcNow)&&(!proof.Candidate||
+            proof.Code is "edit_disabled" or "edit_denied" or "locked"))
+            return item with{Blocked=proof.Display.Message};
+        if(!item.MemberProbe)return item;
+        var live=PromoteRepair(BoundRepair(item));
+        if(!live.Ready)return live.Blocked!=""?live:live with{Blocked="同合集历史原稿等待定点核对身份、编辑权限和视频编号。"};
+        return live with{Reason=proof?.ReturnProof!=null?HistoricalReturnProof.Summary:
+            live.Reason+(live.Traffic!=null?" · 第一档加长":" · 短版修订")};
     }
     internal bool ReadVerifiedPublished(string show,int season,int episode){
         var index=CurrentPublicIndex();
-        return index!=null&&index.Entries.TryGetValue((show,season,episode),out var known)&&BangumiFor(show)==known.Subject&&
+        return index!=null&&index.Entries.TryGetValue((show,season,episode),out var known)&&
+            !(index.Repairs.ContainsKey((show,season,episode))&&ReadRepair(show,season,episode) is {Ready:true,Traffic:not null})&&
+            BangumiFor(show)==known.Subject&&
             Shows().Any(s=>s.Id==show&&s.Season==known.Collection);
     }
 }

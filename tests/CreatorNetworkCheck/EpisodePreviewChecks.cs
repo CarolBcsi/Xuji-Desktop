@@ -76,8 +76,14 @@ static partial class Program {
                 _=>Task.FromResult(chinese)
             };
         }
-        Uri? original=null;
-        var dialog=new CreatorEpisodeWindow(target,()=>active,Fetch,text=>copied=text,uri=>original=uri);
+        var library=new NativeArchivePanel();
+        int visits=0;
+        bool Locate(CreatorEpisodeTarget selected){
+            visits++;
+            return ReferenceEquals(target,selected)&&library.LocateOriginal(selected);
+        }
+        library.SetDirectory(directory);
+        var dialog=new CreatorEpisodeWindow(target,()=>active,Fetch,text=>copied=text,Locate);
         var edit=Read<Button>(dialog,"editOriginal");
         var copy=Read<Button>(dialog,"copy");
         var retry=Read<Button>(dialog,"retry");
@@ -94,12 +100,29 @@ static partial class Program {
             "重试成功后保留原文并独立显示中文");
         click(copy);
         Check(copied==chinese,"仅将单集中文交给隔离剪贴板");
-        click(edit);
-        Check(original?.AbsoluteUri=="https://member.bilibili.com/platform/upload/video/frame?aid=31","原稿入口只用已确认的稿件 ID，不发送简介或账号信息");
-        copied="";active=false;click(copy);
-        Check(!edit.IsEnabled,"账号变化时关闭原稿入口");
+        copied="";active=false;click(edit);
+        Check(!edit.IsEnabled&&visits==0,"账号变化时关闭原稿入口");
         Check(copied==""&&!copy.IsEnabled&&candidate.Text=="","账号变化清空旧账号内容并阻止复制");
         dialog.Close();
+        active=true;
+        var local=new CreatorEpisodeWindow(target,()=>active,Fetch,locateOriginal:Locate);
+        await local.RefreshAsync();
+        click(Read<Button>(local,"editOriginal"));
+        Check(visits==1&&library.SelectedCodes(true).SequenceEqual(["31"])&&
+            library.SelectedCodes(false).SequenceEqual([video.Bvid])&&
+            Read<TextBox>(library,"detail").Text.Contains("平台简介未更改"),
+            "仅在原生稿件页选中同一 AID、BV 和标题，简介和原稿保持不变");
+        foreach(var wrong in new[]{archive with{Aid=32},archive with{Bvid="BV0000000032"},archive with{State=-2},
+                archive with{Title="无关稿件"}}){
+            library.SetDirectory(directory with{Videos=[wrong]});
+            Check(!library.LocateOriginal(target),"原稿编号、状态或标题有变化时不定位");
+        }
+        library.SetVideos([archive]);
+        Check(!library.LocateOriginal(target),"未读取完整账号目录时不使用孤立稿件列表定位");
+        var detached=new CreatorEpisodeWindow(target,()=>true,Fetch);
+        await detached.RefreshAsync();
+        Check(Read<Button>(detached,"editOriginal").Visibility==Visibility.Collapsed,"没有工作台时不显示失效的原稿操作");
+        detached.Close();
         var suspended=new TaskCompletionSource<string>();
         CancellationToken cancellation=default;
         var delayed=new CreatorEpisodeWindow(target,()=>true,(_,_,token)=>{cancellation=token;return suspended.Task;});

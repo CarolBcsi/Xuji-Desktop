@@ -11,7 +11,7 @@ public sealed record PlaybackLineRule(string Source,string Line,string Reason);
 public static class PlaybackLineBlocklist {
     internal const string Rejected="播放线路在黑名单中，已跳过。可在「来源与分集」编辑线路黑名单。";
     internal static readonly string MxId=Store.FlowId("MX动漫");
-    static readonly string FanId=Store.FlowId("Fantuan"),AgeId=Store.FlowId("AGE动漫"),BusId=Store.FlowId("动漫巴士"),
+    static readonly string GiriId=Store.FlowId("girigiri愛動漫"),FanId=Store.FlowId("Fantuan"),AgeId=Store.FlowId("AGE动漫"),BusId=Store.FlowId("动漫巴士"),
         RepublicId=Store.FlowId("动漫共和国(应该只是个蹭热度的网站)"),RiceStarId=Store.FlowId("大米星球");
     static readonly PlaybackLineRule[] Initial=[
         new(MxId,"高清","小狸猫与小狐狸片尾、佐藤第 1 话片中出现博彩广告"),
@@ -50,12 +50,25 @@ public static class PlaybackLineBlocklist {
     static string Key(string value)=>Regex.Replace(value.Normalize(NormalizationForm.FormKC),@"[\p{Z}\p{Cf}\s]","").ToUpperInvariant();
     static string LineKey(string source,string line){
         var text=Key(line);
-        if(IsMx(source)&&Regex.IsMatch(text,@"\A高清(?:线路|線路|播放|播放线路|播放線路|源|版)?(?:\d+|\(\d+[集话話]?\))?\z"))return "高清";
+        if(source==GiriId||source=="AK-girigiri-ai-dongman"){
+            if(text is "简中" or "簡中")return "CHS";
+            if(text=="繁中")return "CHT";
+        }
+        if(IsMx(source)&&MxHighDefinition.IsMatch(text))return "高清";
         if((IsMx(source)||source==AgeId)&&Regex.IsMatch(text,@"\A非凡(?:线路|線路|播放|播放线路|播放線路|源|版)?(?:\d+|\(\d+[集话話]?\))?(?:简中|簡中|繁中|简繁|簡繁)?\z",RegexOptions.NonBacktracking))return "非凡";
         if(source==FanId&&text is "线路二" or "線路二" or "线路2" or "線路2")return "线路二";
         if(source==BusId&&text is "线路一" or "線路一" or "线路1" or "線路1")return "线路1";
         if(source==RepublicId&&text=="備用線")return "备用线";
         return text;
+    }
+    static readonly Regex MxHighDefinition=new(@"\A高清(?:线路|線路|播放|播放线路|播放線路|源|版)?(?:\d+|\(\d+[集话話]?\))?\z",RegexOptions.NonBacktracking);
+    // Match the general MX rule against labelled variants without changing the
+    // identity of a user's existing, more specific rule in the editor or file.
+    static bool Applies(PlaybackLineRule[] rules,string source,string line){
+        string value=LineKey(source,line);
+        if(rules.Any(x=>x.Source==source&&LineKey(source,x.Line)==value))return true;
+        return IsMx(source)&&value.Length>2&&value[^2..] is "简中" or "簡中" or "繁中" or "简繁" or "簡繁"&&
+            MxHighDefinition.IsMatch(value[..^2])&&rules.Any(x=>x.Source==source&&LineKey(source,x.Line)=="高清");
     }
     static PlaybackLineRule[] Validate(PlaybackLineRule[]? rules){
         if(rules==null||rules.Length>1024)throw new InvalidDataException("线路黑名单为空文件或超出 1024 条。");
@@ -90,20 +103,43 @@ public static class PlaybackLineBlocklist {
     public static string Notice=>"线路黑名单　"+Read().Length+" 条生效，自动选线和手动下载均排除";
     public static void Save(PlaybackLineRule[] expected,PlaybackLineRule[] rules){
         var next=Validate([..rules]);
+        Update(current=>{
+            if(!current.SequenceEqual(expected))throw new InvalidOperationException("黑名单已被另一窗口修改，请重新打开。");
+            using var db=new Store(RuntimePaths.Database);
+            if(db.Control().Intent!="stopped")throw new InvalidOperationException("请先停止队列再更改线路黑名单。");
+            var known=db.SourceProviders().Select(x=>x.Id).ToHashSet();
+            if(next.Any(x=>!known.Contains(x.Source)&&!expected.Contains(x)&&!Initial.Contains(x)))
+                throw new InvalidDataException("来源不可用，请刷新目录。");
+            return next;
+        });
+    }
+
+    // Merge against the current file while holding the same interprocess lock as the
+    // manual editor. A scan cannot silently discard edits made in another window.
+    internal static bool BlockDetected(string source,string line,ProgrammeAdReport report){
+        if(report.ConfirmedHit is not {} hit||string.IsNullOrWhiteSpace(line))return false;
+        var reason=$"画面检测到广告 · {(int)hit.Seconds/60:D2}:{(int)hit.Seconds%60:D2} · 见线路检测记录";
+        return Update(current=>Applies(current,source,line)
+            ?null:Validate([..current,new(source,line,reason)]));
+    }
+
+    static FileStream Acquire(string latch){
+        for(int tries=0;;tries++){
+            try{return File.Open(latch,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+            catch(IOException e)when((e.HResult&65535) is 32 or 33 && tries<20){Thread.Sleep(25);}
+        }
+    }
+    static bool Update(Func<PlaybackLineRule[],PlaybackLineRule[]?> change){
         lock(Sync){
             var file=FileName;
             MediaEngine.RejectLinks(file);
             Directory.CreateDirectory(RuntimePaths.Data);
             string latch=file+".lock";
             MediaEngine.RejectLinks(latch);
-            using var lease=File.Open(latch,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            using var lease=Acquire(latch);
             cachePath=null;
-            if(!Current().SequenceEqual(expected))throw new InvalidOperationException("黑名单已被另一窗口修改，请重新打开。");
-            using var db=new Store(RuntimePaths.Database);
-            if(db.Control().Intent!="stopped")throw new InvalidOperationException("请先停止队列再更改线路黑名单。");
-            var known=db.SourceProviders().Select(x=>x.Id).ToHashSet();
-            if(next.Any(x=>!known.Contains(x.Source)&&!expected.Contains(x)&&!Initial.Contains(x)))
-                throw new InvalidDataException("来源不可用，请刷新目录。");
+            var next=change(Current());
+            if(next==null)return false;
             string tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
                 using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
@@ -112,6 +148,7 @@ public static class PlaybackLineBlocklist {
                 }
                 File.Move(tmp,file,true);
                 cachePath=null;
+                return true;
             }finally{if(File.Exists(tmp))File.Delete(tmp);}
         }
     }
@@ -121,8 +158,7 @@ public static class PlaybackLineBlocklist {
         if(source=="大米星球")source=RiceStarId;
         var rules=Current();
         if(!rules.Any(x=>x.Source==source))return false;
-        string value=LineKey(source,line);
-        return rules.Any(x=>x.Source==source&&LineKey(source,x.Line)==value);
+        return Applies(rules,source,line);
     }
     const RegexOptions Options=RegexOptions.CultureInvariant|RegexOptions.IgnoreCase|RegexOptions.NonBacktracking;
     static Site? Website(Uri? uri){

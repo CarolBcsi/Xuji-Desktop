@@ -12,19 +12,26 @@ internal static class CreatorControlProtocol {
     const int MaxEncodedLength=64*1024;
     static readonly UTF8Encoding Utf8=new(false,true);
     static readonly HashSet<string> Operations=new(StringComparer.Ordinal){
-        "list_sources","set_source_download","set_source_enabled","move_source","pin_source",
+        "list_sources","list_source_lines","use_all_adapted_sources","refresh_animeflow_sources","set_source_network","set_download_parallelism","refresh_animeko_sources","inspect_animeko_catalog","review_source_hold","set_source_download","set_source_enabled","move_source","pin_source",
         "list_blocked_lines","replace_blocked_lines","get_render_preferences","set_render_preferences",
-        "get_auto_tail_recipes","set_auto_tail_recipes","list_watchlist","set_watch_permission",
-        "list_scope_pauses","set_scope_pause","set_creator_pause",
+        "get_auto_tail_recipes","set_auto_tail_recipes","list_watchlist","track_bangumi_subject","set_watch_permission",
+        "list_scope_pauses","set_scope_pause","set_creator_pause","list_replacement_cleanup","set_replacement_cleanup",
         "list_render_tasks","cancel_render_task","retry_render_task","get_creator_account",
-        "list_creator_collections","list_creator_receipts","list_unbound_creator_seasons",
+        "list_creator_collections","list_creator_receipts","inspect_creator_receipt","inspect_creator_processing","list_unbound_creator_seasons",
         "manage_creator_season","create_creator_season","get_media_paths","set_media_paths",
-        "list_creator_collection_members",
+        "list_creator_collection_members","list_membership_audit","list_edit_receipts",
+        "list_posting_holds","check_posting_source","resume_posting_hold",
         "list_desktop_pages","navigate_desktop_page","get_desktop_preferences","set_desktop_preferences",
         "get_desktop_info","stop_all_work","shutdown_desktop"
     };
 
     internal static bool IsKnownOperation(string operation)=>Operations.Contains(operation);
+    internal static string[] EditReceiptStates()=>["all","checking","transmitting","waiting_commit","submitting",
+        "unconfirmed","accepted","confirmed","traffic_recheck","restored","unavailable","traffic_alternate",
+        "rights_restricted","permission_restricted","user_hold","review_hold","original_missing","queued",
+        "waiting_render","deferred","unknown"];
+    internal static string[] MembershipAuditStates()=>["all","needs_add","needs_order","membership_check","review",
+        "public_unassigned","ordered","readonly_member","duplicate_episode","not_public","not_target","not_authorized","excluded","unverified"];
     internal static string[] OperationNames()=>Operations.Order(StringComparer.Ordinal).ToArray();
 
     internal static string Encode(string operation,JsonElement arguments){

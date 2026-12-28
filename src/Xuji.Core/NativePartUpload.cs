@@ -6,8 +6,11 @@ namespace Xuji.Core;
 // until the final acknowledgement, including the wait for a batch turn.
 internal sealed class NativePartUpload : IDisposable {
     readonly List<FileStream> files=[];
+    readonly List<long> cids=[];
+    internal long[] TransferredCids=>[..cids];
     long total;
-    NativePartUpload(){}
+    readonly Store preuploadStore;
+    NativePartUpload(Store db)=>preuploadStore=db;
     public void Dispose(){
         foreach(var stream in files)stream.Dispose();
         files.Clear();
@@ -53,7 +56,8 @@ internal sealed class NativePartUpload : IDisposable {
                !Path.GetExtension(part.File).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||!paths.Add(part.File)||
                part.Sha256 is not {Length:64}||!part.Sha256.All(char.IsAsciiHexDigit)||!hashes.Add(part.Sha256))
                 return $"第 {i+1} P 文件路径或指纹无效、重复。";
-            if(!double.IsFinite(part.Start)||part.Start<0||!double.IsFinite(part.Duration)||part.Duration<0||
+            if(part.UploadedCid!=0||part.EncodedSeconds<0||!double.IsFinite(part.EncodedSeconds)||
+               !double.IsFinite(part.Start)||part.Start<0||!double.IsFinite(part.Duration)||part.Duration<0||
                !double.IsFinite(part.Start+part.Duration))return $"第 {i+1} P 时间范围异常。";
             if(grouped){
                 var source=origins![i];
@@ -69,7 +73,7 @@ internal sealed class NativePartUpload : IDisposable {
     internal static async Task<NativePartUpload> OpenAsync(CreatorQueueItem item,string expected,Store db,
         CreatorQueueItem[] originals,Action guard,IProgress<NativeProgress> progress,CancellationToken ct){
         if(Issue(item,expected) is {} issue)throw new InvalidDataException(issue);
-        var upload=new NativePartUpload();
+        var upload=new NativePartUpload(db);
         try{
             var count=item.Parts?.Length??1;
             for(int i=0;i<count;i++){
@@ -119,14 +123,30 @@ internal sealed class NativePartUpload : IDisposable {
     sealed class PartProgress(IProgress<NativeProgress> report,long total,long sent,int index,int count):IProgress<NativeProgress>{
         public void Report(NativeProgress update)=>report.Report(new($"第 {index}/{count} P · {update.Step}",sent+update.Bytes,total));
     }
-    internal async Task<string[]> TransferAsync(NativeCreator creator,Action guard,IProgress<NativeProgress> progress,CancellationToken ct){
+    internal async Task<string[]> TransferAsync(NativeCreator creator,Action guard,IProgress<NativeProgress> progress,CancellationToken ct,
+        NativePartJournal? journal=null){
         var result=new string[files.Count];
         long sent=0;
-        for(int i=0;i<files.Count;i++){
+        ct.ThrowIfCancellationRequested();
+        guard();
+        int first=journal?.Restore(cids,result)??0;
+        if(first>0){
+            sent=files.Take(first).Sum(f=>f.Length);
+            progress.Report(new($"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total));
+        }
+        for(int i=first;i<files.Count;i++){
             ct.ThrowIfCancellationRequested();
             guard();
             var reporter=files.Count==1?progress:new PartProgress(progress,total,sent,i+1,files.Count);
-            result[i]=await creator.Transfer(files[i],guard,reporter,ct,files.Count>1).ConfigureAwait(false);
+            try{
+                result[i]=await creator.Transfer(files[i],guard,reporter,ct,files.Count>1,cids.Add,
+                    journal==null?null:(cid,media,done)=>journal.Merge(i,cid,media,done),
+                    journal==null||i==0?null:()=>journal.CheckPrefix(i,cids,result),preuploadStore,
+                    journal!=null&&i==0?journal.CheckFirstClaim:null).ConfigureAwait(false);
+            }catch(NativeTransferException error)when(error.PreuploadRefused406){
+                journal?.Refused(i,error.RetryAfter);
+                throw;
+            }
             if(Array.IndexOf(result,result[i])!=i)throw new InvalidDataException("分 P 媒体编号重复，未提交。");
             sent+=files[i].Length;
         }

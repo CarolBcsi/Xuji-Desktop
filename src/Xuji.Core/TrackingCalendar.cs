@@ -22,9 +22,27 @@ public static partial class TrackingCalendar {
 
     // Movie records can have one blank airdate, or no episode list. Do not
     // synthesize regular TV episodes from a subject's premiere or episode count.
-    internal static async Task<CalendarEpisode[]> ReadSchedule(HttpClient client,int subject,CancellationToken token){
+    internal static Task<CalendarEpisode[]> ReadSchedule(HttpClient client,int subject,CancellationToken token)=>
+        ReadTracked(subject,token,null,null,client);
+
+    internal static async Task<CalendarEpisode[]> ReadTracked(int subject,CancellationToken token,
+        Action<int?>? declared,Action<Exception>? metadataFailed,HttpClient? transport=null){
+        var client=transport??Client;
         var episodes=await Read(client,subject,token).ConfigureAwait(false);
-        if(episodes is not ([] or [{Episode:1,Sort:1,Airdate:""}]))return episodes;
+        bool movieCandidate=episodes is [] or [{Episode:1,Sort:1,Airdate:""}];
+        if(!movieCandidate&&declared==null)return episodes;
+        try{
+            return await ReadSubject(client,subject,episodes,movieCandidate,declared,token).ConfigureAwait(false);
+        }catch(Exception ex)when(metadataFailed!=null&&
+            ex is InvalidDataException or IOException or TimeoutException or HttpRequestException or JsonException){
+            // Optional subject metadata must not discard a verified episode schedule.
+            metadataFailed(ex);
+            return episodes;
+        }
+    }
+
+    static async Task<CalendarEpisode[]> ReadSubject(HttpClient client,int subject,CalendarEpisode[] episodes,
+        bool movieCandidate,Action<int?>? declared,CancellationToken token){
         using var request=new HttpRequestMessage(HttpMethod.Get,FormattableString.Invariant($"https://api.bgm.tv/v0/subjects/{subject}"));
         request.Headers.UserAgent.ParseAdd($"XujiStudio/XujiDesktop ({typeof(TrackingCalendar).Assembly.GetName().Version}; Windows)");
         request.Headers.Accept.ParseAdd("application/json");
@@ -36,8 +54,12 @@ public static partial class TrackingCalendar {
         string Text(string key)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(key,out var v)&&
             v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
         if(Integer("id")!=subject||Integer("type") is not (2 or 6))
-            throw new InvalidDataException("Bangumi 电影资料编号或类型不匹配。");
+            throw new InvalidDataException("Bangumi 条目资料编号或类型不匹配。");
         int count=Integer("eps"),total=Integer("total_episodes");
+        // Bangumi total_episodes counts chapter records. Only eps is the
+        // declared episode count, independent of the episode endpoint's total.
+        declared?.Invoke(count is >0 and <=99999?count:null);
+        if(!movieCandidate)return episodes;
         string date=Text("date");
         if(Text("platform") is not ("电影" or "劇場版" or "剧场版" or "Movie" or "映畫" or "映画")||
            count is <0 or >1||total is <0 or >1||count+total==0||

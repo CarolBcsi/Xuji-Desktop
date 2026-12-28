@@ -12,14 +12,15 @@ sealed record AnimeFlowUpstreamPointer(string SnapshotId,DateTimeOffset CheckedA
 sealed record AnimeFlowUpstreamSnapshot(string SnapshotId,DateTimeOffset CheckedAt,AnimeFlowUpstreamItem[] Sources);
 
 /// <summary>Tracks and caches the upstream's inert JSON plugin rules. It never executes plugin code or applies changed rules to active adapters.</summary>
-public static class AnimeFlowUpstreamTracker {
+public static partial class AnimeFlowUpstreamTracker {
     // API 3 is a valid catalogue entry. Registration never implies that a rule
     // has an executable adapter, and never grants download permission.
     internal static bool DirectoryApi(string value)=>value is "1" or "2" or "3";
-    public static AnimeFlowUpstreamItem[] BundledSources(){
+    internal static readonly Lazy<AnimeFlowUpstreamSnapshot> BundledSnapshot=new(()=>{
         using var stream=typeof(AnimeFlowUpstreamTracker).Assembly.GetManifestResourceStream("Xuji.BuiltinFlowDirectory.json")!;
-        return JsonSerializer.Deserialize<AnimeFlowUpstreamSnapshot>(stream)!.Sources;
-    }
+        return JsonSerializer.Deserialize<AnimeFlowUpstreamSnapshot>(stream)!;
+    });
+    public static AnimeFlowUpstreamItem[] BundledSources()=>BundledSnapshot.Value.Sources.ToArray();
     // A previous installation may already have a complete, but older, snapshot.
     // Keep its entries and order. Only supplement it when this release is newer.
     internal static AnimeFlowUpstreamItem[] DisplaySources(string root){
@@ -30,39 +31,54 @@ public static class AnimeFlowUpstreamTracker {
         var names=cached.Select(x=>x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return cached.Concat(bundled.Where(x=>names.Add(x.Name))).Take(MaxSources).ToArray();
     }
-    const string IndexUrl="https://raw.githubusercontent.com/openAnimeFlow/animeFlow-assets/main/plugins/index.json";
-    const string Origin="https://raw.githubusercontent.com";
-    const int IndexLimit=256*1024,RuleLimit=1024*1024,MaxSources=64;
+    const string Origin="https://raw.githubusercontent.com/openAnimeFlow/animeFlow-assets/refs/heads/main/plugins/";
+    const string IndexUrl=Origin+"index.json";
+    const int IndexLimit=256*1024,RuleLimit=1024*1024,MaxSources=64,TotalLimit=8*1024*1024;
     static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true,MaxDepth=24};
     static readonly Regex RuleFile=new(@"\A[a-zA-Z0-9_-]{1,80}\.json\z",RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
     static readonly Regex SnapshotKey=new(@"\A[0-9A-F]{64}\z",RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    static bool SafeFile(string? path)=>path!=null&&RuleFile.IsMatch(path)&&
+        !Regex.IsMatch(path,@"\A(?:index|snapshot|CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\.json\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
     public static bool NeedsCheck(string root,DateTimeOffset now,TimeSpan? interval=null){
         var pointer=ReadPointer(root);
         return pointer==null||pointer.CheckedAt>now||now-pointer.CheckedAt>=(interval??TimeSpan.FromHours(12));
     }
+    internal static bool Published(string root,string snapshot,DateTimeOffset? checkedAt)=>
+        ReadPointer(root) is {} pointer&&pointer.SnapshotId==snapshot&&pointer.CheckedAt==checkedAt;
 
     /// <summary>Reads the last complete, locally cached directory without contacting the upstream.</summary>
-    public static AnimeFlowUpstreamItem[] ReadLatestSources(string root){
+    public static AnimeFlowUpstreamItem[] ReadLatestSources(string root)=>ReadVerified(root,null,out _,out _);
+    internal static AnimeFlowUpstreamItem[] ReadVerified(string root,Action<AnimeFlowUpstreamItem,byte[]>? verified,
+        out string snapshotId,out DateTimeOffset checkedAt){
+        snapshotId="";checkedAt=default;
+        var pointer=ReadPointer(root);
         var snapshot=ReadCurrentSnapshot(root);
-        if(snapshot==null)return [];
+        if(snapshot==null||pointer==null||snapshot.SnapshotId!=pointer.SnapshotId)return [];
+        snapshotId=snapshot.SnapshotId;checkedAt=pointer.CheckedAt;
         if(snapshot.Sources is null||snapshot.Sources.Length is 0 or > MaxSources||snapshot.Sources.Any(x=>x is null))
             throw new InvalidDataException("AnimeFlow 本地目录数量异常。");
         var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(snapshot.Sources,JsonOptions)));
         if(!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(digest),Encoding.ASCII.GetBytes(snapshot.SnapshotId)))
             throw new InvalidDataException("AnimeFlow 本地目录快照摘要不匹配。");
         string folder=Path.GetFullPath(root);
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total=0;
         foreach(var item in snapshot.Sources){
-            if(item.Name.Length is 0 or >96||item.Name.Any(char.IsControl)||!DirectoryApi(item.Api)||!RuleFile.IsMatch(item.Path)||!SnapshotKey.IsMatch(item.Sha256))
+            if(string.IsNullOrWhiteSpace(item.Name)||item.Name.Length>96||item.Name.Any(char.IsControl)||!DirectoryApi(item.Api)||
+               string.IsNullOrWhiteSpace(item.Version)||item.Version.Length>32||item.Version.Any(char.IsControl)||item.UpdateTime<0||
+               !SafeFile(item.Path)||item.Sha256==null||!SnapshotKey.IsMatch(item.Sha256)||!names.Add(item.Name)||!paths.Add(item.Path))
                 throw new InvalidDataException("AnimeFlow 本地目录条目无效。");
             var path=Path.Combine(folder,"snapshots",snapshot.SnapshotId,item.Path);
             RejectLink(path);
             var info=new FileInfo(path);
-            if(!info.Exists||info.Length is <=0 or >RuleLimit)throw new InvalidDataException($"AnimeFlow 本地规则文件缺失或超限：{item.Name}");
+            if(!info.Exists||info.Length is <=0 or >RuleLimit||(total+=info.Length)>TotalLimit)throw new InvalidDataException($"AnimeFlow 本地规则文件缺失或超限：{item.Name}");
             var bytes=File.ReadAllBytes(path);
             var actual=Convert.ToHexString(SHA256.HashData(bytes));
             if(!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(actual),Encoding.ASCII.GetBytes(item.Sha256)))
                 throw new InvalidDataException($"AnimeFlow 本地规则摘要不匹配：{item.Name}");
+            verified?.Invoke(item,bytes);
         }
         return snapshot.Sources.ToArray();
     }
@@ -72,28 +88,51 @@ public static class AnimeFlowUpstreamTracker {
         return SyncAsync(root,handler,token);
     }
 
-    internal static async Task<AnimeFlowUpstreamCheck> SyncAsync(string root,HttpMessageHandler handler,CancellationToken token=default){
+    internal static async Task<AnimeFlowUpstreamCheck> SyncAsync(string root,HttpMessageHandler handler,CancellationToken token=default,bool reuseUnchanged=false,
+        bool disposeHandler=true){
         string folder=Path.GetFullPath(root);Directory.CreateDirectory(folder);RejectLink(folder);
-        using var client=new HttpClient(handler,disposeHandler:true){Timeout=TimeSpan.FromSeconds(25)};
+        using var client=new HttpClient(handler,disposeHandler){Timeout=TimeSpan.FromSeconds(25)};
         var indexBytes=await Fetch(client,new Uri(IndexUrl),IndexLimit,token).ConfigureAwait(false);
         var rows=ReadIndex(indexBytes);
-        var rules=new List<(AnimeFlowUpstreamItem Item,byte[] Bytes)>(rows.Length);
-        foreach(var row in rows){
-            token.ThrowIfCancellationRequested();
-            var uri=new Uri(Origin+"/openAnimeFlow/animeFlow-assets/main/plugins/"+row.Path,UriKind.Absolute);
-            var bytes=await Fetch(client,uri,RuleLimit,token).ConfigureAwait(false);
+        var rules=new (AnimeFlowUpstreamItem Item,byte[] Bytes)[rows.Length];
+        var cached=new Dictionary<string,(AnimeFlowUpstreamItem Item,byte[] Bytes)>(StringComparer.Ordinal);
+        if(reuseUnchanged){
+            ReadVerified(folder,(item,bytes)=>cached[item.Path]=(item,bytes),out _,out _);
+            // On a fresh installation the bundled catalogue is the baseline.
+            // Check the live index every time. Reuse a resource only for an
+            // identical path, version, name, API and update timestamp.
+            foreach(var item in BundledSources()){
+                if(cached.ContainsKey(item.Path)||!rows.Contains(item with{Sha256=""}))continue;
+                using var source=typeof(AnimeFlowUpstreamTracker).Assembly.GetManifestResourceStream("Xuji.Flow."+item.Path);
+                if(source==null||source.Length is <=0 or >RuleLimit)continue;
+                byte[] bytes=new byte[(int)source.Length];
+                source.ReadExactly(bytes);
+                cached[item.Path]=(item,bytes);
+            }
+        }
+        long total=0;
+        await Parallel.ForEachAsync(Enumerable.Range(0,rows.Length),new ParallelOptions{MaxDegreeOfParallelism=3,CancellationToken=token},async(i,ct)=>{
+            var row=rows[i];
+            ct.ThrowIfCancellationRequested();
+            var uri=new Uri(Origin+row.Path,UriKind.Absolute);
+            bool reuse=cached.TryGetValue(row.Path,out var priorRule)&&(priorRule.Item with{Sha256=""})==row;
+            var bytes=reuse?priorRule.Bytes:await Fetch(client,uri,RuleLimit,ct).ConfigureAwait(false);
+            if(Interlocked.Add(ref total,bytes.Length)>TotalLimit)throw new InvalidDataException("上游规则总大小超过限制。");
             var (name,version)=ReadRule(bytes);
             if(!name.Equals(row.Name,StringComparison.Ordinal)||!version.Equals(row.Version,StringComparison.Ordinal))
                 throw new InvalidDataException($"上游目录与规则不一致：{row.Name}");
             var item=row with{Sha256=Convert.ToHexString(SHA256.HashData(bytes))};
-            rules.Add((item,bytes));
-        }
+            if(reuse&&item!=priorRule.Item)throw new InvalidDataException("内置或已缓存的 AnimeFlow 规则与登记摘要不一致。");
+            rules[i]=(item,bytes);
+        }).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var sources=rules.Select(x=>x.Item).ToArray();
         string snapshotId=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(sources,JsonOptions)));
         var prior=ReadCurrentSnapshot(folder);
         bool first=prior==null;
-        var before=prior?.Sources.ToDictionary(x=>x.Name,x=>x.Sha256,StringComparer.Ordinal)??new Dictionary<string,string>(StringComparer.Ordinal);
+        var before=new Dictionary<string,string>(StringComparer.Ordinal);
+        if(prior?.Sources is {Length:>0 and <=MaxSources} entries)
+            foreach(var entry in entries)if(entry?.Name!=null)before[entry.Name]=entry.Sha256;
         var changed=sources.Where(x=>!before.TryGetValue(x.Name,out var digest)||digest!=x.Sha256).Select(x=>x.Name).ToArray();
         var now=DateTimeOffset.UtcNow;
         string snapshots=Path.Combine(folder,"snapshots");Directory.CreateDirectory(snapshots);RejectLink(snapshots);
@@ -101,8 +140,14 @@ public static class AnimeFlowUpstreamTracker {
         if(Directory.Exists(destination)){
             RejectLink(destination);
             var existing=Path.Combine(destination,"snapshot.json");RejectLink(existing);
-            if(new FileInfo(existing).Length>128*1024||ReadSnapshotFile(existing)?.SnapshotId!=snapshotId)
+            if(new FileInfo(existing).Length>128*1024||ReadSnapshotFile(existing) is not {Sources:not null} old||
+               old.SnapshotId!=snapshotId||!old.Sources.SequenceEqual(sources))
                 throw new IOException("已有 AnimeFlow 快照与本次校验结果不符；保留现场并停止发布。");
+            foreach(var item in sources){
+                var path=Path.Combine(destination,item.Path);RejectLink(path);
+                if(new FileInfo(path).Length is <=0 or >RuleLimit||Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))!=item.Sha256)
+                    throw new IOException("已有 AnimeFlow 快照中的规则未通过完整性校验。");
+            }
         }else{
             string staged=Path.Combine(snapshots,".pending-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staged);
@@ -126,11 +171,18 @@ public static class AnimeFlowUpstreamTracker {
     }
 
     static async Task<byte[]> Fetch(HttpClient client,Uri uri,int limit,CancellationToken token){
-        if(uri.Scheme!=Uri.UriSchemeHttps||uri.Host!="raw.githubusercontent.com"||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)throw new InvalidDataException("上游地址不在固定 HTTPS 主机内。");
-        using var request=new HttpRequestMessage(HttpMethod.Get,uri);request.Headers.UserAgent.ParseAdd("Xuji-AnimeFlow-Upstream/1.0");request.Headers.Accept.ParseAdd("application/json");
+        bool blob=uri.AbsoluteUri.StartsWith(BlobRoot,StringComparison.Ordinal)&&BlobId.IsMatch(uri.AbsoluteUri[BlobRoot.Length..]);
+        if(uri.Scheme!=Uri.UriSchemeHttps||!uri.IsDefaultPort||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||
+            uri.Host!="raw.githubusercontent.com"&&uri.AbsoluteUri!=ApplicationIndex&&!blob)
+            throw new InvalidDataException("上游地址不在固定 HTTPS 主机内。");
+        using var request=new HttpRequestMessage(HttpMethod.Get,uri);request.Headers.UserAgent.ParseAdd("Xuji-AnimeFlow-Upstream/1.0");
+        request.Headers.Accept.ParseAdd(blob?"application/vnd.github.raw+json":"application/json");
         using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
         if(response.RequestMessage?.RequestUri!=uri||(int)response.StatusCode is >=300 and <400)throw new InvalidDataException("上游重定向已阻止。");
-        if(response.StatusCode!=HttpStatusCode.OK)throw new HttpRequestException($"上游返回 HTTP {(int)response.StatusCode}。");
+        if(response.StatusCode!=HttpStatusCode.OK||response.Headers.RetryAfter!=null){
+            var retry=response.Headers.RetryAfter;
+            throw new AnimeFlowRequestException(response.StatusCode,retry?.Date??(retry?.Delta is {} delta?DateTimeOffset.UtcNow+delta:null));
+        }
         if(response.Content.Headers.ContentLength is long declared&&(declared<=0||declared>limit))throw new InvalidDataException("上游文件大小异常。");
         await using var input=await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);using var output=new MemoryStream();var buffer=new byte[16384];
         while(true){int count=await input.ReadAsync(buffer.AsMemory(),token).ConfigureAwait(false);if(count==0)break;if(output.Length+count>limit)throw new InvalidDataException("上游文件超过大小限制。");output.Write(buffer,0,count);}
@@ -146,7 +198,7 @@ public static class AnimeFlowUpstreamTracker {
         foreach(var entry in doc.RootElement.EnumerateArray()){
             if(rows.Count>=MaxSources)throw new InvalidDataException("AnimeFlow 来源数超限。");
             string name=Field(entry,"name"),version=Field(entry,"version"),path=Field(entry,"path"),api=Field(entry,"api");
-            if(name.Length is 0 or >96||name.Any(char.IsControl)||version.Length is 0 or >32||!RuleFile.IsMatch(path)||!DirectoryApi(api)||
+            if(name.Length is 0 or >96||name.Any(char.IsControl)||version.Length is 0 or >32||version.Any(char.IsControl)||!SafeFile(path)||!DirectoryApi(api)||
                 !entry.TryGetProperty("updateTime",out var stamp)||!TryStamp(stamp,out var update)||update<0)throw new InvalidDataException("AnimeFlow 索引字段无效。");
             rows.Add(new(name,version,path,update,api,""));
         }
@@ -186,4 +238,9 @@ public static class AnimeFlowUpstreamTracker {
         var file=new FileInfo(path);if(!file.Exists||file.Length is <=0 or >128*1024)return null;
         return JsonSerializer.Deserialize<AnimeFlowUpstreamSnapshot>(File.ReadAllBytes(path),JsonOptions);
     }
+}
+
+internal sealed class AnimeFlowRequestException(HttpStatusCode code,DateTimeOffset? retryAt)
+    :HttpRequestException($"上游返回 HTTP {(int)code}。",null,code){
+    public DateTimeOffset? RetryAt{get;}=retryAt;
 }

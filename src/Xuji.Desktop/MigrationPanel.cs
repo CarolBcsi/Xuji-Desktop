@@ -15,7 +15,7 @@ public sealed class MigrationPanel : UserControl {
     readonly Button cancel=new(){Content="取消",IsEnabled=false};
     readonly Button save=new(){Content="保存核对报告",IsEnabled=false};
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4,8,4,8)};
-    readonly DataGrid table=new(){AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false};
+    readonly DataGrid table=new(){Name="MigrationAuditGrid",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false};
     readonly ComboBox filter=new(){Width=146,Margin=new Thickness(0,2,8,5)};
     readonly ComboBox category=new(){Width=130,Margin=new Thickness(0,2,8,5)};
     readonly TextBox search=new(){Width=145,Margin=new Thickness(0,2,8,5),ToolTip="搜索编号、状态或摘要"};

@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using Xuji.Core;
 using Xuji.Desktop;
 
-static class Program {
+static partial class Program {
     const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     static int passed;
     static T Read<T>(object target,string name)=>(T)target.GetType().GetField(name,Flags)!.GetValue(target)!;
@@ -26,6 +26,8 @@ static class Program {
                 if(args is [] or ["--selection"])Selection();
                 if(args is [] or ["--plan"])FullPlan();
                 if(args is [] or ["--live-order"])await LiveOrder();
+                if(args is [] or ["--revision-order"])await RevisionOrder();
+                if(args is [] or ["--schedule"])SchedulePlan();
                 Console.WriteLine($"PASS queue acceptance {passed} assertions; no window, worker, network or account session started");
                 app.Shutdown(0);
             }catch(Exception error){Console.Error.WriteLine(error);app.Shutdown(1);}
@@ -148,5 +150,112 @@ static class Program {
         Check(Pick(items,reopened).Choices.Select(x=>x.Episode).SequenceEqual([9,8])&&
             reopened.ManualUploadQueue(71).Single(x=>x.Episode==7).Removed&&reopened.ManualUploadQueue(72).Length==0,
             "运行中保存的顺序及移出状态重开仍有效，其他账号隔离");
+    }
+    static async Task RevisionOrder(){
+        const long user=99;
+        const string show="隔离队列";
+        using var db=new Store(RuntimePaths.Database);
+        db.UpsertLibraryShow("revisionorder",show,show,[],"701");
+        db.SaveBangumiCalendar([new(1001,show,show,1,2026)]);
+        db.BindBangumi("revisionorder",1001);
+        foreach(var flag in new[]{"tracking","download","upload"})db.SetPermission("revisionorder",flag,true);
+        db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+        db.StartDrill();
+        var permit=NativeAutoSlot.Arm(db,user,null,true,DateTimeOffset.UtcNow,true);
+        var initial=new NativePost(user,701,10,Item(10).Title,new string('A',64),0,"","传输中",DateTimeOffset.UtcNow);
+        db.ClaimPost(initial);
+        var original=db.AdvancePost(initial,"已受理",110,"BV0000000110");
+        var video=new DirectoryVideo(original.Aid,original.Bvid,original.Title,-2,"审核未通过");
+        var directory=new CreatorDirectory(DateTimeOffset.UtcNow,[video],[new(701,show,0,0,[],true)],1);
+        db.ObserveReviews(user,directory);
+        var output=Path.Combine(MediaLibraryPaths.PrepareFolder(NativeReviewMedia.OutputFolder(user)),"revision.mp4");
+        File.WriteAllText(output,"fixture-only");
+        db.SaveRevision(db.NativeReviews(user).Single(),new(output,new string('B',64),new MediaInfo(900,1920,1080,true,"yuv420p")){
+            Source=Item(10).File,SourceWidth=1920,SourceHeight=1080},new string('D',64));
+        var revisions=db.ManagedRevisions(user,permit,directory);
+        Check(revisions is [{Revision.Action:NativeReview.First}],"退回原稿有唯一身份、成片和原片凭据时可调度修订");
+        var revision=revisions.Single();
+        CreatorQueueItem[] ordinary=[Item(11),Item(12)];
+        (CreatorQueueIndex Index,CreatorPick Pick) Rebuild(){
+            var controls=db.ManualUploadQueue(user);
+            return Store.MergeRevisions(new(ordinary),Pick(ordinary),db.ManagedRevisions(user,permit,directory),PriorityMode.Normal,false,
+                controls.ToDictionary(i=>i.Collection+"/"+i.Episode,i=>i.Position),
+                controls.Where(i=>i.Removed).Select(i=>i.Collection+"/"+i.Episode).ToHashSet());
+        }
+        var (index,pick)=Rebuild();
+        var panel=new AutoQueuePanel{ConfigurationLocked=true,Scope=permit};
+        Set(panel,"uid",user);
+        Set(panel,"directory",directory);
+        Set(panel,"workflowPosts",db.NativePosts(user));
+        var raw=new LocalQueueEntry(new("second",1,"two.mp4",100,DateTime.UtcNow),2001,1,702,"第二部","out2.mp4","第1话","新增","简中");
+        typeof(AutoQueuePanel).GetProperty(nameof(AutoQueuePanel.NativePlan),Flags)!.SetValue(panel,
+            new NativeQueuePlan(new(DateTimeOffset.UtcNow,index,new([],[])),[raw,raw with{Collection=703,Name="第三部"}],5,1,1,[]){
+                Holds=[new("701","revisionorder",show,10,"本地原片核对","旧原片已有回执","raw.mp4")]});
+        Invoke(panel,"ShowFullPlan",index,pick);
+        Invoke(panel,"ShowManualQueue",pick);
+        typeof(AutoQueuePanel).GetProperty(nameof(AutoQueuePanel.Current),Flags)!.SetValue(panel,pick.Next);
+        panel.PublishWorkflowSnapshot();
+        CreatorQueueWorkflowItem View(int episode)=>CreatorCommandServer.SafeQueueSnapshot(panel.WorkflowSnapshot)
+            .Items.Single(x=>x.Episode==episode);
+        string Key(int n)=>CreatorQueueControlKey.For("701",n);
+        Check(View(10) is {ControlKey:not null,ExecutionSequence:3}&&View(12).ControlKey!=null,
+            "旧原片核对、原稿回执不覆盖修订的可执行序号，未领取的首项也能由 MCP 调整");
+        var snapshot=panel.WorkflowSnapshot.Items;
+        Check(snapshot.Count(x=>x.Episode==1)==2&&snapshot.DistinctBy(x=>x.Index).Count()==snapshot.Length&&
+            snapshot.Where(x=>x.Episode==1).All(x=>x.Index is >=800_000_000 and <900_000_000),
+            "不同合集的同集号与受管修订各有独立索引");
+        var up=await panel.MoveQueueItemAsync(Key(10),Key(11),-1);
+        var first=await panel.MoveQueueItemAsync(Key(10),Key(12),-1);
+        Check(up.Ok&&first.Ok&&View(10).ExecutionSequence==1&&panel.Current?.Revision==revision.Revision&&
+            Rebuild().Pick.Next?.Revision==revision.Revision,"将修订上移到首位会立即改变当前候选和重排后的下次领取");
+        var claim=panel.Current!;
+        panel.SetClaimedItem(claim);
+        panel.ReleaseClaimedItem(claim with{});
+        Check(View(10) is {Active:true,ControlKey:null}&&!(await panel.ChangeQueueItemStateAsync(Key(10),false)).Ok&&
+            !(await panel.MoveQueueItemAsync(Key(12),Key(10),-1)).Ok,
+            "原稿编辑开始后锁定该集，不能移出、交换或被其他请求解锁");
+        Check((await panel.MoveQueueItemAsync(Key(11),Key(12),-1)).Ok&&ReferenceEquals(claim,panel.Current),
+            "原稿编辑期间可交换其他候选，已领取的稿件不变");
+        EditPhases(panel,revision.Revision!);
+        panel.ReleaseClaimedItem(claim);
+        Check((await panel.ChangeQueueItemStateAsync(Key(10),false)).Ok&&View(10) is {RemovedSequence:1,ControlKey:not null}&&
+            Rebuild().Pick.ParkedChoices.Single().Revision==revision.Revision&&panel.Current?.Episode==11,
+            "修订移出后回到可恢复名单，下一候选即时接续");
+        Check((await panel.ChangeQueueItemStateAsync(Key(10),true)).Ok&&View(10).ExecutionSequence==3&&
+            Rebuild().Pick.Choices.Last().Revision==revision.Revision,"恢复修订后进入实际执行队列末尾");
+        var before=db.ManualUploadQueue(user);
+        bool Refuses(Action change){
+            try{change();return false;}
+            catch(InvalidOperationException){return db.ManualUploadQueue(user).SequenceEqual(before);}
+        }
+        Check(Refuses(()=>db.ReorderManualUploadQueue(user,[("701",10),("701",11),("701",12)]))&&
+            Refuses(()=>db.SetManualUploadQueueItem(user,"701",10,true,2))&&
+            Refuses(()=>db.SaveManualUploadQueueState(user,[("701",11),("701",12)],"701",10,true)),
+            "仅凭合集和集号不能更改有回执的项目");
+        var stale=revision with{Revision=revision.Revision! with{Digest=new string('C',64)}};
+        Check(Refuses(()=>db.SaveManualUploadQueueState(user,[("701",11),("701",12)],"701",10,true,stale,permit,directory)),
+            "修订片指纹与当前有效凭据不同时拒绝使用旧对象");
+        File.Delete(output);
+        Check(!(await panel.ChangeQueueItemStateAsync(Key(10),false)).Ok&&db.ManualUploadQueue(user).SequenceEqual(before),
+            "成片不再可用时拒绝按过期快照更改名单");
+        File.WriteAllText(output,"fixture-only");
+        var sent=db.BeginOriginalEdit(original,revision.Revision!,999);
+        panel.PublishWorkflowSnapshot();
+        Check(View(10) is {State:"awaitingReceipt",Stage:"编辑回执待核",Active:false,Review:false,ControlKey:null,ExecutionSequence:null},
+            "原稿编辑待核即时撤回可执行序号与 MCP 编辑权限");
+        Check(!(await panel.ChangeQueueItemStateAsync(Key(10),false)).Ok&&
+            !(await panel.MoveQueueItemAsync(Key(12),Key(10),1)).Ok&&
+            db.ManualUploadQueue(user).SequenceEqual(before)&&db.NativePosts(user).Single()==original,
+            "编辑已经发送待核时，即使持有旧控制键也不能移动或移出，本地回执不变");
+        var accepted=db.FinishOriginalEdit(sent,NativeEditOutcome.Submitted);
+        panel.PublishWorkflowSnapshot();
+        Check(View(10) is {State:"awaitingReceipt",Stage:"编辑已受理",Active:false,Review:false}&&
+            panel.EditObservation(accepted) is {State:"awaitingReadback",Active:false},
+            "已受理编辑等待独立回读，不能当成新稿传输或待人工核对");
+        db.FinishOriginalEdit(accepted,NativeEditOutcome.Unavailable);
+        db.AdvancePost(original,"提交待核");
+        Check(!(await panel.ChangeQueueItemStateAsync(Key(10),false)).Ok&&db.ManualUploadQueue(user).SequenceEqual(before),
+            "即使旧回执保留 AID，提交待核也不能按可执行修订改变顺序");
+        db.Stop();panel.EndSession();
     }
 }

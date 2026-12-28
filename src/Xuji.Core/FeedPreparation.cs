@@ -43,7 +43,7 @@ public sealed partial class Store {
         bool Allowed()=>SourceDownloadAllowed(entry.Source)&&
             (!MainLibrary||!MediaLibraryPaths.Enabled||AllowedMediaHost(entry.Source,new Uri(entry.Mp4)));
         if(!Allowed()||
-           !AutomaticEligible(AutomaticEdition(entry.Source,EditionTags.ForAttachment("",entry.Title,entry.Mp4))))return null;
+           !AutomaticEligible(gap.Id,gap.Season,AutomaticEdition(entry.Source,EditionTags.ForAttachment("",entry.Title,entry.Mp4))))return null;
         if(FeedObservations().Any(x=>x.Show==gap.Id&&x.Season==gap.Season&&x.Episode==gap.Episode&&
             x.Mp4!=""&&x.Mp4!=entry.Mp4))return null;
         var encoder=ConfiguredEncoder();

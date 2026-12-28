@@ -11,6 +11,11 @@ public sealed class CreatorReasonsWindow : Window {
     }
 
     readonly CaptureSession session;
+    WorkNames names=WorkNames.Empty;
+    readonly Dictionary<(long,string,string,int,int),string> capturedCollections=new();
+    string Work(CaptureVideo v)=>CreatorLabels.Work(names,v.Collection,v.SiteId);
+    string PriorWork(CreatorReason r)=>CreatorLabels.Work(names,
+        capturedCollections.GetValueOrDefault((r.Aid,r.Bvid,r.SiteId,r.Season,r.Episode),""),r.SiteId);
     readonly TextBox id=Box("Id",156), page=Box("Page",55), season=Box("Season",48), episode=Box("Episode",60);
     readonly ComboBox state=new(){Name="CreatorReasonsState",ItemsSource=new[]{"全部","退回","仅自见","锁定"},SelectedIndex=0,Width=95};
     readonly TextBox reason=new(){Name="CreatorReasonsReason",Height=55,Padding=new Thickness(5),
@@ -22,12 +27,12 @@ public sealed class CreatorReasonsWindow : Window {
     readonly TextBox detail=new(){IsReadOnly=true,IsUndoEnabled=false,TextWrapping=TextWrapping.Wrap,Height=62,
         VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(5)};
     readonly Button save=Btn("Save","保存本机理由"),refresh=Btn("Refresh","刷新历史");
-    readonly DataGrid current=Table("Rows",("页","Page",50),("状态","State",78),("AID","Video.Aid",130),
-        ("BVID","Video.Bvid",145),("旧档案编号","Video.SiteId",160),("季","Video.Season",55),
-        ("集","Video.Episode",65),("采集时间","Time",110));
-    readonly DataGrid history=Table("History",("本地记录时间","Recorded.LocalDateTime",155),("状态","StateLabel",75),
-        ("AID","Aid",130),("BVID","Bvid",145),("季","Season",45),("集","Episode",55),("页","Page",45),
-        ("理由","Reason",220),("建议","Advice",280));
+    readonly DataGrid current=Table("Rows",("季","Video.Season",50),("集","Video.Episode",55),
+        ("状态","State",78),("采集时间","Time",118),("页","Page",50),("AID","Video.Aid",142),
+        ("BVID","Video.Bvid",145),("旧档案编号","Video.SiteId",160));
+    readonly DataGrid history=Table("History",("季","Season",45),("集","Episode",55),("状态","StateLabel",75),
+        ("理由","Reason",220),("下一步","Advice",255),("记录时间","Recorded.LocalDateTime",155),
+        ("AID","Aid",142),("BVID","Bvid",145),("页","Page",45));
     readonly StackPanel content=new();
     DraftRow[] rows=[];
     CreatorReason[] log=[];
@@ -40,22 +45,15 @@ public sealed class CreatorReasonsWindow : Window {
             CanUserAddRows=false,SelectionMode=DataGridSelectionMode.Single,HeadersVisibility=DataGridHeadersVisibility.Column,
             EnableRowVirtualization=true,MinHeight=95,Height=164};
         foreach(var (title,path,width) in columns)
-            grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(path),Width=width});
+            grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(path),ElementStyle=MediaSurface.Cell(path),Width=width});
         return grid;
     }
-    static WrapPanel Line(params object[] parts){
-        var bar=new WrapPanel();
-        foreach(var part in parts){
-            var control=part as FrameworkElement??new TextBlock{Text=(string)part};
-            control.VerticalAlignment=VerticalAlignment.Center;
-            control.Margin=new Thickness(0,0,9,4);
-            bar.Children.Add(control);
-        }
-        return bar;
-    }
+    static WrapPanel Line(params object[] parts)=>CreatorVisual.FieldLine(new Thickness(0,0,9,4),parts);
     public CreatorReasonsWindow(CaptureSession session){
         CreatorVisual.WindowStyle(this);
         this.session=session;
+        current.Columns.Insert(0,CreatorLabels.Column<DraftRow>("作品",182,r=>Work(r.Video)));
+        history.Columns.Insert(0,CreatorLabels.Column<CreatorReason>("作品",182,PriorWork));
         Title="稿件理由 · 本机台账";Width=1040;Height=805;MinWidth=680;MinHeight=520;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this,new NameScope());
@@ -69,7 +67,8 @@ public sealed class CreatorReasonsWindow : Window {
             element.Margin=new Thickness(0,0,0,7);content.Children.Add(element);
         }
         Add(new TextBlock{Text=$"本轮异常稿件  ·  UID {session.Account}",FontSize=18,FontWeight=FontWeights.SemiBold});
-        Add(Line("AID / BVID",id,"页",page,"季",season,"集",episode,"状态",state,clear,count));
+        Add(Line("作品 / 编号",id,"页",page,"季",season,"集",episode,"状态",state,clear,count));
+        id.ToolTip="按作品名、合集编号、旧档案编号、AID 或 BVID 筛选";
         Add(current);Add(target);
         Add(new TextBlock{Text="请粘贴已脱敏的单行理由（最多 500 字），不要填写账号资料、联系方式或链接。仅在本机留档，不会修订或重投。",
             TextWrapping=TextWrapping.Wrap});
@@ -85,13 +84,21 @@ public sealed class CreatorReasonsWindow : Window {
         absent.Checked+=(_,_)=>{reason.Clear();Buttons();};absent.Unchecked+=(_,_)=>Buttons();
         selectedOnly.Checked+=(_,_)=>DrawHistory();selectedOnly.Unchecked+=(_,_)=>DrawHistory();
         history.SelectionChanged+=(_,_)=>detail.Text=history.SelectedItem is CreatorReason r
-            ?$"{r.SiteId} · S{r.Season} 第 {r.Episode} 集 · {r.StateLabel} · {r.Captured.LocalDateTime:g} 采集\n{r.Reason}\n{r.Advice}":"";
+            ?$"{PriorWork(r)} · 第 {r.Season} 季第 {r.Episode} 集 · {r.StateLabel} · {r.Captured.LocalDateTime:g} 采集\n"+
+             $"{r.Reason}\n{r.Advice}\n旧档案编号 {r.SiteId} · AID {r.Aid} / {r.Bvid}":"";
         save.Click+=async (_,_)=>await ReadOrSave(true);
         refresh.Click+=async (_,_)=>await ReadOrSave(false);
         Loaded+=async (_,_)=>{
+            names=await Task.Run(CreatorLabels.OfflineNames);
             rows=session.Pages.SelectMany(p=>p.Videos.Select(v=>new DraftRow(p.Page,p.Captured,v,v.State switch{
                 "-2" or "退回" or "rejected"=>"退回","-50" or "仅自见"=>"仅自见","-4" or "锁定" or "locked"=>"锁定",_=>""
             }))).Where(r=>r.State!="").ToArray();
+            capturedCollections.Clear();
+            foreach(var r in rows){
+                var v=r.Video;
+                var key=(v.Aid,v.Bvid,v.SiteId,v.Season,v.Episode);
+                if(!capturedCollections.TryAdd(key,v.Collection))capturedCollections[key]="";
+            }
             if(rows.Length==0)selectedOnly.IsChecked=false;
             Filter();await ReadOrSave(false);
         };
@@ -101,14 +108,16 @@ public sealed class CreatorReasonsWindow : Window {
         var key=id.Text.Trim();
         var matches=rows.Where(r=>(state.SelectedIndex==0||r.State==state.SelectedItem as string)&&Number(page,r.Page)
             &&Number(season,r.Video.Season)&&Number(episode,r.Video.Episode)
-            &&(key==""||r.Video.Aid.ToString().Contains(key)||r.Video.Bvid.Contains(key,StringComparison.OrdinalIgnoreCase))).ToArray();
+            &&(key==""||r.Video.Aid.ToString().Contains(key)||r.Video.Bvid.Contains(key,StringComparison.OrdinalIgnoreCase)||
+                r.Video.SiteId.Contains(key,StringComparison.OrdinalIgnoreCase)||r.Video.Collection.Contains(key)||
+                Work(r.Video).Contains(key,StringComparison.OrdinalIgnoreCase))).ToArray();
         count.Text=$"{matches.Length} / {rows.Length} 条";
         current.ItemsSource=matches;current.SelectedIndex=matches.Length==1?0:-1;SelectRow();
     }
     void SelectRow(){
         absent.IsChecked=false;reason.Clear();status.Text="";
         target.Text=current.SelectedItem is DraftRow row
-            ?$"{row.State} · AID {row.Video.Aid}  /  {row.Video.Bvid} · {row.Video.SiteId} S{row.Video.Season} 第 {row.Video.Episode} 集"
+            ?$"{Work(row.Video)} · 第 {row.Video.Season} 季第 {row.Video.Episode} 集 · {row.State} · AID {row.Video.Aid} / {row.Video.Bvid}"
             :rows.Length==0?"本轮尚未采集到退回、仅自见或锁定稿件。":"请先选中上方一条稿件。";
         DrawHistory();Buttons();
     }

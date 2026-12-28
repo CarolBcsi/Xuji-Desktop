@@ -76,7 +76,7 @@ static partial class Program {
             static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))};
             var uri=request.RequestUri!;
             string stage=uri.AbsolutePath=="/preupload"?"preupload":uri.Host=="fixture.bilivideo.com"?
-                uri.Query.StartsWith("?uploads&")?"start":request.Method==HttpMethod.Put?"storage":"merge":"other";
+                uri.Query.StartsWith("?uploads=&output=json&")?"start":request.Method==HttpMethod.Put?"storage":"merge":"other";
             if(scenario==stage+"-cancel")cancellation!.Cancel();
             if(scenario.StartsWith(stage+"-",StringComparison.Ordinal)&&int.TryParse(scenario[(stage.Length+1)..],out int status)){
                 Failures++;
@@ -88,7 +88,7 @@ static partial class Program {
                 upos_uri=scenario=="filename"?"upos://fixture/.mp4":"upos://fixture/media.mp4",
                 auth="fixture-secret",chunk_size=scenario=="parameters"?0:1048576,biz_id=1}));
             if(uri.Host=="fixture.bilivideo.com"){
-                if(uri.Query.StartsWith("?uploads&"))return Task.FromResult(Json(new{upload_id=scenario=="upload-id"?"":"test"}));
+                if(uri.Query.StartsWith("?uploads=&output=json&"))return Task.FromResult(Json(new{upload_id=scenario=="upload-id"?"":"test"}));
                 if(request.Method==HttpMethod.Put)return Task.FromResult(Json(new{}));
                 return Task.FromResult(Json(new{OK=scenario=="merge"?0:1}));
             }

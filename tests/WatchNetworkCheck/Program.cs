@@ -77,6 +77,13 @@ var unavailable=none.Summary("当前没有可用的精确匹配",none.FailedHost
 Check(!unavailable.Contains("未找到候选")&&unavailable.Contains("稀饭 HTTP 503")&&WatchNetworkRecovery.Recoverable(waiting with{Status=unavailable},now),
     "单站故障按实际 HTTP 状态显示，不误判为搜索无结果");
 var safe=new WatchOutcome();
+Check(WatchOutcome.CatalogSummary(new("七色动漫","无可识别候选","本机候选 0 条"),0)=="七色动漫 未找到候选"&&
+    WatchOutcome.CatalogSummary(new("七色动漫","待核对","本机候选 0 条"),0)=="七色动漫 候选待核对"&&
+    WatchOutcome.CatalogSummary(new("七色动漫","精确匹配","分集读取超时 https://example.invalid/private"),0)=="七色动漫 超时",
+    "补查来源无匹配、需要核对和读取超时分开显示，不回显地址");
+Check(WatchOutcome.CatalogSummary(new("七色动漫","精确匹配","本地检查",2){Selected=[4,5]},0).Contains("播出时间核对")&&
+    WatchOutcome.CatalogSummary(new("七色动漫","精确匹配","本地检查",2){Selected=[4,5]},4)=="七色动漫 目录核至第 4 集（仅观察）",
+    "补查进度使用已核对的最高集号，未播或被过滤时不标为缺集");
 safe.Note("AniCh",new InvalidOperationException("未登录，请访问 https://example.invalid/private"));
 safe.Note("xfdmnext",new HttpRequestException(HttpRequestError.NameResolutionError));
 var safeStatus=safe.Summary(complete,[],h=>h);
@@ -86,6 +93,20 @@ Check(Store.WatchReason(new TimeoutException()).Contains("超时")&&
     Store.WatchReason(new UnauthorizedAccessException()).Contains("本机")&&
     Store.WatchReason(new InvalidDataException("站点要求滑块验证")).Contains("验证"),"线路超时、媒体 404、本机访问受限、站点验证分开报告");
 Check(!Store.WatchHold(new UnauthorizedAccessException("拒绝访问本机目录")),"本机目录拒绝访问不会暂停远端站点");
+Check(!Store.WatchHold(new InvalidDataException("线路黑名单损坏，暂停选线，未覆盖原件。"))&&
+    !Store.WatchHold(new InvalidOperationException("AniCh 下载授权、选择或暂停状态已变化。")),
+    "本机黑名单或授权变化不转为站点永久暂停");
+Check(WatchOutcome.HoldReason("HTTP 403，https://example.invalid/?secret=1")=="HTTP 403"&&
+    !WatchOutcome.HoldReason("https://example.invalid/?secret=1").Contains("secret"),
+    "暂停日志仅记原因类别，不保存地址或敏感参数");
+var today=new DateOnly(2026,12,26);
+Check(Store.WatchEpisodeDue([],2,today)&&Store.WatchEpisodeDue([new(1,1,"2026-12-23")],2,today)&&
+      Store.WatchEpisodeDue([new(2,2,"")],2,today)&&Store.WatchEpisodeDue([new(2,2,"2026-12-26")],2,today),
+    "无日历、只缺本集排期或日期空白，让已精确匹配的来源逐集确认");
+Check(!Store.WatchEpisodeDue([new(2,2,"2026-12-27")],2,today)&&
+      !Store.WatchEpisodeDue([new(2,2,"2026-12-27"),new(2,2,"2026-12-20")],2,today)&&
+      !Store.WatchEpisodeDue([new(2,2,"错误")],2,today)&&!Store.WatchEpisodeDue([],0,today),
+    "明确未播、排期冲突、日期异常或无效集号仍不接收");
 foreach(string state in new[]{"正在查询","站点要求验证","HTTP 403","限频等待","成功","季号或年份冲突，未联网"})
     Check(!WatchNetworkRecovery.Recoverable(waiting with{Status=state},now),"保留原排期 "+state);
 Check(Enumerable.Range(1,7).Select(WatchNetworkRecovery.DelayMinutes).SequenceEqual([2,4,8,16,30,30,30]),"连续网络故障采用受限退避");
@@ -137,6 +158,11 @@ async Task Scenario(string name,Reply reply,bool pause,bool permit=true,bool all
         !db.Events().Any(x=>x.Kind is "SOURCE_BIND" or "PUBLISH" or "ONLINE_WATCH_REVIEW"),
         name+" 未改变代次、授权、绑定或触发投稿");
     if(pause){
+        var reason=db.Events().Single(x=>x.Kind=="ONLINE_WATCH_HOLD").Detail;
+        Check(reason.StartsWith(host+" · ")&&reason.Contains(name switch{
+            "验证页"=>"站点要求验证","拒绝访问"=>"HTTP 403","站点限流"=>"HTTP 429",
+            "代理隧道认证"=>"HTTP 407","服务端要求等待"=>"Retry-After",_=>throw new Exception(name)}),
+            name+" 逐站保留首个明确暂停原因");
         using var second=new Reply(200,html,true);
         var notice=await db.CheckFsdmAfterSwitch(row,current,default,second);
         Check(second.Calls==0&&notice.Contains("待复核")&&db.OnlineWatchHolds().Contains(host),

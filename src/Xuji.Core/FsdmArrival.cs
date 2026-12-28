@@ -34,14 +34,14 @@ public sealed partial class Store {
         return new(route,hit,int.Parse(route.Line.Split(' ')[1]),ticket,stamp);
     }
 
-    static EditionMark FsdmEdition(SourceRoute route,FsdmDirect media){
+    EditionMark FsdmEdition(SourceRoute route,FsdmDirect media){
         if(route.Attachment||route.Source!="FSDM"||route.Original!=route.Episode||media.Episode!=route.Episode||
            route.Line!=$"原站线路 {media.Line}"||media.Line is <1 or >99999||media.Slot is <1 or >99999||
            !FeedMonitor.IsDirectMp4(media.Mp4)||!media.Mp4.StartsWith(FsdmOrigin+"/",StringComparison.Ordinal))
             throw new InvalidDataException("原站附件与作品线路、集号或站点不符。");
         var name=Uri.UnescapeDataString(new Uri(media.Mp4).Segments[^1]);
         var mark=AutomaticEdition(route.Source,EditionTags.ForAttachment(route.Title,"",media.Mp4));
-        if(!AutomaticEligible(mark))throw new InvalidDataException("原站附件不是简中正片。");
+        if(!AutomaticEligible(route.Show,route.Season,mark))throw new InvalidDataException("原站附件不符合本季正片和字幕要求。");
         foreach(Match label in Regex.Matches(name,@"第\s*(?<n>[0-9]+)\s*[集话話]|(?:^|[^A-Z0-9])(?:S(?<s>[0-9]+))?EP?[_. -]?(?<n>[0-9]+)(?![A-Z0-9])",
                     RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
             if(!int.TryParse(label.Groups["n"].Value,out int number)||number!=route.Episode||

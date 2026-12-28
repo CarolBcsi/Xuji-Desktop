@@ -9,6 +9,8 @@ namespace Xuji.Desktop;
 
 public sealed class MirrorBatchWindow : Window {
     readonly string show;
+    string workName="";
+    readonly TextBlock recordsHeading=Note("","选中批次查看逐集传输状态。点击上方刷新，读取最新进度。");
     readonly int season;
     readonly int[] episodes;
     readonly TabControl tabs=new(){Name="BatchTabs"};
@@ -52,7 +54,7 @@ public sealed class MirrorBatchWindow : Window {
     }
     public MirrorBatchWindow(string show,int season,int[] episodes){
         this.show=show;this.season=season;this.episodes=episodes.ToArray();
-        Title=$"批量镜像 · {show} 第 {season} 季";Width=1030;Height=700;MinWidth=795;MinHeight=580;
+        Title=$"批量镜像 · 第 {season} 季";Width=1030;Height=700;MinWidth=795;MinHeight=580;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         NameScope.SetNameScope(this,new NameScope());
         foreach(var el in new FrameworkElement[]{tabs,manifest,tail,full,bind,consent,author,preview,abort,queue,refresh,
@@ -62,6 +64,7 @@ public sealed class MirrorBatchWindow : Window {
         var top=new DockPanel();
         refresh.Margin=new Thickness(5);Add(top,refresh,Dock.Right);
         top.Children.Add(Note("","只读取获准的本机测试副本，不联网、不实际投稿。关闭窗口不会撤销已登记的任务。"));
+        Add(root,SourceUi.WorkHeading(this));
         Add(root,top);
         Add(root,status,Dock.Bottom);
         root.Children.Add(tabs);
@@ -84,7 +87,7 @@ public sealed class MirrorBatchWindow : Window {
         history.Columns.Add(new DataGridCheckBoxColumn{Header="整部补全",Binding=new Binding("Full"),Width=90});
         history.Columns.Add(new DataGridCheckBoxColumn{Header="模拟投递",Binding=new Binding("Bind"),Width=90});
         history.Height=149;
-        Add(records,Note("",$"{show} · 第 {season} 季 · 选中批次查看逐集传输状态。点击上方刷新，读取最新进度。"));
+        Add(records,recordsHeading);
         Add(records,history);
         Add(records,Line(cancel,stopOne,export));
         Add(records,detail);
@@ -178,7 +181,7 @@ public sealed class MirrorBatchWindow : Window {
             return db.SeasonProviders(show,season).Where(x=>x.Enabled&&bound.Contains(x.Id)).ToArray();
         });
         if(providers.Length==0)throw new InvalidOperationException("请先在「搜索与核对」选定本季作品。");
-        var dialog=new BatchAuthorWindow(show,season,providers){Owner=this};
+        var dialog=new BatchAuthorWindow(show,season,providers,workName){Owner=this};
         dialog.ShowDialog();
         if(dialog.SavedFile is {} path){
             Reset();manifest.Text=path;
@@ -226,8 +229,12 @@ public sealed class MirrorBatchWindow : Window {
     }
     async Task Reload(string message,long? select=null){
         var id=select??Selected?.Id;
-        var snapshot=await Query(db=>(Control:db.Control(),Rows:db.BatchHistoryRows()
+        var snapshot=await Query(db=>(Control:db.Control(),Name:WorkNames.Read(db).ForShow(show),Rows:db.BatchHistoryRows()
             .Where(x=>x.Show==show&&x.Season==season).OrderByDescending(x=>x.Id).ToArray()));
+        workName=snapshot.Name;
+        Title=$"批量镜像 · 第 {season} 季 · {workName}";
+        recordsHeading.Text="选中批次查看逐集传输状态。点击上方刷新，读取最新进度。";
+        recordsHeading.ToolTip=recordsHeading.Text+"\n番库 ID "+show;
         if(plan!=null&&plan.Lines.Any(x=>snapshot.Control!=("simulation",x.Offer.Generation))){
             Reset();message="运行代次已变化，请重新预检。";
         }

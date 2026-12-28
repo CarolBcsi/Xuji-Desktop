@@ -88,16 +88,23 @@ if(handoff){
     return;
 }
 File.Move(dest,Path.Combine(root,"first.mp4"));
+// A prior traditional release is a valid fallback in the default mode.
+// Recovery must still resolve and verify the current media independently.
+var fallback=JsonNode.Parse(initial)!;
+fallback["Line"]="繁中";
+fallback["InspectedCaption"]="繁中";
+var previous=fallback.ToJsonString();
+Sql("UPDATE watch_play SET receipt=$receipt",previous);
 using(var again=new Store(path)){
     var report=await Tick(again);
     Require(received==2&&File.Exists(dest)&&File.ReadAllBytes(dest).SequenceEqual(good),"recover "+report);
-    Require(Receipt()!=initial&&Sql("SELECT count(*) FROM watch_play")=="1","replace receipt in place");
+    Require(Receipt()!=previous&&Sql("SELECT count(*) FROM watch_play")=="1","replace receipt in place");
     await Tick(again);
     Require(received==2&&resolved==2&&db.Intakes().Count==0&&db.RenderJobs().Count==0,"receive once");
 }
-Console.WriteLine("PASS missing original recovered once after reopening");
+Console.WriteLine("PASS default fallback permits recovery of a missing traditional release once after reopening");
 File.Move(dest,Path.Combine(root,"second.mp4"));
-var record=Receipt();
+var savedReceipt=Receipt();
 async Task<string> Held(string label){
     var before=Sql("SELECT receipt FROM watch_play");
     var requests=(resolved,received);
@@ -124,11 +131,11 @@ await Existing("manual file during handoff",dest);
 db.SetPermission(show,"upload",false);
 void Change(string? json)=>Sql("UPDATE watch_play SET receipt=$receipt",json);
 async Task Damaged(string label,Action<JsonNode> edit){
-    var node=JsonNode.Parse(record)!;
+    var node=JsonNode.Parse(savedReceipt)!;
     edit(node);
     Change(node.ToJsonString());
     await Held(label);
-    Change(record);
+    Change(savedReceipt);
 }
 await Damaged("wrong subject",n=>n["Subject"]=123455);
 await Damaged("wrong show",n=>n["Gap"]!["Id"]="BGM123455");
@@ -141,7 +148,7 @@ await Damaged("relative path",n=>n["Source"]="elsewhere.mp4");
 await Damaged("missing route",n=>n["Route"]=null);
 await Damaged("invalid digest",n=>n["Digest"]=new string('x',64));
 await Damaged("repair source",n=>n["RepairOf"]="BVtrial");
-await Damaged("traditional captions",n=>n["Line"]="繁中");
+await Damaged("non-programme captions",n=>n["Line"]="简中 预告片");
 Sql("UPDATE watch_play SET intake=77");
 await Held("already linked");
 Sql("UPDATE watch_play SET intake=NULL");
@@ -201,18 +208,34 @@ await LocalProgrammeQuality.ProbeAsync(flat,tool,ct,true);
 warning=await Held("flat manual low");
 Require(warning.Contains("1080p")&&warning.Contains("已保留"),warning);
 File.Move(flat,Path.Combine(root,"manual.mp4"));
-Sql("INSERT INTO watch_play(show,season,episode,receipt) VALUES('BGM123456',1,2,$receipt)",record);
+Sql("INSERT INTO watch_play(show,season,episode,receipt) VALUES('BGM123456',1,2,$receipt)",savedReceipt);
 media=low;
 var failed=await Tick(db);
-Require(received==3&&!File.Exists(dest)&&Receipt()==record,"720p transfer must not be committed "+failed);
+Require(received==3&&!File.Exists(dest)&&Receipt()==savedReceipt,"720p transfer must not be committed "+failed);
 await Tick(db);
 Require(received==3,"failed transfer retried immediately");
 Console.WriteLine("PASS 720p recovery rejected and retry delayed");
 Sql("DELETE FROM watch_retry");
+// Change the fixture to a receipt created under the current policy. A stale
+// Edition revision would independently reject it before the caption check.
+db.Stop();
+db.SaveEdition(db.PreviewEdition(db.ReadEdition(show,1),"仅简中",false));
+var strict=db.SourceOptions(show,1).Single();
+Require(strict.Edition is {Mode:"仅简中"}&&strict==(route with{Edition=strict.Edition}),"strict policy lost the current mapping");
+var current=JsonNode.Parse(savedReceipt)!;
+current["Route"]=System.Text.Json.JsonSerializer.SerializeToNode(strict);
+savedReceipt=current.ToJsonString();
+Change(savedReceipt);
+db.StartDrill();
+await Damaged("traditional captions blocked in simplified-only mode",n=>{
+    n["Line"]="繁中";
+    n["InspectedCaption"]="繁中";
+});
+// The original simplified route must still reach the transfer below.
 media=good;
 during=()=>File.WriteAllBytes(dest,low);
 var conflict=await Tick(db);
-Require(received==4&&File.Exists(dest)&&File.ReadAllBytes(dest).SequenceEqual(low)&&Receipt()==record,
+Require(received==4&&File.Exists(dest)&&File.ReadAllBytes(dest).SequenceEqual(low)&&Receipt()==savedReceipt,
     "file appeared during recovery "+conflict);
 Console.WriteLine("PASS concurrent file and prior receipt retained");
 db.Stop();

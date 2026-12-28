@@ -67,5 +67,47 @@ static partial class Program {
         await Reject(()=>JapanSeason.Discover(missing,2026,4,null,default),"不采用残缺名单");
         using var duplicate=new HttpClient(new Fixture(_=>Page(2,Japanese(1),Japanese(1))));
         await Reject(()=>JapanSeason.Discover(duplicate,2026,4,null,default),"不采用重复 ID 名单");
+        await ManualTracking();
+    }
+    static async Task ManualTracking(){
+        foreach(string input in new[]{"123","#123"," https://bgm.tv/subject/123?from=share ",
+            "http://bangumi.tv/subject/123/#summary","https://chii.in/subject/123"})
+            Check(JapanSeason.TrySubjectId(input,out var id)&&id==123,"备选条目识别 "+input);
+        Check(new[]{"0","#-1","2147483648","123/abc","https://bgm.tv.evil.example/subject/123",
+            "https://bgm.tv@evil.example/subject/123","https://bgm.tv/character/123","https://bgm.tv/subject/123/ep"}
+            .All(x=>!JapanSeason.TrySubjectId(x,out _)),"编号溢出、非条目及伪造域名不识别");
+        var fixture=new Fixture(_=>Subject(tags:["中国"],box:new[]{new{key="放送星期",value="星期三"}}));
+        using var client=new HttpClient(fixture);
+        var target=(await SubjectSearch.Read(client,"1",2025,3,0,default)).Items.Single();
+        Check(fixture.Count==1&&target.Candidate is {Id:1,Type:2,Origin:JapanOrigin.Other,Entry.Weekday:3},
+            "输入数字直查详情，不因产地或首播季度丢失");
+        var foreign=target.Candidate!;
+        var unrated=JapanSeason.Parse(Subject(2,6,"",eps:0)) with{Entry=new(2,"未定作品","",0,0)};
+        static bool Denied(Action change){
+            try{change();return false;}catch(InvalidOperationException){return true;}
+        }
+        RuntimePaths.TestDirectory=Directory.CreateTempSubdirectory("Xuji-Manual-").FullName;
+        string unbound,created;
+        using(var db=new Store(RuntimePaths.Database)){
+            unbound=db.TrackManualTitles(foreign.Title).Single();
+            db.SetPermission(unbound,"download",true);
+            db.SetPermission(unbound,"upload",true);
+            var prior=db.Shows().Single();
+            Check(db.TrackManualSubject(foreign,prior)==unbound&&db.Shows().Single()==prior&&
+                db.BangumiFor(unbound)==1&&db.BangumiEntries().Single().Weekday==3,"非日本作品关联原名单，保留开关和放送星期");
+            Check(db.TrackManualSubject(foreign)==unbound&&db.Shows().Single()==prior,"重复添加不更改原有开关");
+            Check(Denied(()=>db.TrackManualSubject(foreign with{Entry=foreign.Entry with{Year=2023}}))&&
+                Denied(()=>db.TrackManualSubject(foreign with{Entry=foreign.Entry with{Chinese="其他作品"}}))&&
+                Denied(()=>db.TrackManualSubject(unrated with{Type=1}))&&db.Shows().Count==1,"拒绝错年、错题名和不支持的媒体");
+            created=db.TrackManualSubject(unrated);
+            Check(db.Shows().Single(x=>x.Id==created) is {Tracking:true,Download:false,Upload:false}&&
+                db.BangumiFor(created)==2&&db.Jobs().Count==0,"产地、首播和集数未定时仍能手动追踪，不提升权限");
+            db.StartDrill();
+            try{Check(Denied(()=>db.TrackManualSubject(unrated with{Entry=new(3,"新作品","",0,0)})),
+                "运行中沿用现有名单写保护");}finally{db.Stop();}
+        }
+        using var restored=new Store(RuntimePaths.Database);
+        Check(restored.BangumiFor(unbound)==1&&restored.BangumiFor(created)==2&&restored.Shows().Count==2,
+            "重开保留两条手动追踪记录");
     }
 }

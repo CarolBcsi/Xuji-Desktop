@@ -79,7 +79,7 @@ internal sealed partial class ArchiveRemovalWindow {
             CreationProperties=ManagerBrowser(profile)};
         var cancel=new Button{Content="停止并转人工核对",Margin=new Thickness(6),Padding=new Thickness(8,4,8,4)};
         var text=new TextBlock{Margin=new Thickness(8),TextWrapping=TextWrapping.Wrap,
-            Text=$"正在核对限流原稿 · UID {target.Uid} · {target.Row.Bvid} · {target.Row.Title}"};
+            Text=$"正在核对限流原稿 · {target.Row.Title} · {target.Row.Bvid} · UID {target.Uid}"};
         DockPanel.SetDock(cancel,Dock.Right);
         var head=new DockPanel{Children={cancel,text}};
         DockPanel.SetDock(head,Dock.Top);
@@ -125,9 +125,9 @@ internal sealed partial class ArchiveRemovalWindow {
                 if(!EditorAddress(view.Source,target))return phase=="editor"?"wait":started?"unknown":"blocked";
                 if(phase=="transfer"){
                     started=true;
-                    text.Text=$"正在更换视频 · {target.Row.Bvid} · {Path.GetFileName(file)}";
+                    text.Text=$"正在更换视频 · {target.Row.Title} · {Path.GetFileName(file)}";
                 }
-                if(phase=="submit")text.Text=$"上传完成，核对原稿后提交审核 · {target.Row.Bvid}";
+                if(phase=="submit")text.Text=$"{target.Row.Title} · 上传完成，核对原稿后提交审核 · {target.Row.Bvid}";
                 var response=await view.ExecuteScriptAsync(EditorScript(target,key,phase,Path.GetFileName(file),pinned.Length)).WaitAsync(token);
                 var state=JsonSerializer.Deserialize<string>(response)??"unknown";
                 if(phase=="select"&&state=="ok"){

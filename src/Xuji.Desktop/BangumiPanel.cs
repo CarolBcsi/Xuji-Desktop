@@ -67,7 +67,7 @@ public sealed class BangumiPanel : UserControl {
             return line;
         }
         var refresh=new Button{Content="重读本机"};
-        var subjects=new Button{Name="BgmSubjectSearch",Content="搜番 / 季度新作…",ToolTip="查找本机日历以外的 Bangumi 动画和三次元作品，输入番名或 #编号。"};
+        var subjects=new Button{Name="BgmSubjectSearch",Content="备选追踪…",ToolTip="按番名、编号或 Bangumi 网址添加任意产地的动画和三次元作品。"};
         var japan=new Button{Name="BgmJapanSeason",Content="日本当季…"};
         RegisterName(japan.Name,japan);
         japan.Click+=(_,_)=>Run(()=>{
@@ -107,7 +107,10 @@ public sealed class BangumiPanel : UserControl {
         top.Children.Add(SourceUi.More("名单管理与整周追番",Line(pending,week,refresh,import)));
         var actions=new ScrollViewer{Content=SourceUi.Card(top),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-        root.SizeChanged+=(_,e)=>actions.MaxHeight=Math.Max(85,e.NewSize.Height-158);
+        root.SizeChanged+=(_,e)=>{
+            library.Width=e.NewSize.Width<706?215:275;
+            actions.MaxHeight=Math.Max(85,e.NewSize.Height-158);
+        };
         DockPanel.SetDock(actions,Dock.Top);root.Children.Add(actions);
         status.Margin=new Thickness(0,7,0,0);
         DockPanel.SetDock(status,Dock.Bottom);root.Children.Add(status);

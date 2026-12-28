@@ -32,9 +32,7 @@ internal sealed class PlaybackCaptionWindow:Window {
     CancellationTokenSource? operation;
     bool writing;
     internal bool Saved{get;private set;}
-    internal string Policy=>providers.SelectedItem is Choice selected&&Store.RepairSource(selected.Hit.Source)?
-        "当前来源自动下载只收简中，简繁或繁中不入选。":
-        strict?"本季设置为「仅简中」，仅使用简中和简繁，繁中不会入选。":"简中优先，简繁同样优先，繁中候补。";
+    internal string Policy=>strict?"本季设置为「仅简中」，仅使用简中和简繁，繁中不会入选。":"简中优先，简繁同样优先，繁中候补。";
     static Button Button(string name,string text)=>new(){Name=name,Content=text,Padding=new Thickness(13,6,13,6),Margin=new Thickness(8,0,0,0)};
     internal static PlaybackCaptionWindow Create(Store db,string show,int season,string? selected,Func<string,string> friendly){
         if(db.BangumiFor(show) is not int subject||subject<=0)throw new InvalidOperationException("请先在 Bangumi 名单中关联本番。");
@@ -78,6 +76,7 @@ internal sealed class PlaybackCaptionWindow:Window {
         var hint=new TextBlock{Foreground=SourceUi.Secondary,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
         form.Children.Add(hint);
         providers.ItemsSource=options;
+        providers.SetBinding(ToolTipProperty,new Binding("SelectedItem.Name"){Source=providers});
         providers.SelectedItem=options.FirstOrDefault(x=>x.Hit.Source==selected)??options[0];
         var top=new DockPanel();
         DockPanel.SetDock(refresh,Dock.Right);top.Children.Add(refresh);top.Children.Add(providers);
@@ -89,7 +88,7 @@ internal sealed class PlaybackCaptionWindow:Window {
         SourceUi.Primary(apply);status.Foreground=SourceUi.Secondary;
         bar.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Children={
             new TextBlock{Text="实看字幕　",VerticalAlignment=VerticalAlignment.Center},version,apply,clear}});
-        Add(status,Dock.Bottom);Add(bar,Dock.Bottom);
+        Add(MediaSurface.Notice(status),Dock.Bottom);Add(bar,Dock.Bottom);
         foreach(var (header,key,width) in new[]{("线路","Line",151),("已有标记","Tag",90),("手动确认","Confirmation",90),
                 ("生效字幕","Language",90),("自动选择","Use",106),("分集","Range",0)}){
             var style=new Style(typeof(TextBlock));
@@ -128,7 +127,6 @@ internal sealed class PlaybackCaptionWindow:Window {
     }
     void Display(SourceCandidate hit,IEnumerable<PlaybackCaption> rows,string? line){
         var visible=rows.Where(r=>!PlaybackLineBlocklist.Listed(hit.Source,r.Line)).Select(r=>new Item(r,r.Effective switch{
-            "简繁" or "繁中" when Store.RepairSource(hit.Source)=>"来源排除",
             "简中" or "简繁"=>"优先","繁中"=>strict?"本季排除":"候补",_=>"暂不使用"
         })).ToArray();
         grid.ItemsSource=visible;

@@ -56,10 +56,19 @@ static class Program {
         Check(visible&&parent==content&&start.Name=="StartBangumiFlow"&&!start.IsEnabled,
             $"B 站页 {width}×{height} 全流程入口可见，未登录禁用 ({xy.X:F0},{xy.Y:F0}) {start.ActualWidth:F0}×{start.ActualHeight:F0}");
         var recovery=(Button)typeof(CreatorWorkspace).GetField("restoreMissing",Members)!.GetValue(pane)!;
-        var pos=recovery.TranslatePoint(new Point(),content);
-        Check(recovery.Visibility==Visibility.Visible&&!recovery.IsEnabled&&recovery.ActualWidth>65&&recovery.ActualHeight>15&&
-            pos.X>=0&&pos.Y>=0&&pos.X+recovery.ActualWidth<=width&&pos.Y+recovery.ActualHeight<=xy.Y,
-            $"B 站页 {width}×{height} 恢复消失合集入口可见，未登录禁用，不与全流程入口重叠");
+        var more=(Button)typeof(CreatorWorkspace).GetField("more",Members)!.GetValue(pane)!;
+        bool compact=pane.ActualWidth<1090||pane.ActualHeight<530;
+        var entrance=compact?more:recovery;
+        var menu=more.ContextMenu;
+        var item=menu?.Items.OfType<MenuItem>().SingleOrDefault(i=>i.Header?.ToString()=="恢复消失合集…");
+        item?.GetBindingExpression(UIElement.IsEnabledProperty)?.UpdateTarget();
+        var pos=entrance.TranslatePoint(new Point(),content);
+        var inMenu=menu?.PlacementTarget==more&&more.IsEnabled&&item is {IsEnabled:false,Visibility:Visibility.Visible}&&
+            item.GetBindingExpression(UIElement.IsEnabledProperty)?.ParentBinding.Source==recovery;
+        Check(entrance.Visibility==Visibility.Visible&&!recovery.IsEnabled&&entrance.ActualWidth>65&&entrance.ActualHeight>15&&
+            pos.X>=0&&pos.Y>=0&&pos.X+entrance.ActualWidth<=width&&pos.Y+entrance.ActualHeight<=xy.Y&&
+            (compact?inMenu&&recovery.Visibility==Visibility.Collapsed:more.Visibility==Visibility.Collapsed),
+            $"B 站页 {width}×{height} {(compact?"更多操作中的":"直接显示的")}恢复消失合集入口未登录禁用，不与全流程重叠");
         var bmp=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
         bmp.Render(content);
         var png=new PngBitmapEncoder();
@@ -87,11 +96,22 @@ static class Program {
             static bool Open(Mutex owned){owned.Dispose();return true;}
             if(await RuntimePaths.Send(database,"status")!="后台在线 / stopped"||worker.HasExited)
                 throw new InvalidOperationException("无法确认隔离后台");
-            host=new MainWindow{ShowActivated=false,ShowInTaskbar=false};
+            var owner=new WorkerIdentity(worker.Id,worker.StartTime.ToUniversalTime().Ticks,file);
+            var identity=WorkerIdentity.Find(worker.Id);
+            if(!MainWindow.SameWorker(owner,identity))throw new InvalidOperationException("隔离后台进程身份不符");
+            var beat=new WorkerBeat(7,owner,WorkerHealth.FingerprintOf(file),1,0,0,"");
+            Check(MainWindow.StoppedWorkerMatches(beat,8,owner,identity)&&
+                !MainWindow.StoppedWorkerMatches(beat,9,owner,identity)&&
+                !MainWindow.StoppedWorkerMatches(beat,8,owner,owner with{StartTicks=owner.StartTicks+1})&&
+                !MainWindow.StoppedWorkerMatches(beat,8,owner,owner with{Executable=Path.Combine(root,"Xuji.Worker.exe")})&&
+                !MainWindow.StoppedWorkerMatches(beat,8,owner with{Pid=owner.Pid+1},identity)&&
+                !MainWindow.StoppedWorkerMatches(beat,8,owner,null),"代次、启动时间、路径或管道身份不匹配时拒绝结束进程");
+            host=new MainWindow{ShowActivated=false,ShowInTaskbar=false,IsolatedWorker=owner};
             host.ShowCreator();
             var pane=(CreatorWorkspace)host.StudioHost.Content;
             Render(host,pane,root,1240,810);
             Render(host,pane,root,900,600);
+            Render(host,pane,root,1500,900);
             Check(!host.IsVisible&&!CreatorProfile.Exists&&!pane.ContinuousRunning,"无登录、隐藏主窗、不接通投稿");
             async Task Reject(Func<bool> consent){
                 try{await host.StartFlowPreparation(consent);throw new Exception("未拒绝");}
@@ -100,6 +120,13 @@ static class Program {
             var before=db.Control();
             await Reject(()=>false);
             Check(!host.PreparingFlow&&db.Control()==before&&db.Dispatch()==expected,"未授权不启动或更改调度");
+            host.IsolatedWorker=owner with{StartTicks=owner.StartTicks+1};
+            await Reject(()=>true);
+            // Entering and reverting preparation advance the generation twice.
+            Check(!worker.HasExited&&db.Control()==("stopped",before.Generation+2)&&db.Dispatch()==expected&&
+                !host.PreparingFlow&&!db.Events().Any(e=>e.Kind=="SIMULATION_START"),
+                "复用的进程编号不能代表本次隔离后台，拒绝启动且不终止进程");
+            host.IsolatedWorker=owner;
             int checks=0;
             await Reject(()=>++checks==1);
             Check(checks>1&&!host.PreparingFlow&&db.Control().Intent=="stopped"&&db.Dispatch()==expected,"后台启动期间撤回授权会还原调度");

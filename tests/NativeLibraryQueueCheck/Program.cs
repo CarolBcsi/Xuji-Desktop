@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
 static void Require(bool ok,string name){
@@ -74,7 +75,7 @@ if(args is ["--inspect",_] or ["--inspect",_,_]){
 if(args is not [var ff,var sample,var tail])throw new ArgumentException();
 string home=Path.Combine(@"E:\Snow Output\.xuji-folder-check","queues-"+Guid.NewGuid().ToString("N"));
 RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(home,"state")).FullName;
-const string show="星港",key="test",group="72";const int uid0=99;
+const string show="星港",key="90312",group="72";const int uid0=99;
 using var store=new Store(RuntimePaths.Database);
 store.ConfigureEncoder(ff);
 store.UpsertLibraryShow(key,show,show,[],group);
@@ -92,10 +93,35 @@ var bundle=new CreatorDirectory(DateTimeOffset.UtcNow,
 NativeQueuePlan Rebuild()=>NativeLibraryQueue.Build(store,bundle,uid0,ct);
 var q0=Rebuild();
 Console.WriteLine(string.Join("\n",q0.Notes.Take(4)));
+Require(q0.Pending.Length==0&&q0.Holds.Count(x=>x.Stage=="字幕待核")==2,
+    "来源未声明字幕时保留原片，不按简中直接排片");
+foreach(int ep in new[]{2,4}){
+    var raw=Raw(ep);
+    File.WriteAllText(raw+".download.json",JsonSerializer.Serialize(new{ok=true,status="downloaded-validated",
+        title=show,output=raw,playUrl=$"https://www.fsdm03.com/vodplay/90312-1-{ep}.html",media=new{duration=1440}}));
+}
+q0=Rebuild();
 Require(q0.Files==4&&q0.Occupied==2&&q0.Pending.Select(p=>p.Raw.Episode).SequenceEqual([2,4]),"仅按账号与本地原片重建，识别跳集");
+void Declare(int? total){
+    using var sql=new SqliteConnection("Data Source="+RuntimePaths.Database);
+    sql.Open();
+    using var cmd=sql.CreateCommand();
+    cmd.CommandText="""
+        CREATE TABLE IF NOT EXISTS bangumi_episode_meta(subject INTEGER PRIMARY KEY,total INTEGER,checked INTEGER NOT NULL);
+        INSERT OR REPLACE INTO bangumi_episode_meta VALUES(100,$total,unixepoch())
+        """;
+    cmd.Parameters.AddWithValue("$total",(object?)total??DBNull.Value);
+    cmd.ExecuteNonQuery();
+}
+Declare(3);
+var capped=Rebuild();
+Require(capped.Pending is [{Raw.Episode:2}]&&capped.Holds.Any(h=>h.Episode==4&&h.Stage=="集数待核")&&File.Exists(Raw(4)),
+    "本地超集数原片不入自动出片候选，保留原文件和其他正常集");
+Declare(null);
+Require(Rebuild().Pending.Length==2,"总集数未知不推断超界");
 var target=q0.Next(PriorityMode.Gaps,true)!;
 Require(target.Raw.Episode==2&&q0.Next(PriorityMode.Normal,false)?.Raw.Episode==4,"缺集优先与日常优先可切换");
-Require(!target.Title.Contains("简中"),"未标注字幕的本地旧片不套用简中声明");
+Require(target.Caption=="简中"&&target.Title.EndsWith("【简中字幕】"),"已核实简中来源后标题沿用本集字幕");
 var limited=NativeAutoSlot.Arm(store,uid0,null,true,DateTimeOffset.UtcNow);
 Require(q0.Next(PriorityMode.Gaps,true,limited)==null,"仅新收件模式不混入本地待出片");
 var other=bundle with{Videos=[..bundle.Videos,new(2,"BV1234567802","第2话『星港』",-30,"审核中")]};
@@ -111,6 +137,10 @@ var next=CreatorSelection.Pick(q1.Snapshot.Queue,q1.Snapshot.Titles.Plans,q1.Sna
     gapFirst:true,directory:bundle,cancellation:ct,byCollection:NativeAlias.Index(store),receipts:store.NativePosts(uid0));
 Console.WriteLine(string.Join(" ",next.Excluded.Keys));
 Require(next.Next is {Episode:2,Enabled:true}&&next.Kind=="缺口"&&next.Next.FreshSha256==evidence.OutputHash,"真实 GPU 出片和回读通过，可由原生投稿器接续");
+Declare(1);
+Require(Rebuild().Snapshot.Queue.Items.Length==0&&!next.Next!.Fresh!.Verify(ct)&&File.Exists(target.Output),
+    "总集数变更后旧候选也须重新核验，保留成片");
+Declare(null);
 var post=new NativePost(uid0,72,2,target.Title,evidence.OutputHash,0,"","传输中",DateTimeOffset.UtcNow);
 store.ClaimPost(post);
 Require(Rebuild().Snapshot.Queue.Items.Length==0&&Rebuild().Pending.All(x=>x.Raw.Episode!=2),"传输中的回执不可再次领取");

@@ -1,5 +1,5 @@
 namespace Xuji.Core;
-internal static class SegmentTransfer {
+internal static partial class SegmentTransfer {
     // Report real, verified progress. A slow line may need minutes to receive 20 segments.
     internal sealed class Reception(int parts,long limit,IProgress<string>? progress){
         readonly object gate=new();
@@ -59,12 +59,17 @@ internal static class SegmentTransfer {
             System.Net.Sockets.SocketError.ConnectionReset or System.Net.Sockets.SocketError.ConnectionAborted or System.Net.Sockets.SocketError.TimedOut
             ||cause is EndOfStreamException||cause is IOException&&cause.Message.Contains("EOF",StringComparison.OrdinalIgnoreCase);
     }
-    internal static async Task<byte[]> Read(Func<Task<byte[]>> attempt,CancellationToken token){
+    internal static Task<byte[]> Read(Func<Task<byte[]>> attempt,CancellationToken token)=>Retry(attempt,token);
+    static async Task<T> Retry<T>(Func<Task<T>> attempt,CancellationToken token){
         for(int i=0;;i++){
             token.ThrowIfCancellationRequested();
             try{return await attempt().ConfigureAwait(false);}
             catch(HttpRequestException e) when(i<3&&e.StatusCode==null&&(ResetDuringHandshake(e)||
                 e.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.Unknown or HttpRequestError.HttpProtocolError)){}
+            // ResponseHeadersRead may report a broken body as HttpIOException.
+            // Never retry file I/O, rejected responses or user cancellation.
+            catch(HttpIOException e) when(i<3&&e.HttpRequestError is HttpRequestError.ResponseEnded or
+                HttpRequestError.ConnectionError or HttpRequestError.HttpProtocolError){}
             catch(TaskCanceledException) when(i<2&&!token.IsCancellationRequested){}
             await Task.Delay(500<<i,token).ConfigureAwait(false);
         }

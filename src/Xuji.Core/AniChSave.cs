@@ -34,12 +34,14 @@ public static partial class AniChLineCheck {
             var plan=new PublicVodShelf.Plan(folders,show,0,1,(int)line.Episode,db.AniChName(line.WorkTitle),
                 Store.AniChBinding(line.WorkTitle,line));
             return await plan.Acquire(cache=>DirectMedia.DownloadAsync(media,cache,encoder,null,budget.Token,guard,transport,programme:true),
-                guard,budget.Token,encoder).ConfigureAwait(false);
+                guard,budget.Token,encoder,p=>db.InspectManualPlayback(p,encoder,"AniCh",line.StableAdLine,line.WorkTitle,(int)line.Episode,budget.Token)).ConfigureAwait(false);
         }
         var parent=ShelfFiles.Folder(folder);
         string sub=Path.Combine(parent,"AniCh-E"+line.Episode.ToString("D3"));
         MediaEngine.RejectLinks(sub);
         var file=await DirectMedia.DownloadAsync(media,sub,encoder,null,budget.Token,guard,transport,programme:true).ConfigureAwait(false);
+        guard();
+        await db.InspectManualPlayback(file,encoder,"AniCh",line.StableAdLine,line.WorkTitle,(int)line.Episode,budget.Token).ConfigureAwait(false);
         guard();
         if(line.WorkTitle=="")return file;
         var season=SourceMatching.Parse(line.WorkTitle).Season;

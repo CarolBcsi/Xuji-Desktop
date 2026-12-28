@@ -2,21 +2,49 @@ using System.Text.Json;
 
 namespace Xuji.Core;
 
-public sealed record WatchCount(int Episodes,int Latest,int Attachments,int Received,int Rendered,int Gaps);
+public sealed record WatchCount(int Episodes,int Latest,int Attachments,int Received,int Rendered,int Gaps){
+    public int? UpdatedThrough {get;init;}
+    public int? TotalEpisodes {get;init;}
+    public bool TotalEstimated {get;init;}
+    public int? SourceLatest {get;init;}
+}
 
 public sealed partial class Store {
     // Last observation, not an authorization or proof of a published video.
     // Key every set by season AND episode. A source change must not count the same episode twice.
     sealed class WatchTotals {
         public readonly HashSet<(int Season,int Episode)> Seen=[],Files=[],Ready=[],Done=[],Missing=[];
+        public EpisodeCoverage? Coverage;
         public WatchCount Summary()=>new(Seen.Count,Seen.Select(x=>x.Episode).DefaultIfEmpty().Max(),
-            Files.Count,Ready.Count,Done.Count,Missing.Count(ep=>!Ready.Contains(ep)));
+            Files.Count,Ready.Count,Done.Count,Missing.Count(ep=>!Ready.Contains(ep))){
+            UpdatedThrough=Coverage?.UpdatedThrough,TotalEpisodes=Coverage?.TotalEpisodes,SourceLatest=Coverage?.SourceLatest,
+            TotalEstimated=Coverage?.TotalEstimated==true
+        };
     }
 
     public Dictionary<string,WatchCount> WatchCounts(){
         var totals=new Dictionary<string,WatchTotals>(StringComparer.Ordinal);
         ReadHome(()=>{
-            foreach(var row in Shows())totals.Add(row.Id,new());
+            var owners=Shows();
+            foreach(var row in owners)totals.Add(row.Id,new());
+            if(MigrationTable("bangumi_binding")){
+                InitShelf();
+                var subjects=BoundSubjects();
+                var flags=LibraryFlags();
+                var entries=BangumiEntries().ToDictionary(e=>e.Id);
+                var now=DateTimeOffset.UtcNow;
+                foreach(var row in owners.Where(s=>s.Tracking&&!IsOfflineSample(s)&&!flags.GetValueOrDefault(s.Id).Removed)){
+                    int subject=subjects.GetValueOrDefault(row.Id);
+                    if(!entries.TryGetValue(subject,out var entry))continue;
+                    TrackProof? proof;
+                    try{proof=Proof(row.Id);}
+                    catch(JsonException){proof=null;}
+                    int season=WatchSeason(row,entry);
+                    var count=totals[row.Id];
+                    count.Coverage=EpisodeProgress(row,season,subject,proof,now);
+                    foreach(var n in count.Coverage.Available)count.Seen.Add((season,n));
+                }
+            }
             if(MigrationTable("source_page")&&MigrationTable("source_list")){
                 var attachments=new HashSet<(string Provider,string Show,int Season,int Episode)>();
                 if(MigrationTable("feed_observation")){

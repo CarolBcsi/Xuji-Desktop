@@ -12,12 +12,16 @@ public sealed record CreatorQueueItem(
     // A JSON inventory cannot confer the exemption from the historical filename rule.
     [JsonIgnore] internal CreatorFreshProof? Fresh {get;init;}
     [JsonIgnore] internal NativeReview? Revision {get;init;}
+    [JsonIgnore] internal HistoricalEditSource? Historical {get;init;}
+    [JsonIgnore] internal HistoricalEditSource? HistoricalRepost {get;init;}
+    [JsonIgnore] internal HistoricalEditSource? HistoricalCandidate=>Historical??HistoricalRepost;
     [JsonIgnore] internal EpisodePart[]? Parts {get;init;}
     [JsonIgnore] internal CreatorQueueItem[]? PartOrigins {get;init;}
+    [JsonIgnore] internal Guid? PreparedSeriesToken {get;init;}
     [JsonIgnore] internal PostingBatchGate? BatchGate {get;init;}
     [JsonIgnore] internal NativeAutoSlot? LinkedGrant {get;init;}
     [JsonIgnore] internal (NativeAutoSlot Grant,NativePost[] Accepted)? ContinuousReview {get;init;}
-    [JsonIgnore] public string? FreshSha256=>Fresh?.Digest;
+    [JsonIgnore] public string? FreshSha256=>Fresh?.Digest??HistoricalCandidate?.Render.OutputHash;
     [JsonIgnore] public long? FreshRenderId=>Fresh?.Render;
 }
 
@@ -28,6 +32,7 @@ public sealed record CreatorPick(CreatorQueueItem? Next, string Basis, int Eligi
     [JsonIgnore] internal CreatorQueueItem[] Choices {get;init;}=[];
     [JsonIgnore] internal CreatorQueueItem[] ParkedChoices {get;init;}=[];
     [JsonIgnore] internal Dictionary<int,string> ExcludedByIndex {get;init;}=[];
+    [JsonIgnore] internal Dictionary<int,string> KindsByIndex {get;init;}=[];
     [JsonIgnore] internal Dictionary<int,string> PriorityReasonsByIndex {get;init;}=[];
 }
 
@@ -103,7 +108,7 @@ public static class CreatorSelection
                     selfAt < 0 ? history : history.Where((_, i) => i != selfAt).ToArray());
             }
             catch (InvalidDataException) { Skip("标题模板或集号异常"); continue; }
-            var expectedTitle=item.Fresh is {} fresh?CreatorFreshProof.FormatTitle(suggestion.Title,fresh.Caption):suggestion.Title;
+            var expectedTitle=item.Fresh is {} fresh?CreatorFreshProof.FormatFreshTitle(suggestion.Title,fresh.Caption):suggestion.Title;
             if (suggestion.Duplicate || expectedTitle != item.Title ||
                 item.Fresh!=null&&history.Any(h=>h.Title?.Trim()==expectedTitle))
             { Skip("历史重复或标题与计划不符"); continue; }
@@ -140,7 +145,7 @@ public static class CreatorSelection
             .ThenBy(x=>x.Rank).ThenBy(x=>collectionOrder[x.Item.Collection]).ThenBy(x=>ascending?x.Item.Episode:-x.Item.Episode).Select(x=>x.Item).ToArray();
         CreatorPick Unavailable()=>new(null,"手选集的文件、回执或资格已变，请重新选择。不会改投其他集。",
             eligible.Count,excluded){Choices=Choices(),ParkedChoices=parked,ExcludedByIndex=excludedByIndex,
-                PriorityReasonsByIndex=PriorityReasons()};
+                KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
         bool SameItem(CreatorQueueItem row)=>requested!=null&&row.Collection==requested.Collection&&
             row.Show==requested.Show&&row.Episode==requested.Episode&&row.Title==requested.Title&&
             row.File==requested.File&&row.FreshSha256==requested.FreshSha256&&
@@ -166,11 +171,11 @@ public static class CreatorSelection
             var order=requested!=null?" · 手动选集":ascending?" · 同番按集号升序":" · 同番最新集优先";
             return new(pick.Item,origin+pick.Basis+order+" · 待提交前复核",
                        eligible.Count,excluded){Kind=pick.Kind,Choices=Choices(),ParkedChoices=parked,
-                           ExcludedByIndex=excludedByIndex,PriorityReasonsByIndex=PriorityReasons()};
+                           ExcludedByIndex=excludedByIndex,KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
         }
         if(requested!=null)return Unavailable();
         return new(null, "没有符合条件的本机库存。", 0, excluded){Choices=Choices(),ParkedChoices=parked,
-            ExcludedByIndex=excludedByIndex,PriorityReasonsByIndex=PriorityReasons()};
+            ExcludedByIndex=excludedByIndex,KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
     }
 
     static string FileKey(string? file)

@@ -18,16 +18,38 @@ internal sealed class NativeCreatorTransport:IDisposable {
     }
     internal Endpoint Site=>new(this,true);
     internal Endpoint Storage=>new(this,false);
+    // The first attempt binds this one PUT to the route actually selected
+    // under the pool lock. A dropped connection can retire its pool without
+    // invalidating that route. A proxy or network change cannot replay it.
+    internal sealed class UploadPart(int number) {
+        (IWebProxy? Proxy,int Revision)? first;
+        internal void CheckRoute((IWebProxy? Proxy,int Revision) route){
+            if(first is {} prior&&prior!=route)
+                throw new NativeTransferException(NativeTransferFailure.ChunkRouteChanged,part:number);
+            first??=route;
+        }
+    }
+    internal Task<HttpResponseMessage> SendPartAsync(HttpRequestMessage request,UploadPart part,CancellationToken ct){
+        if(request.Method!=HttpMethod.Put)throw new InvalidOperationException("仅上传分片允许使用此传输通道。");
+        return SendAsync(false,request,ct,part);
+    }
     readonly object gate=new();
+    DateTimeOffset verifyAfter;
+    long verificationCode;
+    internal void WaitForVerification(DateTimeOffset until,long code){
+        lock(gate)if(until>verifyAfter){verifyAfter=until;verificationCode=code;}
+    }
     readonly CookieContainer jar;
     readonly Func<(IWebProxy Proxy,int Revision)>? observe;
     readonly CancellationTokenSource shutdown=new();
     Pool? current;
     bool disposed;
+    internal bool InjectedPeers {get;}
 
     internal NativeCreatorTransport(CookieContainer jar,HttpMessageHandler? service=null,HttpMessageHandler? upload=null,
         Func<(IWebProxy Proxy,int Revision)>? route=null){
         this.jar=jar;
+        InjectedPeers=service!=null&&upload!=null;
         if(service==null&&upload==null)observe=route??ReadRoute;
         else current=new(jar,default,service,upload);
     }
@@ -56,12 +78,13 @@ internal sealed class NativeCreatorTransport:IDisposable {
         public void Dispose(){Site.Dispose();Storage.Dispose();}
     }
 
-    async Task<HttpResponseMessage> SendAsync(bool site,HttpRequestMessage request,CancellationToken ct){
+    async Task<HttpResponseMessage> SendAsync(bool site,HttpRequestMessage request,CancellationToken ct,UploadPart? part=null){
         ct.ThrowIfCancellationRequested();
         Pool active;
         CancellationTokenSource cancel;
         lock(gate){
             ObjectDisposedException.ThrowIf(disposed,this);
+            if(verifyAfter>DateTimeOffset.UtcNow)throw NativeCreator.Verification(verificationCode,verifyAfter);
             if(observe!=null){
                 var route=observe();
                 if(current==null||current.Route!=route){
@@ -70,6 +93,7 @@ internal sealed class NativeCreatorTransport:IDisposable {
                 }
             }
             active=current!;
+            part?.CheckRoute(active.Route);
             active.Users++;
             cancel=CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token,ct);
         }
@@ -77,6 +101,20 @@ internal sealed class NativeCreatorTransport:IDisposable {
             // A null content lets HTTP/1.1 retry after EOF even for the POST that
             // opens an upload. Explicit empty content keeps the same zero bytes on the wire.
             if(request.Method==HttpMethod.Post&&request.Content==null)request.Content=new ByteArrayContent([]);
+            // A PUT consumes only the status and ETag. In particular, a broken
+            // error response body must not turn an HTTP refusal into a retry.
+            if(part!=null)return await active.Storage.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,cancel.Token).ConfigureAwait(false);
+            if(site&&request.Method==HttpMethod.Get&&request.RequestUri?.AbsolutePath=="/preupload"){
+                // A truncated error body must not hide an explicit refusal
+                // or its Retry-After and turn it into a connection retry.
+                cancel.CancelAfter(active.Site.Timeout);
+                var reply=await active.Site.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,cancel.Token).ConfigureAwait(false);
+                try{
+                    if(reply.IsSuccessStatusCode)
+                        await reply.Content.LoadIntoBufferAsync(active.Site.MaxResponseContentBufferSize,cancel.Token).ConfigureAwait(false);
+                    return reply;
+                }catch{reply.Dispose();throw;}
+            }
             // Wait for the complete buffered response before releasing the pool.
             return await (site?active.Site:active.Storage).SendAsync(request,cancel.Token).ConfigureAwait(false);
         }catch(Exception e)when(observe!=null&&!cancel.IsCancellationRequested&&

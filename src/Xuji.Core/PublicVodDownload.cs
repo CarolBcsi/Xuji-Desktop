@@ -15,19 +15,26 @@ public static class PublicVodDownload {
             throw new InvalidDataException($"公开媒体返回 HTTP {(int)response.StatusCode}，已停止接收。");
         return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
     }
-    static bool Valid(byte[] b){
-        if(b.Length<188*3||b.Length%188!=0)return false;
-        for(int n=0;n<b.Length;n+=188)if(b[n]!=71)return false;
-        return true;
+    const int PartLimit=32*1024*1024;
+    static async Task<HttpResponseMessage> OpenSegment(Uri url,CancellationToken ct){
+        using var request=new HttpRequestMessage(HttpMethod.Get,url);
+        request.Headers.UserAgent.ParseAdd("Xuji/0.52");
+        var response=await Http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+        if(response.RequestMessage?.RequestUri!=url){
+            response.Dispose();
+            throw new InvalidDataException("媒体地址与清单不符。");
+        }
+        return response;
     }
     static string Hash(byte[] b)=>Convert.ToHexString(SHA256.HashData(b));
     static Task Publish(string path,byte[] data,CancellationToken token)=>SegmentTransfer.Publish(path,data,token);
     internal static Task<string> DownloadAsync(PublicVodTarget target,string root,string encoder,
         IProgress<string>? progress,CancellationToken token,Action guard,Uri? resolved=null,DurationVerdict? verdict=null)=>
-        DownloadCore(target,root,encoder,progress,token,guard,resolved,verdict,Read);
+        DownloadCore(target,root,encoder,progress,token,guard,resolved,verdict,Read,OpenSegment);
     internal static async Task<string> DownloadCore(PublicVodTarget target,string root,string encoder,
         IProgress<string>? progress,CancellationToken token,Action guard,Uri? resolved,DurationVerdict? verdict,
-        Func<Uri,CancellationToken,Task<byte[]>> read){
+        Func<Uri,CancellationToken,Task<byte[]>> read,
+        Func<Uri,CancellationToken,Task<HttpResponseMessage>>? stream=null){
         token.ThrowIfCancellationRequested();
         PlaybackLineBlocklist.Check(Store.FlowId("girigiri愛動漫"),target.Line);
         if(!Store.CanWatch(EditionTags.Classify(target.Title,target.Line)))
@@ -59,31 +66,26 @@ public static class PublicVodDownload {
         var sync=new object();
         long nextCheck=0;
         var checks=new string[list.Segments.Length];
+        var parallel=SourceNetwork.SegmentParallelism;
         var reception=new SegmentTransfer.Reception(checks.Length,8L*1024*1024*1024,progress);
         async ValueTask Transfer(int i,CancellationToken ct){
             string part=At($"{i:D5}.ts"),digest=At($"{i:D5}.sha256");
-            byte[] b;
-            if(File.Exists(part)&&File.Exists(digest)){
-                if(new FileInfo(part).Length>32*1024*1024)throw new InvalidDataException("分片大小异常。");
-                b=await File.ReadAllBytesAsync(part,ct);
-                if(!Valid(b)||Hash(b)!=await File.ReadAllTextAsync(digest,ct))throw new InvalidDataException($"分片 {i+1} 校验失败。");
-            }else{
+            async Task<HttpResponseMessage> Open(CancellationToken cancel){
+                var address=list.Segments[i];
+                if(stream!=null)return await stream(address,cancel).ConfigureAwait(false);
+                return new(HttpStatusCode.OK){Content=new ByteArrayContent(await read(address,cancel).ConfigureAwait(false))};
+            }
+            if(!File.Exists(part)||!File.Exists(digest)){
                 lock(sync){
                     if(Environment.TickCount64>=nextCheck){
                         guard();
                         nextCheck=Environment.TickCount64+750;
                     }
                 }
-                b=await SegmentTransfer.Read(()=>read(list.Segments[i],ct),ct).ConfigureAwait(false);
-                if(!Valid(b))throw new InvalidDataException($"分片 {i+1} 非完整 TS。");
-                if(File.Exists(part)){
-                    if(new FileInfo(part).Length!=b.Length||Hash(await File.ReadAllBytesAsync(part,ct))!=Hash(b))
-                        throw new InvalidDataException("中断文件冲突。");
-                }else await Publish(part,b,ct);
-                await Publish(digest,Encoding.ASCII.GetBytes(Hash(b)),ct);
             }
-            checks[i]=Hash(b);
-            reception.Received(b.Length);
+            var received=await SegmentTransfer.Receive(part,digest,PartLimit,SegmentTransfer.Packets.All,Open,ct).ConfigureAwait(false);
+            checks[i]=received.Digest;
+            reception.Received(received.Size);
         }
         var engine=new MediaEngine(encoder,Path.Combine(Path.GetDirectoryName(encoder)!,"ffprobe.exe"));
         await Transfer(0,token).ConfigureAwait(false);
@@ -99,16 +101,15 @@ public static class PublicVodDownload {
         }
         guard();
         await Parallel.ForEachAsync(Enumerable.Range(1,checks.Length-1),new ParallelOptions{
-            MaxDegreeOfParallelism=4,CancellationToken=token},Transfer).ConfigureAwait(false);
+            MaxDegreeOfParallelism=parallel,CancellationToken=token},Transfer).ConfigureAwait(false);
         string batch=Guid.NewGuid().ToString("N");
         string joined=At(batch+".ts"),mp4=At(batch+".mp4");
         try{
             using(var output=File.Open(joined,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 for(int i=0;i<checks.Length;i++){
                     var part=At($"{i:D5}.ts");
-                    var b=await File.ReadAllBytesAsync(part,token);
-                    if(Hash(b)!=checks[i])throw new InvalidDataException("拼接前分片内容已变化。");
-                    await output.WriteAsync(b,token);
+                    var partInfo=await SegmentTransfer.Local(part,output,PartLimit,SegmentTransfer.Packets.All,token).ConfigureAwait(false);
+                    if(partInfo.Digest!=checks[i])throw new InvalidDataException("拼接前分片内容已变化。");
                 }
             }
             await MediaEngine.Run(encoder,["-nostdin","-v","error","-xerror","-n","-protocol_whitelist","file",

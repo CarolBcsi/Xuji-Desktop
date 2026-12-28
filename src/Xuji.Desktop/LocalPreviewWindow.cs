@@ -39,7 +39,7 @@ public sealed class LocalPreviewWindow : Window {
         DockPanel.SetDock(close,Dock.Right);
         bar.Children.Add(close);bar.Children.Add(play);bar.Children.Add(stop);bar.Children.Add(time);
         var info=new TextBlock{Text=path,TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=path,Margin=new Thickness(0,8,0,4)};
-        var footer=new StackPanel{Children={info,status,consent,seek,bar}};
+        var footer=new StackPanel{Children={info,MediaSurface.Notice(status,52),consent,seek,bar}};
         DockPanel.SetDock(footer,Dock.Bottom);
         root.Children.Add(footer);root.Children.Add(new Border{Background=Brushes.Black,Child=player});
         Content=root;

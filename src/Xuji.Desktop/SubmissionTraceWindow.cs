@@ -8,15 +8,20 @@ public sealed class SubmissionTraceWindow:Window {
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,10)};
     readonly DataGrid grid=new(){AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,HeadersVisibility=DataGridHeadersVisibility.Column};
     public SubmissionTraceWindow(SubmissionRow selected){
+        CreatorVisual.WindowStyle(this);
         Title="查看提交轨迹 · 离线账本";Width=810;Height=530;
         MinWidth=540;MinHeight=380;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var panel=new DockPanel{Margin=new Thickness(16)};
         var header=new StackPanel();
-        header.Children.Add(new TextBlock{FontSize=18,FontWeight=FontWeights.SemiBold,
-            Text=$"{selected.Show} · S{selected.Season} 第 {selected.Episode} 集",TextWrapping=TextWrapping.Wrap});
-        header.Children.Add(new TextBlock{Text="提交记录："+selected.Attempt+"  ·  仅本机证据，不代表线上受理。",TextWrapping=TextWrapping.Wrap});
-        var refresh=new Button{Content="重新读取本机记录",HorizontalAlignment=HorizontalAlignment.Left,Padding=new Thickness(11,6,11,6),Margin=new Thickness(0,8,0,0)};
-        header.Children.Add(refresh);header.Children.Add(status);
+        string subject=$"{selected.Show} · S{selected.Season} 第 {selected.Episode} 集";
+        var titleRow=CreatorVisual.Text(subject,CreatorVisual.Ink,17,true);
+        titleRow.TextWrapping=TextWrapping.NoWrap;titleRow.TextTrimming=TextTrimming.CharacterEllipsis;titleRow.ToolTip=subject;
+        var refresh=new Button{Content="重新读取本机记录",Padding=new Thickness(11,6,11,6),Margin=new Thickness(8,0,0,0)};
+        DockPanel.SetDock(refresh,Dock.Right);
+        header.Children.Add(new DockPanel{Margin=new Thickness(0,0,0,6),Children={refresh,titleRow}});
+        header.Children.Add(CreatorVisual.Text($"提交记录 {selected.Attempt}  ·  仅本机证据，不代表线上受理。"));
+        status.Foreground=CreatorVisual.Muted;
+        header.Children.Add(status);
         DockPanel.SetDock(header,Dock.Top);panel.Children.Add(header);
         foreach(var (title,key,width) in new[]{("上海时间","Time",170d),("阶段","Stage",112d),("含义","Explanation",0d)}){
             var style=new Style(typeof(TextBlock));
@@ -25,7 +30,7 @@ public sealed class SubmissionTraceWindow:Window {
             grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(key),ElementStyle=style,
                 Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width)});
         }
-        panel.Children.Add(grid);Content=panel;
+        panel.Children.Add(CreatorVisual.Table(grid,"没有找到这次提交的本机轨迹。"));Content=panel;
         void Read(){
             grid.ItemsSource=null;
             try{

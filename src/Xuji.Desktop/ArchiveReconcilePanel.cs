@@ -15,9 +15,10 @@ public sealed class ArchiveReconcilePanel : UserControl {
     readonly Button useCapture=new(){Content="核对本轮分页",IsEnabled=false};
     readonly Button compare=new(){Content="导入稿件清单",IsEnabled=false};
     readonly ComboBox filter=new(){MinWidth=130};
-    readonly DataGrid grid=new(){IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false};
+    readonly DataGrid grid=new(){Name="HistoryAuditGrid",IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false};
     ArchiveLedger? ledger;
     ArchiveReport? report;
+    WorkNames names=WorkNames.Empty;
     bool busy;
 
     public ArchiveReconcilePanel(){
@@ -38,12 +39,14 @@ public sealed class ArchiveReconcilePanel : UserControl {
         top.Children.Add(new Expander{Header="清单 JSON 格式与字段示例（仅示例，需替换实际业务字段）",Content=instructions});
         top.Children.Add(status);root.Children.Add(grid);Content=root;
         void Column(string title,string key,int width)=>grid.Columns.Add(new DataGridTextColumn{
-            Header=title,Binding=new Binding(key),Width=width});
-        Column("分类","Status",130);Column("下一步","Next",240);Column("旧回执","Receipt",80);
-        Column("平台状态","State",92);Column("合集顺序","Order",126);Column("上海受理日","Day",110);
-        Column("历史序号","Index",86);Column("旧档案编号","SiteId",96);Column("季","Season",44);
-        Column("集","Episode",44);Column("合集 ID","Collection",110);Column("AID","Aid",144);Column("BVID","Bvid",132);
-        status.Text="先选择旧流水线业务副本，仅提取 submitted 记录。";
+            Header=title,Binding=new Binding(key),ElementStyle=CreatorLabels.Cell(),Width=width});
+        grid.Columns.Add(CreatorLabels.Column<ArchiveResult>("作品",188,r=>CreatorLabels.Work(names,r.Collection,r.SiteId),
+            r=>$"{CreatorLabels.Work(names,r.Collection,r.SiteId)}\n旧档案编号 {r.SiteId} · 合集编号 {r.Collection}"));
+        Column("季","Season",48);Column("集","Episode",48);Column("分类","Status",130);Column("下一步","Next",240);
+        Column("平台状态","State",92);Column("合集顺序","Order",126);Column("旧回执","Receipt",80);
+        Column("受理日期（上海）","Day",126);Column("历史序号","Index",86);Column("旧档案编号","SiteId",116);
+        Column("合集编号","Collection",110);Column("AID","Aid",144);Column("BVID","Bvid",132);
+        status.Text="先选择旧流水线业务副本，仅提取已提交的稿件记录。";
         history.Click+=async (_,_)=>await LoadFile(true);
         compare.Click+=async (_,_)=>await LoadFile(false);
         useCapture.Click+=async (_,_)=>await LoadFile(false,true);
@@ -75,8 +78,8 @@ public sealed class ArchiveReconcilePanel : UserControl {
                 ledger=null;
                 if(!Path.GetFileName(path).Equals("pipeline_state.json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("请仅选择 pipeline_state.json 离线副本。");
-                var data=await Task.Run(()=>ArchiveReconcile.ReadLegacy(path));
-                ledger=data;Show(ArchiveReconcile.Preview(data));
+                var data=await Task.Run(()=>(Ledger:ArchiveReconcile.ReadLegacy(path),Names:CreatorLabels.OfflineNames()));
+                names=data.Names;ledger=data.Ledger;Show(ArchiveReconcile.Preview(ledger));
             }else if(ledger is {} current)
                 Show(await Task.Run(()=>{
                     if(!fromCapture)return ArchiveReconcile.Compare(current,path,expected,DateTimeOffset.UtcNow);

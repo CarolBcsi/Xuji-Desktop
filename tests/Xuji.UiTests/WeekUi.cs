@@ -146,6 +146,8 @@ partial class Program {
             tabs.SelectedItem=tabs.Items.Cast<TabItem>().Single(t=>t.Header as string=="Bangumi 名单");
             shelf.UpdateLayout();
             var panel=Find<BangumiPanel>(shelf).Single();
+            var more=Find<Expander>(panel).Single(e=>e.Header as string=="名单管理与整周追番");
+            more.IsExpanded=true;shelf.UpdateLayout();
             Click((Button)panel.FindName("BgmWeek"));
             if(failure!=null)throw failure;
             Test(visits==1&&db.Control().Intent=="stopped"&&db.ShelfSchedules().Length==0&&

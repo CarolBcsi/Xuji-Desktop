@@ -109,6 +109,7 @@ seenLocked.Clear();
 batchNotes=await CreatorWorkspace.ProcessLockedAsync(lockedPair,99,lockedData,()=>{},(v,i)=>{
     seenLocked.Add(i);throw new IOException();},CancellationToken.None);
 Check(seenLocked.SequenceEqual(new[]{0})&&batchNotes[1].StartsWith("未轮到"),"首条结果未知不能重试或继续");
+await NativeBatchChecks.Run(lockedPair,lockedData,Check);
 foreach(var (snapshot,uid,visited,expected) in new (CreatorDirectory?,long,bool,string)[]{
     (removed,99,true,"回读成功"),(removed,99,false,"未核实"),(removed,98,true,"未核实"),(null,99,true,"未核实"),
     (removed with{Captured=at.AddSeconds(-1)},99,true,"未核实"),(removed with{Pages=2},99,true,"未核实"),

@@ -68,13 +68,23 @@ public sealed partial class Store {
         return null;
     }
     IEnumerable<DispatchRow> RenderPlan(DispatchSettings selection,DateTimeOffset now){
-        var jobs=RenderJobs().Where(x=>x.State=="queued").ToArray();
+        var control=Control();
+        var jobs=RenderJobs().Where(x=>x.State=="queued"||
+            control.Intent=="simulation"&&x.Generation<control.Generation&&
+            x is {State:"needs_review",Evidence:"",Error:"CANCELLED_OR_STOPPED" or "WORKER_INTERRUPTED"}).ToArray();
         if(jobs.Length==0)yield break;
         var block=RenderBlock(selection,now);
         var links=Intakes().Where(x=>x.RenderId>0).ToDictionary(x=>x.RenderId);
         var kinds=WorkKinds();
         foreach(var job in jobs){
             var link=links.GetValueOrDefault(job.Id);
+            // Only resume a managed intake on a later run. The worker still
+            // pins and hashes both inputs before starting the encoder.
+            if(job.State!="queued"&&(link is not {State:"ready",Bind:false}||
+               link.Show!=job.Show||link.Local!=job.Source||link.Output!=job.Output||link.Tail!=job.Tail||
+               link.Digest!=job.SourceHash||link.TailHash!=job.TailHash||
+               links.Values.Any(other=>other.Id!=link.Id&&other.Show==link.Show&&other.Season==link.Season&&other.Episode==link.Episode)||
+               !File.Exists(job.Source)||!File.Exists(job.Tail)||Path.Exists(job.Output)))continue;
             var batch=ShortBatchItem(job.Id);
             var season=link?.Season??batch?.Season??0;var ep=link?.Episode??batch?.Episode??0;
             var reason=block??RenderProtection(job)??(!CanRunScope("preparation",job.Show)?"暂停或停止":!AllowIntakeRender(job.Id,job.Show)?"准备权限或缺集证据待核":"可领取");
@@ -142,11 +152,14 @@ public sealed partial class Store {
             if(next==null)return null;
             var job=RenderJobs().Single(x=>x.Id==next.TaskId);
             var g=Control().Generation;
-            Exec("UPDATE render_jobs SET state='running',generation=$0 WHERE id=$1",g,job.Id);
+            Exec("UPDATE render_jobs SET state='running',generation=$0,error='' WHERE id=$1",g,job.Id);
+            if(job.State=="needs_review")Event("RENDER_RESUMED",$"{job.Id} · {job.Error} · {job.Generation} → {g}");
             if(selection.Mode==WorkMode.Auto&&QuotaFor(SampleAccount)!=null)
                 Exec("INSERT OR REPLACE INTO quota_render_clock VALUES(1,$0)",now.ToUnixTimeMilliseconds());
-            Event("RENDER_CLAIMED",job.Id+" "+next.Kind+" "+selection.PriorityLabel);
-            return job with{State="running",Generation=g};
+            var observed=selection.Mode==WorkMode.Prepare&&next.Kind=="本机样片"&&next.Episode>0?
+                $"本机接收 S{next.Season} E{next.Episode}":next.Kind;
+            Event("RENDER_CLAIMED",job.Id+" "+observed+" "+selection.PriorityLabel);
+            return job with{State="running",Generation=g,Error=""};
         });
     }
 }

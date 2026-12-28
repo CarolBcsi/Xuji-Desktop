@@ -139,6 +139,9 @@ static class Program {
         var fixture=new Fixture();
         var panel=new SourceWorkspace(()=>fixture);
         T Find<T>(string name)where T:FrameworkElement=>Tree(panel).OfType<T>().Single(x=>x.Name==name);
+        // Source data is now loaded when the user opens the episode tab.
+        var tabs=Tree(panel).OfType<TabControl>().First();
+        tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(x=>x.Header?.ToString()=="按集追踪");
         var routes=Find<DataGrid>("SourceEpisodes");
         routes.SelectedIndex=0;
         var play=Find<Button>("ResolvePlayPage");

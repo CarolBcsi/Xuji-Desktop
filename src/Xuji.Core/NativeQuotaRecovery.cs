@@ -5,9 +5,20 @@ namespace Xuji.Core;
 public sealed partial class Store {
     // The caller supplies the exact refusal for this reservation, never a timeout,
     // a missing response, an unrelated sync failure or a later review result.
-    internal DateTimeOffset ReleaseQuotaReservation(NativePost pending,NativeReview? prior,Exception refusal,DateTimeOffset now){
-        static InvalidDataException Changed()=>new("额度拒绝与本次占位或原稿审核链不符，保留回执待核。");
-        if(!NativeCreator.DailyQuotaReached(refusal)||pending.Uid<=0||pending.Collection<=0||pending.Episode<=0||
+    internal DateTimeOffset ReleaseQuotaReservation(NativePost pending,NativeReview? prior,Exception refusal,DateTimeOffset now)=>
+        RestoreRefusedReservation(pending,prior,refusal,now,frequencyRevision:false);
+
+    // The daily limit and frequency limit remain separate gates. A refused
+    // revision must restore the exact predecessor under either gate, so that
+    // later directory checks see its actual AID and the unchanged review chain.
+    DateTimeOffset RestoreRefusedReservation(NativePost pending,NativeReview? prior,Exception refusal,DateTimeOffset now,
+        bool frequencyRevision){
+        static InvalidDataException Changed()=>new("平台拒绝与本次占位或原稿审核链不符，保留回执待核。");
+        bool confirmed=frequencyRevision?
+            prior!=null&&pending.Stage=="提交待核"&&NativeCreator.SubmissionFrequencyRestricted(refusal)&&
+                NativeCreator.ResponseEndpoint(refusal)=="/x/vu/web/add/v3":
+            NativeCreator.DailyQuotaReached(refusal);
+        if(!confirmed||pending.Uid<=0||pending.Collection<=0||pending.Episode<=0||
            pending.Stage is not ("传输中" or "提交待核")||pending.Aid!=0||pending.Bvid!=""||pending.Updated==default||
            string.IsNullOrWhiteSpace(pending.Title)||string.IsNullOrWhiteSpace(pending.Sha256)||!MigrationTable("native_posts"))throw Changed();
         const string match="""
@@ -19,7 +30,7 @@ public sealed partial class Store {
             if(current.ExecuteScalar()==null)throw Changed();
         // Persist the gate first. A crash or a conflicting review can leave a
         // reservation pending, but can never release it ahead of the cooldown.
-        var until=StartUploadQuota(pending.Uid,now);
+        var until=frequencyRevision?StartSubmissionFrequencyHold(pending.Uid,now):StartUploadQuota(pending.Uid,now,refusal);
         return Atomic(()=>{
             NativeReview? latest=null;
             if(MigrationTable("native_reviews")){
@@ -41,9 +52,9 @@ public sealed partial class Store {
             }else{
                 old=history.SingleOrDefault(p=>p.Aid==prior.Aid);
                 if(old==null||prior.Uid!=pending.Uid||prior.Collection!=pending.Collection||prior.Episode!=pending.Episode||
-                   prior.Aid<=0||prior.Title!=pending.Title||prior.Digest!=pending.Sha256||string.IsNullOrWhiteSpace(prior.Output)||
+                   prior.Aid<=0||prior.SubmittedTitle!=pending.Title||prior.Digest!=pending.Sha256||string.IsNullOrWhiteSpace(prior.Output)||
                    !(prior.CanSubmitRevision||prior.CanSubmitLinked||prior.LegacyFinalReceipt)||old.Collection!=pending.Collection||old.Episode!=pending.Episode||
-                   old.Title!=pending.Title||old.Bvid!=prior.Bvid||old.Bvid is not {Length:12}||old.Updated==default||
+                   old.Title!=prior.Title||old.Bvid!=prior.Bvid||old.Bvid is not {Length:12}||old.Updated==default||
                    !old.Bvid.StartsWith("BV",StringComparison.Ordinal)||!old.Bvid.All(char.IsAsciiLetterOrDigit)||
                    old.Stage is "传输中" or "提交待核" or "未提交，待复核"||
                    string.IsNullOrWhiteSpace(old.Sha256)||string.IsNullOrWhiteSpace(old.Stage)||
@@ -62,8 +73,11 @@ public sealed partial class Store {
                 using var consumed=Cmd("DELETE FROM native_previous WHERE uid=$0 AND aid=$1",old.Uid,old.Aid);
                 if(consumed.ExecuteNonQuery()!=1)throw Changed();
             }
-            Event("NATIVE_UPLOAD_QUOTA",$"{pending.Uid} · {pending.Collection} E{pending.Episode} · 今日投稿额度已满，"+
-                (old==null?"已释放首投占位":"已恢复原稿回执")+$"，暂停投稿至 {until:O}");
+            if(frequencyRevision)
+                Event("NATIVE_FREQUENCY_REVISION_RESTORED",$"{pending.Collection} E{pending.Episode} · 投稿频率受限，已恢复原稿回执，暂停投稿至 {until:O}");
+            else
+                Event("NATIVE_UPLOAD_QUOTA",$"{pending.Uid} · {pending.Collection} E{pending.Episode} · 今日投稿额度已满，"+
+                    (old==null?"已释放首投占位":"已恢复原稿回执")+$"，暂停投稿至 {until:O}");
             return until;
         });
     }

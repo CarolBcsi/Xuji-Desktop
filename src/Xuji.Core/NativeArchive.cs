@@ -14,7 +14,7 @@ public sealed record NativeArchiveItem(long? Aid,string Bvid,string ResourceId,s
         bool pass=filter switch{
             "锁定"=>State==-4||Status.Contains("锁定")&&!Status.Contains("未锁定"),
             "退回"=>State==-2||Status.Contains("退回"),
-            "审核中"=>State==-30||Status.Contains("审核中"),
+            "审核中"=>State is -30 or -1||Status.Contains("审核中"),
             "处理中"=>State is -6 or -60,
             "仅自见"=>State==-50,
             "公开"=>State==0,
@@ -31,19 +31,25 @@ public sealed record NativeArchiveItem(long? Aid,string Bvid,string ResourceId,s
     }
 }
 
-public sealed record NativeArchiveMember(int Position,long Aid,string Title,string Bvid,string Status);
+public sealed record NativeArchiveMember(int Position,long Aid,string Title,string Bvid,string Status){
+    public string? MemberTitle {get;init;}
+    public bool TitleMismatch=>MemberTitle!=null&&MemberTitle!=Title;
+    public string TitleCheck=>MemberTitle==null?"展示名未知":TitleMismatch?"名称不一致":"名称一致";
+    public string DisplayLabel=>TitleMismatch?"≠ "+MemberTitle:MemberTitle??"未核 · "+Title;
+}
 public sealed record NativeArchiveGroup(long Id,string Title,int? State,int? Count,bool Complete,NativeArchiveMember[] Members){
     public string Check=>Complete?"已核对":"待核";
     public string Size=>$"{Members.Length} / {Count?.ToString()??"?"}";
     public bool Matches(string text)=>text.Length==0||Id.ToString().Contains(text)||Check.Contains(text)||
         Title.Contains(text,StringComparison.OrdinalIgnoreCase)||Members.Any(m=>m.Aid.ToString().Contains(text)||
-            m.Title.Contains(text,StringComparison.OrdinalIgnoreCase)||m.Bvid.Contains(text,StringComparison.OrdinalIgnoreCase));
+            m.Title.Contains(text,StringComparison.OrdinalIgnoreCase)||m.MemberTitle?.Contains(text,StringComparison.OrdinalIgnoreCase)==true||
+            m.Bvid.Contains(text,StringComparison.OrdinalIgnoreCase));
 }
 
 public sealed record NativeArchive(NativeArchiveItem[] Videos,NativeArchiveGroup[] Groups){
     static string Status(int code,string reason)=>code switch{
         0 when NativeReview.TrafficAffected(code,reason)=>"公开限流",
-        0=>"公开",-4=>"锁定",-2=>"退回",-30=>"审核中",-60=>"转码中",-6=>"处理中",-50=>"仅自见",_=>"状态待核"
+        0=>"公开",-4=>"锁定",-2=>"退回",-30 or -1=>"审核中",-60=>"转码中",-6=>"处理中",-50=>"仅自见",_=>"状态待核"
     };
     public static NativeArchive Open(CreatorOpenVideo[] data)=>new(data.Select(v=>new NativeArchiveItem(
         v.Aid,v.Bvid,v.ResourceId,v.Title,v.State,v.Status,v.Reason,"未同步合集",false,false)).ToArray(),[]);
@@ -63,7 +69,8 @@ public sealed record NativeArchive(NativeArchiveItem[] Videos,NativeArchiveGroup
             var members=s.Members.Select((a,i)=>{
                 var v=lookup.GetValueOrDefault(a);
                 complete&=v!=null&&owners[a].Count()==1;
-                return new NativeArchiveMember(i+1,a,v?.Title??"稿件目录未返回",v?.Bvid??"",v==null?"待核":Status(v.State,v.Reason));
+                return new NativeArchiveMember(i+1,a,v?.Title??"稿件目录未返回",v?.Bvid??"",v==null?"待核":Status(v.State,v.Reason)){
+                    MemberTitle=NativeMemberTitles.Read(data,s,v)};
             }).ToArray();
             return new NativeArchiveGroup(s.Id,s.Title,s.State,s.Count,complete,members);
         }).ToArray();
@@ -98,8 +105,26 @@ public sealed record NativeArchive(NativeArchiveItem[] Videos,NativeArchiveGroup
 // report folder. History is deliberately projected to view rows, never to a live queue.
 public sealed record NativeArchiveHistory(long Uid,DateTimeOffset Captured,NativeArchive View){
     sealed record Envelope(long Uid,CreatorDirectory Snapshot);
-    internal static async Task<bool> SaveChangedAsync(string root,long uid,CreatorDirectory data,CancellationToken ct){
+    // Diagnostic only. A missing AID is never proof of deletion or authority to repost.
+    internal static string? Changes(CreatorDirectory old,CreatorDirectory data){
+        if(old.Captured>data.Captured)return null;
+        static Dictionary<long,DirectoryVideo>? Index(DirectoryVideo[] rows){
+            var map=new Dictionary<long,DirectoryVideo>();
+            foreach(var v in rows)if(v==null||v.Aid<=0||!map.TryAdd(v.Aid,v))return null;
+            return map;
+        }
+        if(Index(old.Videos) is not {} before||Index(data.Videos) is not {} after)return null;
+        var missing=before.Keys.Except(after.Keys).ToArray();
+        int added=after.Count-before.Count+missing.Length;
+        int changed=after.Values.Count(v=>before.TryGetValue(v.Aid,out var prior)&&v!=prior);
+        if(added+changed+missing.Length==0)return null;
+        int locked=missing.Count(a=>before[a].State==-4);
+        return $"稿件 {before.Count} → {after.Count} · 新见 {added} · 信息变化 {changed} · 本轮未见 {missing.Length}（原锁定 {locked}）"+
+            (missing.Length==0?"":" · 尚未判定删除 · AID "+string.Join("、",missing.Take(8))+(missing.Length>8?" 等":""));
+    }
+    internal static async Task<bool> SaveChangedAsync(string root,long uid,CreatorDirectory data,CancellationToken ct,Action<string>? observe=null){
         ct.ThrowIfCancellationRequested();
+        string? changes=null;
         MediaEngine.RejectLinks(root);
         System.IO.Directory.CreateDirectory(root);
         var folder=ShelfFiles.Folder(root);
@@ -112,16 +137,25 @@ public sealed record NativeArchiveHistory(long Uid,DateTimeOffset Captured,Nativ
                 if(input.Length is >0 and <=16777216&&
                     await JsonSerializer.DeserializeAsync<Envelope>(input,cancellationToken:ct).ConfigureAwait(false)
                         is {Snapshot:{Videos:not null,Seasons:not null} old} prior&&prior.Uid==uid&&
-                    old.Captured<=data.Captured&&old.Pages==data.Pages&&old.Videos.SequenceEqual(data.Videos)&&
+                    old.Captured<=data.Captured){
+                    if(old.Pages==data.Pages&&old.Videos.SequenceEqual(data.Videos)&&
                     old.Seasons.Length==data.Seasons.Length&&old.Seasons.Zip(data.Seasons).All(pair=>
                         pair.First?.Members is {} members&&members.SequenceEqual(pair.Second.Members)&&
                         (pair.First with{Members=pair.Second.Members})==pair.Second))
                     return false;
+                    if(observe!=null)changes=Changes(old,data);
+                }
             }catch(Exception e)when(e is IOException or JsonException or InvalidDataException or UnauthorizedAccessException){}
         }
         var file=Path.Combine(folder,$"{uid}-{Guid.NewGuid():N}.json");
-        using var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        await JsonSerializer.SerializeAsync(output,new Envelope(uid,data),cancellationToken:ct).ConfigureAwait(false);
+        var temp=file+".tmp";
+        try{
+            await using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                await JsonSerializer.SerializeAsync(output,new Envelope(uid,data),cancellationToken:ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp,file);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+        if(changes!=null)observe?.Invoke(changes);
         return true;
     }
     static string Root=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji","CreatorReports");

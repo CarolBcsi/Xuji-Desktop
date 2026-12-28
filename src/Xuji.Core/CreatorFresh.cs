@@ -6,10 +6,19 @@ namespace Xuji.Core;
 internal sealed record CreatorFreshProof(string Database, string ShowId, int Subject, int Season,
     long Intake, long Render, string Digest, CreatorQueueItem Item,string Caption){
     internal LocalQueueEntry? Local{get;init;}
-    internal static string FormatTitle(string title,string caption){
+    // Older reservations computed their exact submitted identity without
+    // adding a missing badge. Do not reinterpret them after an upgrade.
+    internal static string LegacySubmittedTitle(string title,string caption){
         var replacement=caption switch{"简中" or "简繁"=>"【简中字幕】","繁中"=>"【繁中字幕】",_=>""};
         return System.Text.RegularExpressions.Regex.Replace(title,@"【\s*(?:简中|繁中|簡中)字幕\s*】",replacement).Trim();
     }
+    internal static string FormatTitle(string title,string caption){
+        if(caption is not ("简中" or "简繁" or "繁中"))return title;
+        var tag=caption=="繁中"?"【繁中字幕】":"【简中字幕】";
+        var stem=System.Text.RegularExpressions.Regex.Replace(title,@"【\s*(?:[简簡]中|繁中|中文|[简簡]繁|繁[简簡])\s*字幕\s*】","").Trim();
+        return stem+tag;
+    }
+    internal static string FormatFreshTitle(string title,string caption)=>FormatTitle(title,caption);
     internal bool Matches(CreatorQueueItem row)=>row with{Fresh=null,BatchGate=null}==Item;
     internal bool Verify(CancellationToken token){
         try{
@@ -59,6 +68,7 @@ public sealed partial class Store {
            !ReceptionRule(job.Show,job.Season).Includes(job.Episode)||IsReviewBlocked(job.Show,job.Season,job.Episode)||
            Pauses().Any(p=>p.Paused&&(p.Scope=="upload"||p.Scope=="show"&&p.Key==job.Show)))return null;
         if(BangumiFor(job.Show) is not {} subject||
+           !ProgrammeEpisodeAllowed(job.Show,subject,job.Season,job.Episode,local:true)||
            BangumiEntries().SingleOrDefault(e=>e.Id==subject) is not {} entry||
            ReadRoute(job.Id,true) is not {} route||route.Source!=job.Site&&!AlternateVerified(job,route)||
            WatchSeason(owner,entry)!=job.Season||ArrivalHold(job)!=null||
@@ -70,7 +80,8 @@ public sealed partial class Store {
             caption=WatchLanguage(job,route);
         else if(FeedCaption(job,route) is {} language)caption=language;
         else return null;
-        item=item with{Title=CreatorFreshProof.FormatTitle(item.Title,caption)};
+        if(caption is not ("简中" or "繁中" or "简繁"))return null;
+        item=item with{Title=CreatorFreshProof.FormatFreshTitle(item.Title,caption)};
         var (file,hash,_)=DeskClipIdentity(job.Show,job.Season,job.Episode,job.Id,true);
         if(PreferencesForRender(job.RenderId).Timeline!=TimelineRecipe.Short||
             Intakes().Any(j=>j.Id!=job.Id&&(j.Digest==job.Digest||j.Show==job.Show&&j.Season==job.Season&&j.Episode==job.Episode))||
@@ -95,7 +106,7 @@ public sealed partial class Store {
         }else mp4=FsdmReceipt(job,route);
         if(mp4==null||!FeedMonitor.IsDirectMp4(mp4)||!MigrationTable("feed_receipt"))return null;
         var tag=AutomaticEdition(route.Source,EditionTags.ForAttachment(route.Title,label,mp4));
-        if(!SourceDownloadAllowed(route.Source)||!AutomaticEligible(tag))return null;
+        if(!SourceDownloadAllowed(route.Source)||!AutomaticEligible(job.Show,job.Season,tag))return null;
         // The owner identifies these two sources as simplified by default. A
         // specific release's explicit label takes precedence over that default.
         var request=new FeedDownloadRequest(job.Show,job.Season,job.Episode,new Uri(mp4),true,0);

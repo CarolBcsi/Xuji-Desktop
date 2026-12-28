@@ -30,6 +30,8 @@ internal sealed class CreatorBatchPostPanel:UserControl {
     readonly WrapPanel settings=new(){Margin=new(0,0,0,5)};
     readonly HashSet<CreatorQueueItem> selected=new(ReferenceEqualityComparer.Instance);
     CreatorQueueItem[] candidates=[],visible=[];
+    internal WorkNames Works {get;set;}=WorkNames.Empty;
+    internal string DisplayWork(CreatorQueueItem item)=>Works.Resolve(item.Collection,item.Show,item.Title);
     BatchPostRequest? pending;
     bool available,busy,sending,changing,cancelling;
     string reason="",report="";
@@ -91,9 +93,15 @@ internal sealed class CreatorBatchPostPanel:UserControl {
         style.Setters.Add(new Setter(ToolTipProperty,new Binding(nameof(TextBlock.Text)){RelativeSource=RelativeSource.Self}));
         foreach(var (title,field,width) in new[]{("作品","Show",-2),("集号","Episode",65),("合集编号","Collection",108),
                 ("排片标题","Title",-3)}){
-            rows.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(field){Mode=BindingMode.OneWay},
+            rows.Columns.Add(new DataGridTextColumn{Header=title,Binding=field=="Show"?
+                CreatorLabels.Display<CreatorQueueItem>(DisplayWork):new Binding(field){Mode=BindingMode.OneWay},
                 Width=width>0?new DataGridLength(width):new DataGridLength(-width,DataGridLengthUnitType.Star),ElementStyle=style});
         }
+        rows.SizeChanged+=(_,e)=>{
+            if(e.WidthChanged)rows.Columns[3].Visibility=e.NewSize.Width>=960?Visibility.Visible:Visibility.Collapsed;
+        };
+        CreatorLabels.CopyDetails<CreatorQueueItem>(rows,"复制所选作品与合集编号",item=>
+            $"{DisplayWork(item)} · 第 {item.Episode} 集\n{item.Title}\n合集 {item.Collection}");
         rows.PreviewMouseLeftButtonDown+=(_,e)=>{
             if(pending!=null||Active||Keyboard.Modifiers!=ModifierKeys.None||e.OriginalSource is not DependencyObject element||
                 ItemsControl.ContainerFromElement(rows,element) is not DataGridRow row)return;
@@ -135,6 +143,7 @@ internal sealed class CreatorBatchPostPanel:UserControl {
         var terms=CreatorVisual.Terms(search.Text);
         var subset=terms.Length==0?candidates:candidates.Where(x=>terms.All(w=>
             x.Show.Contains(w,StringComparison.OrdinalIgnoreCase)||x.Title.Contains(w,StringComparison.OrdinalIgnoreCase)||
+            DisplayWork(x).Contains(w,StringComparison.OrdinalIgnoreCase)||
             x.Collection.Contains(w)||x.Episode.ToString()==w)).ToArray();
         ShowRows(subset,true);
     }

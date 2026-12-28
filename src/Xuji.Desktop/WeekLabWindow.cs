@@ -79,6 +79,11 @@ public sealed class WeekLabWindow:Window {
         }
         Column("阶段",nameof(WeekLabStep.Stage),138);
         Column("番剧",nameof(WeekLabStep.Show),115);
+        // The rehearsal uses its own isolated library. Never look up its keys
+        // in the user's account. The step contains the verified title first.
+        ((DataGridTextColumn)rows.Columns[1]).Binding=new Binding{Mode=BindingMode.OneWay,
+            Converter=new SourceUi.Display<WeekLabStep>(step=>step.Show==""?"全部":
+                step.Detail.IndexOf(" · ",StringComparison.Ordinal) is >0 and var split?step.Detail[..split]:"演练作品")};
         Column("核对结果",nameof(WeekLabStep.Detail),new DataGridLength(1,DataGridLengthUnitType.Star));
         rows.FrozenColumnCount=1;
         rows.ItemsSource=trail;

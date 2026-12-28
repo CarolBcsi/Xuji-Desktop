@@ -26,6 +26,10 @@ static class GpuHandoff {
         var prior=Saved();
         Check(result.SourceHash==JsonNode.Parse(prior)!["Digest"]!.GetValue<string>()&&
             result.Media is {Width:1920,Height:1080}&&LocalEpisodeRender.Read(source,output)!=null,"真实 GPU 成片和接收原片一致");
+        Check(LocalEpisodeRender.OriginalWriteTime(source,output,result.SourceHash,new FileInfo(source).Length)==File.GetLastWriteTimeUtc(source)&&
+            LocalEpisodeRender.OriginalWriteTime(source,output,result.OutputHash,new FileInfo(source).Length)==null&&
+            LocalEpisodeRender.OriginalWriteTime(source,output,result.SourceHash,new FileInfo(source).Length+1)==null,
+            "历史排片凭据只为完全相同的原片指纹和大小提供恢复时间");
         db.SetPermission(show,"upload",true);
         var directory=new CreatorDirectory(DateTimeOffset.UtcNow,
             [new(1,"BV1234567801","第1话『星港假期』【简中字幕】",0,""),new(3,"BV1234567803","第3话『星港假期』【简中字幕】",0,"")],
@@ -65,6 +69,14 @@ static class GpuHandoff {
         File.Move(receipt,Path.Combine(root,"render.json"));
         await Unchanged("凭据");
         File.Move(output,Path.Combine(root,"test-output.mp4"));
+        sql("""
+            CREATE TABLE IF NOT EXISTS bangumi_episode_meta(subject INTEGER PRIMARY KEY,total INTEGER,checked INTEGER NOT NULL);
+            INSERT OR REPLACE INTO bangumi_episode_meta VALUES(123456,1,unixepoch())
+            """,null);
+        await tick(tail);
+        Check(db.Intakes().Count==0&&db.RenderJobs().Count==0&&Saved()==prior&&
+            sql("SELECT count(*) FROM watch_retry",null)=="0","已有接收记录也不能把超总集数原片自动交给出片");
+        sql("DELETE FROM bangumi_episode_meta WHERE subject=123456",null);
         var missing=await tick(Path.Combine(root,"fixtures","missing-tail.mp4"));
         Check(missing.Contains("本地交接")&&!missing.Contains("网络、媒体或文件不可用")&&
             db.Events().Any(x=>x.Kind=="WATCH_HANDOFF_PAUSE")&&!db.Events().Any(x=>x.Kind=="WATCH_DOWNLOAD_PAUSE")&&

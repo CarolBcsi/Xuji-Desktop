@@ -47,8 +47,9 @@ partial class Program {
                 Find<Button>(panel).Single(b=>b.Content?.ToString()=="记录接续点").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Wait(()=>!panel.Busy&&panel.View?.Revision==1);
                 ResumeCheck(panel.View!.SameWorker&&panel.View.Rows.Single().Change=="未变化","界面记录并立即复核任务基线");
-                window.Close();Wait(()=>window.TrayActive);
-                ResumeCheck(store.Control()==control&&!window.IsVisible,"收起托盘不改变运行意图");
+                window.WindowState=WindowState.Minimized;
+                Wait(()=>window.WindowState==WindowState.Minimized);
+                ResumeCheck(store.Control()==control&&!window.TrayActive,"最小化不改变运行意图");
             }else{
                 ResumeCheck(first.Revision==1&&first.SameWorker&&first.Warnings==0&&first.Events>0,$"窗口 {stage} 接回同一进程和接续点");
                 ResumeCheck(first.Rows.Single(x=>x.Kind=="接收").Change=="已变化"&&
@@ -107,7 +108,7 @@ partial class Program {
             try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(32));}
             finally{if(!child.HasExited){child.Kill();child.WaitForExit();}}
             Console.Write(await output);Console.Write(await error);
-            ResumeCheck(child.ExitCode==0&&!proc.HasExited&&s.Control()==control,$"界面进程 {n} 退出，后台独立存活");
+            ResumeCheck(child.ExitCode==0&&!proc.HasExited&&s.Control()==control,$"隔离观察窗口 {n} 释放，后台独立存活");
         }
         try{
             await RuntimePaths.Send(file,"status");

@@ -20,8 +20,13 @@ public sealed partial class CreatorWorkspace {
     }
     void ClearRecoveryGrant(){
         cleanupGrant=null;
+        cleanupRetry.Clear();
         trafficReadAt=null;
         trafficDeferred.Clear();
+        trafficProbeAfter.Clear();
+        editReadAfter.Clear();
+        nextHistoryCheck=default;
+        historyRetry.Clear();
         initiallyPresent=null;
         approvedRestores.Clear();
         recheckAfter.Clear();
@@ -34,7 +39,7 @@ public sealed partial class CreatorWorkspace {
         void Guard(){
             ct.ThrowIfCancellationRequested();
             if(slot!=permit||active!=client||active.Account!=user||CreatorProfile.Paused||closed||
-                flowOwner?.PreparingFlow!=true||!permit.SameScope(db,user.Uid,DateTimeOffset.UtcNow))
+                flowOwner?.PreparingFlow!=true||!permit.SameWorkflow(db,user.Uid,DateTimeOffset.UtcNow))
                 throw new InvalidDataException("恢复期间授权、账号或名单已变化，停止处理。");
         }
         Guard();
@@ -71,12 +76,16 @@ public sealed partial class CreatorWorkspace {
 
     // Each accepted receipt is independent. A conflicting membership must not
     // starve a later, unrelated series of its chance to join and sort.
+    internal static bool DeferredMembershipRead(Exception error)=>!NativeCreator.RequiresPause(error)&&
+        !NativeCreator.NeedsLogin(error)&&(error is InvalidDataException||NativeCreator.GatewayResponse(error)||
+            CreatorReadRecovery.Temporary(error)||NativeCreator.LocalProxyRefused(error));
+
     async Task<bool> FollowReceipts(NativeCreator active,NativeIdentity user,CreatorDirectory data,CancellationToken ct,
         IReadOnlySet<long>? checkedAids=null,bool background=false){
         using var db=new Store(RuntimePaths.Database);
         var grant=slot is {Continuous:true} permit?permit:null;
         if(grant!=null){
-            if(!grant.SameScope(db,user.Uid,DateTimeOffset.UtcNow)||!grant.ValidAt(DateTimeOffset.UtcNow)||CreatorProfile.Paused){
+            if(!grant.SameWorkflow(db,user.Uid,DateTimeOffset.UtcNow)||!grant.ValidAt(DateTimeOffset.UtcNow)||CreatorProfile.Paused){
                 Disarm("held","自动范围或授权已变化，停止入集和投稿。");
                 return true;
             }
@@ -91,7 +100,7 @@ public sealed partial class CreatorWorkspace {
         var saved=db.NativePosts(user.Uid)
             .Where(x=>checkedAids==null||checkedAids.Contains(x.Aid))
             .Where(x=>x.Stage is "已受理" or "等待排序" or "入集待核" or "排序待核")
-            .Where(x=>CanFollow(x.Aid,x.Collection)&&!excluded.Contains((x.Collection,x.Aid))&&
+            .Where(x=>CanFollow(x.Aid,x.Collection,x.Episode)&&!excluded.Contains((x.Collection,x.Aid))&&
                 data.Seasons.Any(g=>g.Id==x.Collection&&g.State>=0&&g.Complete)&&
                 data.Videos.Any(v=>v.Aid==x.Aid&&v.Bvid==x.Bvid&&v.Title==x.Title&&v.State==0))
             .Where(x=>recheckAfter.GetValueOrDefault((user.Uid,x.Aid))<=now)
@@ -103,27 +112,42 @@ public sealed partial class CreatorWorkspace {
             result.Text=await Task.Run(()=>active.Reconcile(RuntimePaths.Database,saved,ct,grant),ct);
         }catch(ArchiveRefreshRequiredException)when(grant!=null&&!ct.IsCancellationRequested){
             fullReadRequired=true;
-            Handoff("原稿或合集有变动，保留入集回执，先重新核对目录。");
+            if(!background)Handoff("原稿或合集有变动，保留入集回执，先重新核对目录。");
             return true;
         }catch(InvalidDataException ex)when(NativeOrder.IsConflict(ex)){
-            result.Text=$"{saved.Bvid} 所在合集有重复集号或身份冲突，请在合集核序页核对。";
-        }catch(InvalidDataException ex)when(!NativeCreator.RequiresPause(ex)&&!NativeCreator.NeedsLogin(ex)&&
-            !ct.IsCancellationRequested){
+            result.Text=$"{saved.Title} · 所在合集有重复集号或身份冲突，详见「合集核序」。";
+        }catch(Exception ex)when(!ct.IsCancellationRequested&&DeferredMembershipRead(ex)){
             // A single malformed or temporarily rejected response must not
             // cancel unrelated uploads. Defer only this receipt and continue
             // with the next queue turn.
             recheckAfter[(user.Uid,saved.Aid)]=DateTimeOffset.UtcNow.AddSeconds(60);
+            // Reconcile fences writes with 入集待核 / 排序待核. Refresh the
+            // changed collection before another turn, never replay its POST.
+            if(grant!=null&&db.NativePosts(user.Uid).Any(p=>p.Aid==saved.Aid&&p.Collection==saved.Collection&&
+                p.Bvid==saved.Bvid&&p!=saved&&p.Stage is "入集待核" or "排序待核")){
+                membershipChangedAt=DateTimeOffset.UtcNow;
+                changedCollections.Add(saved.Collection);
+            }
             db.RecordCreatorIssue(new CreatorFlowIssue($"回查入集与核序 · 合集 {saved.Collection} · AID {saved.Aid}",0,saved.Episode),ex,true);
-            result.Text=$"{saved.Bvid} 回查暂未完成，60 秒后重试；其他任务继续。";
+            result.Text=$"{saved.Title} · 回查暂未完成，60 秒后重试，其他任务继续。";
             return false;
         }
         ct.ThrowIfCancellationRequested();
         var current=db.NativePosts(user.Uid).SingleOrDefault(r=>r.Aid==saved.Aid);
-        if(background&&current!=saved)membershipChangedAt=DateTimeOffset.UtcNow;
+        if(current!=saved){
+            membershipChangedAt=DateTimeOffset.UtcNow;
+            RefreshMembershipViews(active,user);
+        }
         if(current?.Stage=="已公开入集并核序"){
             recheckAfter.Remove((user.Uid,saved.Aid));
             if(grant!=null&&current!=saved){
                 changedCollections.Add(saved.Collection);
+                if(grant==cleanupGrant&&NativeReplacementCleanup.HasReplacement(db,current,grant)){
+                    // A focused membership read keeps the old directory timestamp.
+                    // Refresh once for an actual replacement, never every upload.
+                    if(grant.AllowCleanup)fullReadRequired=true;
+                    else reviewNote.Text=$"第 {current.Episode} 集补档已入集核序，旧稿待复核。本次未授权自动删除。";
+                }
                 if(background)return false;
                 Handoff("已完成核序，正在更新该合集并接续排片。");
                 return true;

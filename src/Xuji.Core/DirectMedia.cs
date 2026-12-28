@@ -52,7 +52,8 @@ public static class DirectMedia {
     }
     static void CheckResponse(HttpResponseMessage response){
         if((int)response.StatusCode is 401 or 403 or 407 or 412 or 451 or 456||
-           response.StatusCode!=HttpStatusCode.TooManyRequests&&response.Content.Headers.ContentType?.MediaType is {} type&&type.Equals("text/html",StringComparison.OrdinalIgnoreCase))
+           response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.NotFound)&&
+           response.Content.Headers.ContentType?.MediaType is {} type&&type.Equals("text/html",StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"媒体拒绝访问或要求验证，HTTP {(int)response.StatusCode}。");
         if(response.StatusCode==HttpStatusCode.TooManyRequests||response.Headers.Contains("Retry-After"))
             throw PlayRateLimitedException.FromHeader((int)response.StatusCode,response.Headers.RetryAfter?.ToString(),DateTimeOffset.UtcNow);

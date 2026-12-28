@@ -38,7 +38,8 @@ public partial class MainWindow {
     }
     void SuspendWorkerChecks(){
         recoveryTimer.Stop();recoveryCheck?.Cancel();
-        lastRecovery="";Status.ToolTip=null;
+        lastRecovery="";VersionText.ToolTip=null;
+        (StudioHost?.Content as CreatorWorkspace)?.ObserveWorkerRender(null);
     }
     void ResumeWorkerChecks(){
         if(stopping||exiting)return;
@@ -52,21 +53,35 @@ public partial class MainWindow {
         using var gate=MediaWorkScope.Link();
         recoveryCheck=gate;
         try{
+            bool observe=PreparingFlow&&StudioHost.Content is CreatorWorkspace;
+            WorkerRenderActivity? render=null;
             var result=await Task.Run(()=>{
                 var file=RuntimePaths.Database;
                 if(gate.IsCancellationRequested||!System.IO.File.Exists(file)||System.IO.File.Exists(file+".write-hold"))
                     return new RecoveryDecision("storage","存储状态待核，已暂停恢复");
                 using var store=new Store(file);
-                if(store.Control().Intent!="simulation")return new RecoveryDecision("stopped","已停止");
+                var control=store.Control();
+                if(control.Intent!="simulation")return new RecoveryDecision("stopped","已停止");
                 var target=System.IO.Path.Combine(AppContext.BaseDirectory,"worker","Xuji.Worker.exe");
                 // Passive OS link state only. No probes, gateway or interface changes.
-                return store.SuperviseWorker(target,System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(),gate.Token);
+                var status=store.SuperviseWorker(target,System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(),gate.Token);
+                if(observe&&status.State=="running"&&!gate.IsCancellationRequested){
+                    try{
+                        var snapshot=store.ReadWorkerRenderActivity(control.Generation);
+                        if(store.Control()==control)render=snapshot;
+                    }catch(Microsoft.Data.Sqlite.SqliteException){ /* a busy observation never stops supervision */ }
+                }
+                return status;
             },gate.Token);
             if(gate.IsCancellationRequested||exiting||stopping)return;
             if(result.State=="stopped"){SuspendWorkerChecks();return;}
+            if(StudioHost.Content is CreatorWorkspace pane&&(!PreparingFlow||render!=null||result.State!="running"))
+                pane.ObserveWorkerRender(PreparingFlow?render:null);
             if(result.State is "storage" or "limit" or "build")recoveryTimer.Stop();
             var message=result.Message+(result.DelaySeconds>0?$" · {result.DelaySeconds} 秒后复核":"");
-            Status.ToolTip=message;
+            // Keep the status text's own full-text binding intact. A periodic
+            // recovery check can finish while another operation has the footer.
+            VersionText.ToolTip=message;
             if(result.State!=lastRecovery&&(result.State is not ("grace" or "unknown" or "waiting" or "running")||
                 result.State=="running"&&lastRecovery is "launch" or "waiting" or "stale" or "busy" or "offline"))Status.Text=message;
             lastRecovery=result.State;
@@ -91,26 +106,11 @@ public partial class MainWindow {
     }
     internal void AllowSessionExit()=>exiting=true;
     protected override void OnClosing(CancelEventArgs e){
-        base.OnClosing(e);
-        if(exiting||e.Cancel)return;
+        if(exiting){base.OnClosing(e);return;}
+        // Closing the desktop is a real shutdown. A hidden tray shell used to
+        // leave the previous Worker attached to the shared database.
         e.Cancel=true;
-        try{
-            if(tray==null){
-                var menu=new Forms.ContextMenuStrip();
-                menu.Items.Add("打开序集",null,(_,_)=>RestoreDesktop());
-                menu.Items.Add("核对后台接续",null,(_,_)=>{RestoreDesktop();NavigatePage("后台接续");});
-                menu.Items.Add("全部停止",null,async (_,_)=>{RestoreDesktop();await StopDesktop(false);});
-                menu.Items.Add("退出并停止后台",null,async (_,_)=>await StopDesktop(true));
-                tray=new Forms.NotifyIcon{Text="序集 "+DesktopInstance.VersionLabel+"（双击恢复）",Icon=System.Drawing.SystemIcons.Application,ContextMenuStrip=menu};
-                tray.DoubleClick+=(_,_)=>RestoreDesktop();
-            }
-            tray.Visible=true;
-            timer.Stop();Hide();
-            // Drop unreachable view models after a large browsing session.
-            // No forced blocking collection or operating-system working set trim.
-            if(GC.GetTotalMemory(false)>28L*1024*1024)
-                GC.Collect(GC.MaxGeneration,GCCollectionMode.Optimized,blocking:false,compacting:false);
-        }catch(Exception ex){Status.Text="无法收起到托盘："+ex.Message;RestoreDesktop();}
+        _=StopDesktop(true);
     }
     protected override void OnClosed(EventArgs e){
         exiting=true;SuspendWorkerChecks();
@@ -135,18 +135,31 @@ public partial class MainWindow {
             scanCancel?.Cancel();renderCancel?.Cancel();discoveryStop?.Cancel();
             Status.Text="已持久化停止，等待后台退出…";
             try{
-                bool Running(){
-                    if(!Mutex.TryOpenExisting("Local\\"+RuntimePaths.Pipe(RuntimePaths.Database),out var mutex))return false;
-                    mutex.Dispose();return true;
+                var database=RuntimePaths.Database;
+                string reply="";
+                if(HasWorker(database)){
+                    var result=await WorkerRequest(database,"shutdown:"+stopped);
+                    reply=result.Reply;
+                    if(reply=="后台正在退出"){
+                        for(int i=0;i<60&&HasWorker(database);i++)await Task.Delay(50);
+                        if(HasWorker(database))ForceStopRecordedWorker(database,stopped,result.Owner);
+                    }
                 }
-                var reply=Running()?await RuntimePaths.Send(RuntimePaths.Database,"shutdown:"+stopped):"";
-                for(int i=0;i<60&&Running()&&reply=="后台正在退出";i++)await Task.Delay(50);
-                Status.Text=!Running()?"已持久化停止，后台已退出。":reply=="后台正在退出"?"停止已保存；后台仍在退出，请稍后核对。":reply;
+                Status.Text=!HasWorker(database)?"已持久化停止，后台已退出。":reply=="后台正在退出"?"停止已保存；后台仍在退出，请稍后核对。":reply;
             }
             catch(Exception e) when(e is OperationCanceledException or System.IO.IOException or TimeoutException){
                 Status.Text="已持久化停止；未收到后台确认。";
             }
-            if(quit){exiting=true;Close();}
+            if(quit){
+                // Stop is already durable. Without a Worker the code above
+                // can run entirely inside OnClosing, where WPF rejects a
+                // second Close. Finish on the dispatcher after cancellation.
+                await Dispatcher.InvokeAsync(()=>{
+                    if(exiting)return;
+                    exiting=true;
+                    Close();
+                });
+            }
             else {Refresh();if(ActiveKey=="后台接续")await ResumeBoard.Load(false);}
         }catch(Exception e){RestoreDesktop();Status.Text="停止失败，请核查："+e.Message;}
         finally{
@@ -155,6 +168,27 @@ public partial class MainWindow {
             // directory changes. This timer never restarts the queue or worker.
             if(!exiting&&IsVisible)timer.Start();
         }
+    }
+    // A stop advances the database generation by one. An earlier beat, a
+    // recycled PID, or a different pipe owner cannot authorize termination.
+    internal static bool StoppedWorkerMatches(WorkerBeat? beat,long stopped,WorkerIdentity server,WorkerIdentity? live)=>
+        beat!=null&&stopped>0&&beat.Generation==stopped-1&&SameWorker(beat.Owner,server)&&SameWorker(server,live);
+    static void ForceStopRecordedWorker(string database,long stopped,WorkerIdentity server){
+        try{
+            if(database!=RuntimePaths.Database||RuntimePaths.TestDirectory!=null)return;
+            using var store=new Store(database);
+            if(store.Control()!=("stopped",stopped)||store.ReadWorkerBeat() is not {} beat||
+                !StoppedWorkerMatches(beat,stopped,server,WorkerIdentity.Find(server.Pid))||
+                beat.Fingerprint!=WorkerHealth.FingerprintOf(server.Executable))return;
+            using var process=System.Diagnostics.Process.GetProcessById(server.Pid);
+            // Keep the OS process handle open from the last identity check
+            // through Kill; do not resolve the numeric PID a second time.
+            _=process.SafeHandle;
+            if(process.HasExited||!StoppedWorkerMatches(beat,stopped,server,new(process.Id,
+                process.StartTime.ToUniversalTime().Ticks,process.MainModule?.FileName??""))||
+                store.Control()!=("stopped",stopped)||store.ReadWorkerBeat()!=beat)return;
+            process.Kill();process.WaitForExit(5000);
+        }catch(Exception){}
     }
     async Task StartDesktop(string command){
         if(starting||stopping||exiting)return;
@@ -170,9 +204,9 @@ public partial class MainWindow {
                 using var s=new Store(RuntimePaths.Database);
                 return s.Control().Generation==expected;
             }
-            await EnsureWorker(Current);
-            if(!Current())return;
-            Status.Text=await RuntimePaths.Send(RuntimePaths.Database,command+":"+expected);
+            var owner=await EnsureWorker(Current);
+            if(owner==null||!Current())return;
+            Status.Text=(await WorkerRequest(RuntimePaths.Database,command+":"+expected,owner)).Reply;
             if(stopping||exiting)return;
             using(var state=new Store(RuntimePaths.Database))if(state.Control().Intent!="simulation")return;
             ResumeWorkerChecks();timer.Start();

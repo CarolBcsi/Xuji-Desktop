@@ -45,6 +45,13 @@ public sealed class EventLogPanel : UserControl {
         var root=new DockPanel{Margin=new Thickness(12,8,12,10)};
         var top=new StackPanel();
         var filters=new WrapPanel();
+        bool? compact=null;
+        filters.SizeChanged+=(_,_)=>{
+            bool small=filters.ActualWidth<735;
+            if(compact==small)return;
+            compact=small;
+            search.Width=small?119:153;category.Width=small?100:111;kind.Width=small?131:161;
+        };
         filters.Children.Add(new TextBlock{Text="搜索  ",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,0,5)});
         foreach(var c in new Control[]{search,category,kind,clear,pause,latest}){
             c.Margin=new Thickness(0,0,6,5);c.Padding=new Thickness(6,4,6,4);c.VerticalContentAlignment=VerticalAlignment.Center;
@@ -60,10 +67,10 @@ public sealed class EventLogPanel : UserControl {
         actions.Children.Add(copy);actions.Children.Add(reveal);actions.Children.Add(hint);
         bottom.Children.Add(actions);bottom.Children.Add(detail);
         DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
-        foreach(var (label,path,width) in new[]{("本地时间","Time",157),("类别","Category",82),("事件说明","Label",166),("内容摘要","Summary",0)})
-            grid.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(path),Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width)});
+        foreach(var (label,path,width) in new[]{("本地时间","Time",157),("类别","Category",96),("事件说明","Label",166),("内容摘要","Summary",0)})
+            grid.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(path),ElementStyle=MediaSurface.Cell(path),
+                Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width)});
         grid.Columns[^1].MinWidth=180;
-        grid.SizeChanged+=(_,_)=>grid.Columns[^1].Width=new DataGridLength(Math.Max(180,grid.ActualWidth-430));
         var body=new Grid();body.Children.Add(grid);body.Children.Add(empty);root.Children.Add(body);Content=root;
         category.ItemsSource=new[]{"全部类别","队列运行","番库权限","追番与下载","发现接收","媒体出片","B 站投稿","模拟投稿","合集管理","系统设置","其他"};
         category.SelectedIndex=0;
@@ -171,7 +178,20 @@ public sealed class EventLogPanel : UserControl {
             "CREATOR_PAUSE"=>"全流程暂停","CREATOR_DEFERRED"=>"任务延后","WATCH_DURATION"=>"分集时长核对",
             "CREATOR_REASON"=>"记录稿件反馈","NATIVE_RESERVED"=>"登记投稿请求","NATIVE_STATE"=>"投稿回执更新",
             "NATIVE_TRANSFER_RECOVERED"=>"中断任务已重新排片",
-            "NATIVE_UPLOAD_STOP"=>"连续三集未通过，停投","NATIVE_REVISION_CANCELLED"=>"稿件修订已取消",
+            "NATIVE_UPLOAD_STOP"=>"整部暂停投稿","NATIVE_REVISION_CANCELLED"=>"稿件修订已取消",
+            "NATIVE_UPLOAD_RESUME"=>"恢复整部投稿","NATIVE_EPISODE_RESUMED"=>"恢复单集投稿",
+            "NATIVE_PARTS_READY"=>"分 P 成片已准备","NATIVE_ORIGIN_DEFERRED"=>"稍后核对原稿",
+            "NATIVE_EDIT_CHECK"=>"核对原稿编辑状态","NATIVE_EDIT_CONFIRMED"=>"原稿编辑已确认",
+            "NATIVE_MEMBER_TITLE_CONFIRMED"=>"合集展示名已核实","NATIVE_PART_RESUMED"=>"分 P 接续传输",
+            "NATIVE_PREUPLOAD_WAIT"=>"预上传等待复核","NATIVE_PART_REFUSED"=>"分 P 预上传被拒",
+            "NATIVE_PART_MERGED"=>"分 P 合并已确认","RENDER_RESUMED"=>"中断出片已接续",
+            "NATIVE_EDIT_READBACK"=>"回查稿件编辑结果","NATIVE_EDIT_REJECTED"=>"平台未接受编辑",
+            "NATIVE_EDIT_RESULT"=>"收到编辑结果","NATIVE_EDIT_SENT"=>"已发送稿件编辑请求",
+            "NATIVE_EDIT_PAYLOAD_RECOVERED"=>"恢复原稿编辑内容","NATIVE_FREQUENCY_REVISION_RESTORED"=>"恢复受限修订任务",
+            "NATIVE_DIRECTORY_CHANGES"=>"稿件目录变化",
+            "NATIVE_FOCUSED_READ"=>"定点查稿","NATIVE_FOCUSED_REFRESH"=>"更新目标稿件状态",
+            "MANUAL_UPLOAD_QUEUE"=>"更新投稿名单","MANUAL_UPLOAD_QUEUE_ORDER"=>"调整投稿顺序",
+            "POSTING_PREFERENCES"=>"更新投稿偏好",
             "NATIVE_UPLOAD_QUOTA"=>"每日投稿额度已满","NATIVE_REVIEW_RENDER"=>"后台修订出片",
             "NATIVE_CLEANUP_PENDING"=>"旧稿处理待回查","NATIVE_CLEANUP_CONFIRMED"=>"旧稿处理已回查",
             "NATIVE_EDIT_PENDING"=>"稿件更换视频待核","NATIVE_EDIT_RESTORED"=>"恢复稿件编辑待办","NATIVE_EDIT_STATE"=>"稿件编辑状态更新",
@@ -183,7 +203,8 @@ public sealed class EventLogPanel : UserControl {
             "ANIMEFLOW_DIRECTORY"=>"同步来源目录","WATCH_DOWNLOAD_PAUSE"=>"下载暂缓","WATCH_DOWNLOAD"=>"分集下载",
             "WATCH_DOWNLOADED"=>"分集原片下载完成","WATCH_LINE_FAILED"=>"线路下载失败","WATCH_HANDOFF"=>"已交接至收件队列",
             "WATCH_HANDOFF_PAUSE"=>"收件交接暂缓","WATCH_DURATION_SKIP"=>"跳过异常时长线路","WATCH_TIMING"=>"修正分集时间戳","WATCH_UPGRADE"=>"更新原片画质",
-            "ONLINE_WATCH_REVIEW"=>"追踪来源待复核","ONLINE_WATCH_CALENDAR"=>"日历同步未完成","ONLINE_SEARCH"=>"更新来源搜索结果",
+            "ONLINE_WATCH_HOLD"=>"来源暂停","ONLINE_WATCH_RECHECK"=>"复查来源可用性","ONLINE_WATCH_WAKE"=>"提前复查缺集",
+            "ONLINE_WATCH_REVIEW"=>"来源已复核","ONLINE_WATCH_CALENDAR"=>"日历同步未完成","ONLINE_SEARCH"=>"更新来源搜索结果",
             "ANICH_LOGIN"=>"登录 AniCh","ANICH_LOGOUT"=>"退出 AniCh","ANICH_RENDER"=>"AniCh 原片交接",
             "VOD_RENDER"=>"点播原片交接","PLAY_RENDER"=>"播放线路原片交接","PLAYBACK_CAPTION"=>"设置线路字幕",
             "SOURCE_RULES"=>"读取来源规则","SOURCE_ENABLE"=>"调整来源开关","SOURCE_DOWNLOAD"=>"修改下载授权",
@@ -242,6 +263,8 @@ public sealed class EventLogPanel : UserControl {
             "RENDER" or "SHORT" or "RESOLVE" or "ASSET" or "GENERATED" or "FIXTURE"=>"媒体出片",
             "SEASON" when code is "SEASON_BOUND" or "SEASON_CREATED" or "SEASON_PENDING" or "SEASON_RETURN"=>"合集管理",
             "MANUAL" when code.StartsWith("MANUAL_SEASON")=>"合集管理",
+            "MANUAL" when code.StartsWith("MANUAL_UPLOAD")=>"B 站投稿",
+            "POSTING"=>"B 站投稿",
             "OFFLINE" when code=="OFFLINE_DISCOVERY"=>"发现接收",
             "OFFLINE" or "QUOTA" or "SAMPLE" or "SEASON" or "ORDER" or "DREAM" or "REVIEW" or "REVISION" or
                 "REPAIR" or "CLEANUP" or "SUBMISSION"=>"模拟投稿","ENCODER" or "RELEASE"=>"系统设置",_=>"其他"

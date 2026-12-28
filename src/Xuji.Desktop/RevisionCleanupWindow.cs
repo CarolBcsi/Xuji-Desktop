@@ -13,22 +13,25 @@ public sealed class RevisionCleanupWindow:Window {
     readonly TextBlock details=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4)};
     RevisionCleanupQuote? quote;
     public RevisionCleanupWindow(){
+        CreatorVisual.WindowStyle(this);
         Width=860;MinWidth=620;Height=610;MinHeight=410;
         Title="旧稿处置演练 · 本机模拟";WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        var panel=new StackPanel{Margin=new Thickness(16)};
-        Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        void Text(string text)=>panel.Children.Add(new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4)});
+        var panel=new StackPanel{Margin=new Thickness(14),MaxWidth=1050};
+        report.Foreground=CreatorVisual.Muted;
+        var body=new DockPanel{Margin=new Thickness(12)};
+        DockPanel.SetDock(report,Dock.Bottom);body.Children.Add(report);
+        body.Children.Add(CreatorVisual.Card(new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto},1));
+        Content=body;
+        void Text(string text)=>panel.Children.Add(new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4,7,4,5)});
         Button Action(string title,System.Action<Store> action){
             var button=new Button{Content=title,Margin=new Thickness(4),Padding=new Thickness(10,6,10,6)};
             button.Click+=(_,_)=>Run(action);return button;
         }
-        Text("只对独立演练档案生效，不删除文件或受理回执，不操作实际平台。先在「审核规则与恢复」为新稿登记明确公开；开启正常自动、三项权限及队列后操作。");
+        panel.Children.Add(CreatorVisual.Text("旧稿处置演练  ·  仅限本机",CreatorVisual.Accent,16,true));
+        panel.Children.Add(CreatorVisual.Text("演练保留文件和受理回执，不操作平台。在「审核规则与恢复」登记新稿已公开，再开启正常自动、三项权限和队列。"));
         Text("1 · 选择回读一致的修订，填写演练标题，按集号升序建立模拟公开与排序样本。已建样本直接预览。");
         panel.Children.Add(choices);
-        var setup=new WrapPanel();
-        foreach(var field in new FrameworkElement[]{new TextBlock{Text="旧稿"},oldTitle,new TextBlock{Text="新稿"},newTitle}){
-            field.Margin=new Thickness(4);field.VerticalAlignment=VerticalAlignment.Center;setup.Children.Add(field);
-        }
+        var setup=CreatorVisual.FieldLine(new Thickness(4),"旧稿",oldTitle,"新稿",newTitle);
         setup.Children.Add(Action("建立演练样本",db=>{
             db.StageCleanupDemo(Selected(),oldTitle.Text,newTitle.Text);quote=null;details.Text="";
             report.Text="已创建本机演练档案，未授权处置。";
@@ -59,7 +62,6 @@ public sealed class RevisionCleanupWindow:Window {
             var result=db.RecheckCleanup(item.Ticket);
             tasks.ItemsSource=db.CleanupTasks();report.Text=result.Label;
         }));
-        panel.Children.Add(report);
         tasks.SelectionChanged+=(_,_)=>{
             if(tasks.SelectedItem is RevisionCleanupTask item){quote=null;details.Text=item.Quote.Label;}
         };

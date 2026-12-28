@@ -19,7 +19,12 @@ public static class OnlineWatchLoop {
             // releases it. Never remove an old marker or open two schedulers.
             using(claim)
             using(var store=new Store(path)){
-                await store.WatchPublicUpdates(progress,token,integrated).ConfigureAwait(false);
+                using var scope=CancellationTokenSource.CreateLinkedTokenSource(token);
+                var control=store.Control();
+                var companion=integrated&&RuntimePaths.TestDirectory==null&&control.Intent=="simulation"&&store.Dispatch().Mode==WorkMode.Prepare
+                    ?Task.Run(()=>Store.RunCatalogCompanion(path,control.Generation,scope.Token)):Task.CompletedTask;
+                try{await store.WatchPublicUpdates(progress,token,integrated).ConfigureAwait(false);}
+                finally{scope.Cancel();await companion.ConfigureAwait(false);}
             }
         },token);
 }
@@ -50,19 +55,41 @@ public sealed partial class Store {
         while(rows.Read())result.Add(rows.GetString(0));
         return result.ToArray();
     }
-    public void ReviewOnlineWatchHold(string host)=>Atomic(()=>{
-        ShelfStopped();
-        InitOnlineWatch();
-        using var cmd=Cmd("DELETE FROM online_watch_hold WHERE host=$0 AND since<=$1",
-            host,DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds());
-        if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("没有此暂停记录，或尚未满一小时。");
-        Event("ONLINE_WATCH_REVIEW",host);
-        return true;
-    });
-    void PauseWatchHost(string host){
-        InitOnlineWatch();
-        Exec("INSERT OR IGNORE INTO online_watch_hold(host,since) VALUES($0,$1)",host,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    // A successful manual review can otherwise leave every affected show on
+    // a 12-hour backoff. Do not wake unrelated, disabled or pinned-away rows.
+    int WakeReviewedSource(SourceProvider provider){
+        if(MetadataPaused(provider))return 0;
+        var label=WatchOutcome.Provider(provider.Name);
+        var now=DateTimeOffset.UtcNow;
+        var shows=Shows().ToDictionary(s=>s.Id);
+        var calendar=BangumiEntries().ToDictionary(e=>e.Id);
+        int count=0;
+        foreach(var state in WatchStatuses()){
+            if(state.Failures==0||state.Due<=now||state.Season<=0||
+               !WatchOutcome.HeldProvider(state.Status,label)||
+               !shows.TryGetValue(state.Show,out var row)||!row.Download||
+               !calendar.TryGetValue(state.Subject,out var entry)||WatchSeason(row,entry)!=state.Season||
+               !WatchAllowed(row,state.Subject,state.Season))continue;
+            var pin=PinnedSource(state.Show,state.Season);
+            if(pin!=""&&pin!=provider.Id)continue;
+            var due=now.AddSeconds(2*count);
+            if(due>=state.Due)continue;
+            WatchSave(state with{Due=due,Failures=0,Status=$"{label} 已复核，等待重新查集"});
+            count++;
+        }
+        if(count>0)Event("ONLINE_WATCH_WAKE",$"{label} 已复核，提前查集 {count} 部");
+        return count;
     }
+    void PauseWatchHost(string host,string reason=""){
+        InitOnlineWatch();
+        if(WatchOutcome.HoldReason(reason) is "HTTP 401" or "HTTP 403" or "HTTP 407" or "HTTP 412" or
+            "HTTP 451" or "HTTP 456" or "站点要求滑块验证" or "站点要求验证" or "登录或账号权限待核实")
+            CancelCatalogRecovery(host);
+        using var insert=Cmd("INSERT OR IGNORE INTO online_watch_hold(host,since) VALUES($0,$1)",host,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if(insert.ExecuteNonQuery()==1)Event("ONLINE_WATCH_HOLD",$"{host} · {WatchOutcome.HoldReason(reason)}");
+    }
+    void PauseWatchHost(string host,Exception error)=>PauseWatchHost(host,
+        error is HttpRequestException {StatusCode:{} code}?$"HTTP {(int)code}":error.Message);
     // The catalogue and the player are two entry points into the same service.
     // Preserve the original host in the review UI. One hold covers both.
     internal static bool WatchHostPaused(IEnumerable<string> holds,string host){
@@ -73,13 +100,17 @@ public sealed partial class Store {
         var key=Service(host);
         return holds.Any(item=>Service(item)==key);
     }
-    internal bool WatchProviderPaused(SourceProvider provider)=>provider.Id=="AniCh"?WatchHostPaused(OnlineWatchHolds(),AniChWatchHost):
-        LookupAddress(provider,"") is {} site&&WatchHostPaused(OnlineWatchHolds(),site.IdnHost);
+    internal bool WatchProviderPaused(SourceProvider provider)=>WatchCatalogHost(provider) is {} host&&WatchHostPaused(OnlineWatchHolds(),host);
     string WatchWaiting(string fallback){
         var holds=OnlineWatchHolds();
         if(holds.Length==0)return fallback;
         var active=SourceProviders().Where(p=>p.Enabled&&p.DownloadAllowed&&WatchSupported(p.Id)).ToArray();
-        if(active.Length==0||!active.All(p=>PrimaryDownloadProvider(p)||p.Id=="AniCh"))return fallback;
+        if(active.Length==0)return fallback;
+        if(!active.All(p=>PrimaryDownloadProvider(p)||p.Id=="AniCh")){
+            int paused=active.Count(p=>WatchCatalogHost(p) is {} host&&WatchHostPaused(holds,host));
+            return paused==active.Length?$"{paused} 个正片来源均受限，已保留缺集。可在来源顺序查看各站原因。":
+                paused==0?fallback:$"{fallback} {paused} 个来源暂缓，其余 {active.Length-paused} 个可参与选源。";
+        }
         var held=active.Where(WatchProviderPaused)
             .Select(p=>p.Id=="FSDM"?"番薯":p.Id=="AniCh"?"AniCh":"稀饭").ToArray();
         if(held.Length==0)return fallback;
@@ -88,20 +119,22 @@ public sealed partial class Store {
     }
     // Search and detail share the same transport policy as their interactive versions.
     // Gate each HTTP request, not just the first one for each show.
-    sealed class WatchHandler(Store store,Action guard,HttpMessageHandler? transport=null):DelegatingHandler(transport??PublicCatalogTransport()){
+    sealed class WatchHandler(Store store,Action guard,HttpMessageHandler? transport=null,bool catalogRequest=false):
+        DelegatingHandler(transport??PublicCatalogTransport()){
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
             var host=request.RequestUri!.IdnHost;
-            if(WatchHostPaused(store.OnlineWatchHolds(),host))throw new InvalidDataException("自动追踪待复核");
+            string[] Holds()=>catalogRequest&&host==RiceCatalog?store.MetadataHolds():store.OnlineWatchHolds();
+            if(WatchHostPaused(Holds(),host))throw new InvalidDataException("自动追踪待复核");
             if(InnerHandler is CatalogTransport catalog)catalog.Policy.Check(request.RequestUri);
             await Task.Delay(TimeSpan.FromSeconds(2),ct).ConfigureAwait(false);
             guard();
-            if(WatchHostPaused(store.OnlineWatchHolds(),host))throw new InvalidDataException("自动追踪待复核");
+            if(WatchHostPaused(Holds(),host))throw new InvalidDataException("自动追踪待复核");
             if(store.FeedPauses().Any(x=>x.Host.Equals(host,StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("站点已暂停");
             HttpResponseMessage response;
             try{response=await base.SendAsync(request,ct).ConfigureAwait(false);}
             catch(HttpRequestException e)when(e.StatusCode is {} code&&(int)code is 401 or 403 or 407 or 412 or 429 or 451 or 456){
-                store.PauseWatchHost(host);
+                store.PauseWatchHost(host,$"HTTP {(int)e.StatusCode!.Value}");
                 throw new InvalidDataException("站点拒绝，自动追踪待复核");
             }
             catch(Exception e)when(e is HttpRequestException or IOException or TimeoutException or OperationCanceledException){
@@ -109,13 +142,20 @@ public sealed partial class Store {
                 throw;
             }
             if((int)response.StatusCode is 401 or 403 or 407 or 412 or 429 or 451 or 456||
-               !response.IsSuccessStatusCode&&response.Headers.RetryAfter!=null){
+               (catalogRequest||!response.IsSuccessStatusCode)&&response.Headers.NonValidated.Contains("Retry-After")){
+                var refusal=WatchCatalogBackoff.Measure(response,request.RequestUri!,catalogRequest);
                 response.Dispose();
-                store.PauseWatchHost(host);
+                store.PauseCatalogResponse(host,refusal);
                 throw new InvalidDataException("站点拒绝，自动追踪待复核");
             }
             if((int)response.StatusCode is 502 or 503 or 504 or 522)
                 store.watchOutcome?.Interrupted(host,$"HTTP {(int)response.StatusCode}");
+            if(catalogRequest&&response.StatusCode==System.Net.HttpStatusCode.OK&&
+               WatchCatalogBackoff.Measure(response,request.RequestUri!,true) is {Catalog:true,Known:true} evidence)
+                request.Options.Set(CatalogChallenge,reason=>{
+                    guard();
+                    store.PauseCatalogResponse(host,evidence with{Challenge=reason});
+                });
             return response;
         }
     }
@@ -167,7 +207,7 @@ public sealed partial class Store {
             progress?.Report($"本期日历 {entries.Length} 部 · 只检查已绑定的追踪条目");
         }catch(Exception e)when(e is IOException or InvalidDataException or TimeoutException or InvalidOperationException){
             if(e.Message.Contains("请求频繁")||WatchDenied(e.Message))
-                PauseWatchHost(host);
+                PauseWatchHost(host,e.Message);
             else if(WatchNetworkRecovery.Temporary(e)&&network.RetryCalendar(DateTimeOffset.UtcNow)){
                 progress?.Report(WatchNetworkRecovery.Prefix+"日历连接中断，保留原名单并稍后自动复查。");
                 return;
@@ -189,6 +229,8 @@ public sealed partial class Store {
         if(!preparing)ShelfStopped();
         InitOnlineWatch();InitShelf();
         var network=new WatchNetworkRecovery();
+        long nextCatalogReview=0;
+        var checkedTotals=new HashSet<(string,int,int)>();
         while(true){
             token.ThrowIfCancellationRequested();
             if(Control()!=control){progress?.Report("主队列代次变化，自动查集已停止。");return;}
@@ -205,6 +247,13 @@ public sealed partial class Store {
             await UpdateWatchDay(control,progress,token,network).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if(Control()!=control)return;
+            if(integrated&&preparing&&Environment.TickCount64>=nextCatalogReview){
+                nextCatalogReview=Environment.TickCount64+60_000;
+                var result=await ReviewDueCatalogAsync(integrated,control,token).ConfigureAwait(false);
+                if(result!=null)progress?.Report(result.Message);
+                token.ThrowIfCancellationRequested();
+                if(Control()!=control)return;
+            }
             var calendar=BangumiEntries().ToDictionary(x=>x.Id);
             var prior=WatchStatuses().ToDictionary(x=>(x.Show,x.Subject,x.Season));
             var list=new List<(ShowRow Row,OnlineWatchStatus State)>();
@@ -226,6 +275,13 @@ public sealed partial class Store {
                     WatchSave(state);
                     woken++;
                 }
+                if(integrated&&preparing&&show.Download&&checkedTotals.Add((show.Id,id,ordinal))){
+                    try{
+                        if(ScheduleProgrammeCheck(show,state,now))state=state with{Due=now};
+                    }catch(Exception e)when(WatchFailure(e)||e is System.Text.Json.JsonException){
+                        progress?.Report($"{show.Site} · 来源集数待核，保留原定查集时间。");
+                    }
+                }
                 list.Add((show,state));
             }
             if(resumed){
@@ -239,9 +295,19 @@ public sealed partial class Store {
                 progress?.Report(WatchNetworkRecovery.Prefix+WatchNetworkRecovery.Describe(connection,change)+
                     $"提前复查 {woken} 部因网络中断的番剧。"+note);
             }
-            var repairs=CurrentPublicIndex()?.Repairs.Values.Where(r=>r.Ready).Select(r=>r.ShowId).ToHashSet();
-            var next=list.OrderByDescending(x=>x.State.Due<=now&&repairs?.Contains(x.Row.Id)==true)
-                .ThenBy(x=>x.State.Due).ThenBy(x=>x.Row.Id,StringComparer.Ordinal).FirstOrDefault();
+            var repairs=CurrentPublicIndex()?.Repairs.Values.Select(PromoteRepair).Where(r=>r.Ready).Select(r=>r.ShowId).ToHashSet();
+            var ordered=list.OrderByDescending(x=>x.State.Due<=now&&repairs?.Contains(x.Row.Id)==true)
+                .ThenBy(x=>x.State.Due).ThenBy(x=>x.Row.Id,StringComparer.Ordinal).ToArray();
+            var next=ordered.FirstOrDefault();
+            bool advance=false;
+            if(integrated&&preparing&&next.State!=null&&next.State.Due<=now){
+                bool repair=repairs?.Contains(next.Row.Id)==true;
+                var eligibleScans=ordered.Where(x=>x.Row.Download&&x.Row.Upload&&(repairs?.Contains(x.Row.Id)==true)==repair);
+                if(DueGapScan(eligibleScans.Select(x=>x.State),now) is {} gap&&gap!=next.State){
+                    next=ordered.First(x=>x.State==gap);
+                    advance=true;
+                }
+            }
             if(next.State==null||next.State.Due>now){
                 var holds=OnlineWatchHolds();
                 var wait=next.State==null?"暂无可追踪的已关联番剧，请核对开关、季度或暂停项。":
@@ -264,9 +330,11 @@ public sealed partial class Store {
             }
             // Persist a cooldown *before* issuing traffic. A crash must not produce
             // an immediate automatic retry when this operation is next enabled.
-            WatchSave(current with{Due=now.AddMinutes(10),Status="查询中或上次中断，限频等待"});
+            if(integrated&&preparing)ReserveGapScan(current,now,advance);
+            else WatchSave(current with{Due=now.AddMinutes(10),Status="查询中或上次中断，限频等待"});
             var summary="";
             bool successful=false;
+            int pendingDiscoveries=0;
             var resultNote=watchOutcome=new WatchOutcome();
             try{
                 Guard();
@@ -277,24 +345,20 @@ public sealed partial class Store {
                 Guard();
                 AniChWatchWork? accountCatalog=null;
                 if(integrated&&preparing&&row.Download){
-                    await BindWatchSources(showId,season,Guard,progress,token,accountCatalog:work=>accountCatalog=work).ConfigureAwait(false);
+                    await BindWatchSources(showId,season,Guard,progress,token,accountCatalog:work=>accountCatalog=work,pending:count=>pendingDiscoveries=count).ConfigureAwait(false);
                     Guard();
                     var pin=PinnedSource(showId,season);
                     var eligible=SeasonProviders(showId,season).Where(p=>p.Enabled&&p.DownloadAllowed&&
-                        (pin==""||p.Id==pin)&&!WatchProviderPaused(p)).Select(p=>p.Id).ToHashSet();
+                        (pin==""||p.Id==pin)&&!MetadataPaused(p)).Select(p=>p.Id).ToHashSet();
                     bound=SourceCandidates(showId,season).Where(h=>h.Bound&&h.Verdict=="精确"&&eligible.Contains(h.Source)).ToArray();
-                    if(bound.Length==0){
-                        SaveProof(row,season,current.Subject,air,[]);
-                        throw new InvalidOperationException("当前没有可用的精确匹配");
-                    }
                 }
-                if(preparing&&bound.Length==0){
+                if(preparing&&bound.Length==0&&!(integrated&&row.Download)){
                     // Diagnostic searches never bind an unmapped work or change a running queue.
-                    var probe=await InspectSourcesCore(showId,season,()=>new WatchHandler(this,Guard),null,token,air).ConfigureAwait(false);
+                    var probe=await InspectSourcesCore(showId,season,()=>new WatchHandler(this,Guard,catalogRequest:true),null,token,air).ConfigureAwait(false);
                     Guard();
                     foreach(var c in probe.Where(c=>c.NeedsVerification)){
                         var p=SourceProviders().FirstOrDefault(x=>x.Name==c.Provider);
-                        if(p!=null&&LookupAddress(p,"") is {} u)PauseWatchHost(u.IdnHost);
+                        if(p!=null&&LookupAddress(p,"") is {} u)PauseWatchHost(u.IdnHost,c.Search+" "+c.Detail);
                     }
                     SaveProof(row,season,current.Subject,air,probe);
                     successful=probe.Any(x=>x.Episodes>0);
@@ -305,21 +369,21 @@ public sealed partial class Store {
                 var found=boundOnly
                     ?bound.Where(h=>!delegated.Contains(h.Source))
                         .Select(h=>new OnlineSourceResult(h.Source,h.Provider,1,"已绑定",h.Link)).ToArray()
-                    :await SearchOnlineCoreAsync(showId,season,new WatchHandler(this,Guard),progress,token)
+                    :await SearchOnlineCoreAsync(showId,season,new WatchHandler(this,Guard,catalogRequest:true),progress,token)
                         .ConfigureAwait(false);
                 var observed=found.Select(x=>new SourceCheck(x.Name,x.Status,"未取得可核实分集。")).ToDictionary(x=>x.Provider);
                 int matched=0,completed=0,added=0;
                 foreach(var result in found){
                     Guard();
                     if(WatchDenied(result.Status)&&LookupAddress(Provider(result.Source),"") is {} uri)
-                        PauseWatchHost(uri.IdnHost);
+                        PauseWatchHost(uri.IdnHost,result.Status);
                     if(result.ExactLink==""){resultNote.Note(result.Name,result.Status);continue;}
                     if(!SupportsPublicEpisodes(result.Name)&&!(result.Source=="AniCh"&&accountCatalog!=null))continue;
                     matched++;
                     try{
                         var hit=boundOnly?bound.Single(x=>x.Source==result.Source):FollowExactResult(showId,season,result);
                         var report=result.Source=="AniCh"?SaveAniChCatalog(hit,accountCatalog!,air,Guard):
-                            await RefreshOnlineEpisodesCoreAsync(hit,true,new WatchHandler(this,Guard),token,
+                            await RefreshOnlineEpisodesCoreAsync(hit,true,new WatchHandler(this,Guard,catalogRequest:true),token,
                             preparing?control.Generation:null,air)
                             .ConfigureAwait(false);
                         if(report.Status=="ok"){
@@ -334,15 +398,28 @@ public sealed partial class Store {
                             observed[result.Name]=new(result.Name,result.Status,report.Reason,nums.Length){
                                 Numbers=nums,Selected=nums,Line=line,Lines=lines,Shift=mapping?.Shift??0,ExactTitle=hit.Title,
                                 Work=hit.Provider=="girigiri愛動漫"&&int.TryParse(hit.Link,out int work)?work:0,
-                                Simplified=simplified
+                                Simplified=simplified,CatalogWork=CatalogWorkKey(hit.Link),ObservedAt=DateTimeOffset.UtcNow,
+                                ProgrammeTotal=report.ProgrammeTotal,ProgrammeComplete=report.ProgrammeComplete
                             };
+                            if(hit.Source=="AniCh"&&accountCatalog!=null)
+                                observed[result.Name]=MarkAniChCheck(observed[result.Name],accountCatalog,control.Generation);
                         }else resultNote.Note(result.Name,report.Reason,true);
                     }catch(InvalidDataException e){
                         resultNote.Note(result.Name,e,true);
+                        if(result.Source=="AniCh"&&accountCatalog!=null&&WatchOutcome.Classify(e.Message,true)=="分集编号无法唯一对应"){
+                            static string Range(IEnumerable<int> numbers){
+                                var values=numbers.Distinct().Order().Take(9).ToArray();
+                                return string.Join("、",values.Take(8))+(values.Length>8?"…":"");
+                            }
+                            string detail=$"分集编号无法唯一对应 · AniCh {Range(accountCatalog.Episodes)}"+
+                                $" · Bangumi 季内 {Range(air.Select(x=>x.Episode))} · 连号 {Range(air.Select(x=>x.Sort))}";
+                            observed[result.Name]=new(result.Name,result.Status,detail);
+                            progress?.Report(detail);
+                        }
                         if(e.Message==FsdmInterrupted)resultNote.Interrupted(FsdmHost,"传输中断");
                         else if(WatchDenied(e.Message)&&LookupAddress(Provider(result.Source),"") is {} site){
                             observed[result.Name]=new(result.Name,result.Status,e.Message);
-                            PauseWatchHost(site.IdnHost);
+                            PauseWatchHost(site.IdnHost,e.Message);
                         }
                     }catch(Exception e)when(e is HttpRequestException or IOException or TimeoutException or InvalidOperationException){
                         resultNote.Note(result.Name,e,true);
@@ -358,7 +435,22 @@ public sealed partial class Store {
                         var pack=CurrentPack(hit);
                         if(f.Revision!=pack.Revision)continue;
                         var nums=pack.Episodes.Distinct().Order().ToArray();
-                        observed[hit.Provider]=new(hit.Provider,"订阅已更新","按已核准频道回读。",nums.Length){Numbers=nums,Selected=nums};
+                        observed[hit.Provider]=new(hit.Provider,"订阅已更新","按已核准频道回读。",nums.Length){
+                            Numbers=nums,Selected=nums,ExactTitle=hit.Title,
+                            ObservedAt=f.Visited>0?new DateTimeOffset(f.Visited,TimeSpan.Zero):null
+                        };
+                    }
+                }
+                SourceCheck? supplement=null;
+                if(integrated&&preparing&&row.Download){
+                    try{
+                        supplement=await CheckCatalogGap(row,current.Subject,season,air,observed.Values.ToArray(),
+                            Guard,progress,token).ConfigureAwait(false);
+                        Guard();
+                        if(supplement!=null)observed.TryAdd(supplement.Provider,supplement);
+                    }catch(Exception e)when(!token.IsCancellationRequested&&WatchFailure(e)){
+                        Guard();
+                        resultNote.Note("缺集目录",e,true);
                     }
                 }
                 SaveProof(row,season,current.Subject,air,observed.Values.ToArray());
@@ -369,6 +461,15 @@ public sealed partial class Store {
                     completed>0?$"读集 {completed}/{matched} 源 · 新观察 {added} 条":
                     matched==0?"无唯一精确分集来源，保留原记录":"分集读取未完成，保留原记录";
                 if(!onlyFeeds&&delegated.Count>0)summary+=$" · {delegated.Count} 源由订阅刷新";
+                if(integrated&&preparing&&row.Download&&FixedWatchSourceNotice(showId,season) is {Length:>0} limitation)
+                    summary+=" · "+limitation;
+                if(supplement!=null){
+                    var inspected=DateTimeOffset.UtcNow;
+                    var todayLocal=DateOnly.FromDateTime(inspected.ToOffset(TimeSpan.FromHours(8)).DateTime);
+                    var range=new EpisodeWindow(air,todayLocal);
+                    var latest=CatalogEpisodes(row,season,supplement,inspected).Where(range.Allows).DefaultIfEmpty().Max();
+                    summary+=" · "+WatchOutcome.CatalogSummary(supplement,latest);
+                }
                 }
             }catch(OperationCanceledException)when(token.IsCancellationRequested){
                 WatchSave(current with{Due=DateTimeOffset.UtcNow.AddMinutes(2),Status="已取消，限频等待"});
@@ -394,10 +495,16 @@ public sealed partial class Store {
                     }
                 }
             }
+            if(pendingDiscoveries>0){
+                // These are other sites, not a retry of one that just failed.
+                // Respect offline recovery and explicit HTTP holds.
+                if(failuresByHost.Count==0)interval=Math.Min(interval,3);
+                summary+=$" · 另有 {pendingDiscoveries} 个来源分批查找";
+            }
             summary=resultNote.Summary(summary,failuresByHost,h=>h==FsdmHost?"番薯":h);
             var due=DateTimeOffset.UtcNow.AddMinutes(interval);
             WatchSave(current with{Due=due,Status=summary,Failures=failures});
-            progress?.Report($"{row.Site} S{season} · {summary} · 下次 {due.ToLocalTime():MM-dd HH:mm}");
+            progress?.Report($"{row.Site} 第 {season} 季 · {WatchOutcome.Present(summary)} · 下次 {due.ToLocalTime():MM-dd HH:mm}");
             await Task.Delay(TimeSpan.FromSeconds(2),token).ConfigureAwait(false);
         }
     }

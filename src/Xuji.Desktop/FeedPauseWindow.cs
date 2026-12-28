@@ -13,6 +13,8 @@ public sealed class FeedPauseWindow:Window {
     bool busy;
     long generation;
     bool active;
+    Dictionary<string,string> providers=[];
+    string Provider(string id)=>SourceWorkspace.Friendly(providers.GetValueOrDefault(id,id));
     public FeedPauseWindow(){
         Title="分站暂停 · 订阅与详情";Width=900;Height=540;MinWidth=620;MinHeight=375;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -27,7 +29,12 @@ public sealed class FeedPauseWindow:Window {
             var style=new Style(typeof(TextBlock));
             style.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
             style.Setters.Add(new Setter(TextBlock.MarginProperty,new Thickness(4)));
-            grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(path),Width=new DataGridLength(width,DataGridLengthUnitType.Star),ElementStyle=style});
+            var binding=new Binding(path){Mode=BindingMode.OneWay};
+            if(path=="Source"){
+                binding.Converter=new SourceUi.Display<string>(Provider);
+                style.Setters.Add(new Setter(ToolTipProperty,new Binding(path)));
+            }
+            grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=binding,Width=new DataGridLength(width,DataGridLengthUnitType.Star),ElementStyle=style});
         }
         grid.SelectionMode=DataGridSelectionMode.Single;
         root.Children.Add(grid);Content=root;
@@ -44,7 +51,7 @@ public sealed class FeedPauseWindow:Window {
         var now=DateTimeOffset.UtcNow;
         processed.IsEnabled=!busy&&active&&row!=null&&row.Until<=now&&row.ReviewedGeneration!=generation;
         approve.IsEnabled=processed.IsEnabled&&processed.IsChecked==true;
-        if(!busy&&row!=null)status.Text=$"{row.Source} · {row.State(now,generation)} · {row.Reason}"+(active?"":" · 当前停机，不能确认。");
+        if(!busy&&row!=null)status.Text=$"{Provider(row.Source)} · {row.State(now,generation)} · {row.Reason}"+(active?"":" · 当前停机，不能确认。");
     }
     async Task LoadNotices(FeedPause? reviewed=null){
         if(busy)return;
@@ -53,8 +60,11 @@ public sealed class FeedPauseWindow:Window {
             var snapshot=await Task.Run(()=>{
                 using var db=new Store(RuntimePaths.Database);
                 if(reviewed!=null)db.ReviewFeedPause(reviewed);
-                return (Rows:db.FeedPauses(),Run:db.Control());
+                var rows=db.FeedPauses();
+                return (Rows:rows,Run:db.Control(),Providers:rows.Count==0?new Dictionary<string,string>():
+                    db.SourceProviders().ToDictionary(p=>p.Id,p=>p.Name));
             });
+            providers=snapshot.Providers;
             active=snapshot.Run.Intent=="simulation";generation=snapshot.Run.Generation;
             grid.ItemsSource=snapshot.Rows;
             status.Text=reviewed!=null?"已确认处理。本站仍暂停，尚未联网。":snapshot.Rows.Count==0?"暂无分站暂停记录。":$"共 {snapshot.Rows.Count} 个暂停站点，请选中查看复核状态。";

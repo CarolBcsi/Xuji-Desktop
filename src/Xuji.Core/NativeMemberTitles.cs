@@ -1,0 +1,52 @@
+using System.Runtime.CompilerServices;
+
+namespace Xuji.Core;
+
+// Read-only, bound to the exact directory returned after account verification.
+// A copied snapshot, a changed member or an old report has no title evidence.
+internal static class NativeMemberTitles {
+    internal sealed record Label(string Display,string? ArchiveTitle,string? ArchiveBvid,string? MemberBvid,long Section,long Id,long Cid);
+    sealed record Source(long Uid,Dictionary<long,Label> Labels);
+    sealed record Entry(DirectorySeason Group,DirectoryVideo Video,Label Label);
+    sealed record Report(long Uid,Dictionary<long,Entry> Entries);
+    static readonly ConditionalWeakTable<NativeMembers,Source> Sources=new();
+    static readonly ConditionalWeakTable<CreatorDirectory,Report> Reports=new();
+    internal static void Remember(NativeMembers members,long uid,Dictionary<long,Label> labels)=>
+        Sources.Add(members,new(uid,labels));
+    internal static NativeMembers CopyForPrefetch(NativeMembers members){
+        var copy=members with{Members=[..members.Members!]};
+        if(Sources.TryGetValue(members,out var source))Sources.Add(copy,source);
+        return copy;
+    }
+    internal static bool Matches(NativeMembers group,long uid,DirectoryVideo video,string expected,long id,long cid)=>
+        Sources.TryGetValue(group,out var source)&&source.Uid==uid&&source.Labels.TryGetValue(video.Aid,out var label)&&
+        label.Id==id&&label.Cid==cid&&label.Display==expected&&(label.ArchiveTitle==null||label.ArchiveTitle==video.Title)&&
+        (label.ArchiveBvid==null||label.ArchiveBvid==video.Bvid)&&(label.MemberBvid==null||label.MemberBvid==video.Bvid);
+    internal static void Bind(CreatorDirectory directory,long uid,Dictionary<long,NativeMembers> members){
+        if(uid<=0)return;
+        var entries=new Dictionary<long,Entry>();
+        var videos=directory.Videos.ToLookup(v=>v.Aid);
+        var owners=directory.Seasons.SelectMany(g=>g.Members).ToLookup(a=>a);
+        foreach(var group in directory.Seasons){
+            if(!group.Complete||group.Count!=group.Members.Length||
+               !members.TryGetValue(group.Id,out var raw)||raw.Id!=group.Id||raw.Title!=group.Title||
+               raw.Members==null||!raw.Members.SequenceEqual(group.Members)||
+               !Sources.TryGetValue(raw,out var source)||source.Uid!=uid)continue;
+            foreach(var aid in group.Members){
+                if(owners[aid].Count()!=1||videos[aid].Count()!=1||!source.Labels.TryGetValue(aid,out var label))continue;
+                var video=videos[aid].First();
+                if(label.ArchiveBvid!=null&&label.ArchiveBvid!=video.Bvid||
+                   label.MemberBvid!=null&&label.MemberBvid!=video.Bvid||
+                   label.ArchiveTitle!=null&&label.ArchiveTitle!=video.Title)continue;
+                entries.Add(aid,new(group,video,label));
+            }
+        }
+        if(entries.Count>0)Reports.Add(directory,new(uid,entries));
+    }
+    internal static Label? Evidence(CreatorDirectory directory,DirectorySeason group,DirectoryVideo? video,long? uid)=>
+        video!=null&&Reports.TryGetValue(directory,out var report)&&(uid==null||report.Uid==uid)&&
+        report.Entries.TryGetValue(video.Aid,out var entry)&&ReferenceEquals(entry.Group,group)&&
+        ReferenceEquals(entry.Video,video)?entry.Label:null;
+    internal static string? Read(CreatorDirectory directory,DirectorySeason group,DirectoryVideo? video,long? uid=null)=>
+        Evidence(directory,group,video,uid)?.Display;
+}

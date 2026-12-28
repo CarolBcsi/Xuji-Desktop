@@ -56,6 +56,11 @@ public sealed class ArchiveGatePanel : UserControl {
             group.Children.Add(box);fields.Children.Add(group);
             box.TextChanged+=(_,_)=>Invalidate("目标条件已更改，请重新核对。");
         }
+        fields.SizeChanged+=(_,e)=>{
+            if(!e.WidthChanged)return;
+            // Keep season and episode on one line at the shell minimum.
+            site.Width=Math.Clamp(fields.ActualWidth-125-119-60-64-66,130,230);
+        };
         top.Children.Add(fields);
         var actions=new DockPanel();
         foreach(var button in new[]{collect,local,open,check}){DockPanel.SetDock(button,Dock.Left);actions.Children.Add(button);}

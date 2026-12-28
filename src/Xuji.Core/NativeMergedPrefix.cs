@@ -1,0 +1,149 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Xuji.Core;
+
+internal sealed record MergedItem(long Cid,string Media);
+internal sealed record MergedPrefix(DateTimeOffset Started,MergedItem[] Items);
+
+public sealed partial class Store {
+    // An encrypted checkpoint is not a publication grant. It can move to a
+    // new claim only after the full directory cleared its exact unsent parent.
+    string? PrefixPurpose(NativePost claim,EpisodePart[] parts){
+        if(!CurrentPartClaim(claim,parts))return null;
+        string? record=null;
+        if(MigrationTable("native_held_episode_split")){
+            using var cmd=Cmd("""
+                SELECT record FROM native_held_episode_split
+                WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3
+                """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
+            record=cmd.ExecuteScalar() as string;
+        }
+        record??=SeriesPartPurpose(claim);
+        if(record==null)return null;
+        return MergedPurpose(claim,parts,record);
+    }
+    static string MergedPurpose(NativePost claim,EpisodePart[] parts,string record){
+        var scope=JsonSerializer.SerializeToUtf8Bytes(new{claim.Uid,claim.Collection,claim.Episode,claim.Title,record,
+            parts=parts.Select(p=>p with{File=""})});
+        return "Xuji.Studio.Merged.v1/"+Convert.ToHexString(SHA256.HashData(scope));
+    }
+    // Only actual automatic, one-episode splits are eligible. A list row
+    // alone cannot authorize a manual batch, an edit, or a pending post.
+    void RegisterSeriesPartClaim(NativePost claim,CreatorFreshProof proof,SeriesSplitSetting policy){
+        if(!ValidRevisionDigest(proof.Digest)||proof.ShowId!=policy.Show||proof.Subject!=policy.Subject||
+           policy.Collection!=claim.Collection||proof.Item.Episode!=claim.Episode)
+            throw new InvalidDataException("分 P 授权与本集原片身份不符。");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS native_series_part_claim(
+                uid INTEGER,season INTEGER,ep INTEGER,digest TEXT,token TEXT,origin TEXT,
+                PRIMARY KEY(uid,season,ep))
+            """);
+        Exec("INSERT OR REPLACE INTO native_series_part_claim VALUES($0,$1,$2,$3,$4,$5)",
+            claim.Uid,claim.Collection,claim.Episode,claim.Sha256,policy.Token.ToString("N"),proof.Digest);
+        BindMergedPrefix(claim);
+    }
+    // Evidence of which claim was sent. This lookup intentionally grants
+    // no continuation right, even when the stored token parses correctly.
+    Guid? SubmittedSeriesToken(NativePost claim){
+        if(!MigrationTable("native_series_part_claim"))return null;
+        using var query=Cmd("""
+            SELECT token FROM native_series_part_claim WHERE uid=$0 AND season=$1 AND ep=$2 AND digest=$3
+            """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
+        return Guid.TryParseExact(query.ExecuteScalar() as string,"N",out var token)&&token!=Guid.Empty?token:null;
+    }
+    string? SeriesPartPurpose(NativePost claim){
+        if(!MigrationTable("native_series_part_claim")||!MigrationTable("native_series_split_policy"))return null;
+        using var cmd=Cmd("""
+            SELECT p.token,p.show_id,p.subject,p.recipe,c.origin FROM native_series_part_claim c
+            JOIN native_series_split_policy p ON c.uid=p.uid AND c.season=p.season AND c.token=p.token AND p.enabled=1
+            WHERE c.uid=$0 AND c.season=$1 AND c.ep=$2 AND c.digest=$3
+            """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
+        using var row=cmd.ExecuteReader();
+        if(!row.Read()||!ValidRevisionDigest(row.GetString(4)))return null;
+        return SeriesRecord(row.GetString(0),row.GetString(1),row.GetInt32(2),row.GetString(3),row.GetString(4));
+    }
+    static string SeriesRecord(string policy,string show,int subject,string recipe,string origin)=>
+        JsonSerializer.Serialize(new{policy,show,subject,recipe,origin});
+    internal void SaveMergedPrefix(NativePost claim,EpisodePart[] parts,MergedPrefix prefix){
+        if(!OperatingSystem.IsWindows()||PrefixPurpose(claim,parts) is not {} purpose)return;
+        byte[] data=JsonSerializer.SerializeToUtf8Bytes(prefix);
+        byte[] cipher;
+        try{
+            if(data.Length>20000)return;
+            cipher=CurrentUserData.Transform(data,purpose,true,"无法保存本机分段凭据");
+        }catch(InvalidDataException){return;}
+        finally{CryptographicOperations.ZeroMemory(data);}
+        Atomic(()=>{
+            if(PrefixPurpose(claim,parts)!=purpose)return false;
+            Exec("""
+                CREATE TABLE IF NOT EXISTS native_part_checkpoint(
+                  uid INTEGER,season INTEGER,ep INTEGER,origin TEXT,slot TEXT,expires INTEGER,data BLOB,
+                  PRIMARY KEY(uid,season,ep))
+                """);
+            Exec("DELETE FROM native_part_checkpoint WHERE expires<=$0",DateTimeOffset.UtcNow.UtcTicks);
+            Exec("INSERT OR REPLACE INTO native_part_checkpoint VALUES($0,$1,$2,$3,'held',$4,$5)",
+                claim.Uid,claim.Collection,claim.Episode,claim.Updated.ToString("O"),prefix.Started.AddHours(2).UtcTicks,cipher);
+            return true;
+        });
+    }
+    void AuthorizeMergedPrefix(NativePost prior){
+        if(MigrationTable("native_part_checkpoint"))
+            Exec("UPDATE native_part_checkpoint SET slot='ready' WHERE uid=$0 AND season=$1 AND ep=$2 AND slot=$3",
+                prior.Uid,prior.Collection,prior.Episode,"pending:"+prior.Updated.ToString("O"));
+    }
+    void BindMergedPrefix(NativePost claim){
+        if(MigrationTable("native_part_checkpoint"))
+            Exec("UPDATE native_part_checkpoint SET slot=$3 WHERE uid=$0 AND season=$1 AND ep=$2 AND slot='ready'",
+                claim.Uid,claim.Collection,claim.Episode,claim.Updated.ToString("O"));
+    }
+    internal MergedPrefix? TakeMergedPrefix(NativePost claim,EpisodePart[] parts){
+        if(!OperatingSystem.IsWindows()||!MigrationTable("native_part_checkpoint"))return null;
+        return Atomic<MergedPrefix?>(()=>{
+            if(PrefixPurpose(claim,parts) is not {} purpose||!MigrationTable("native_part_transfers"))return null;
+            using var query=Cmd("""
+                DELETE FROM native_part_checkpoint WHERE uid=$0 AND season=$1 AND ep=$2 AND slot=$3
+                RETURNING origin,expires,data
+                """,claim.Uid,claim.Collection,claim.Episode,claim.Updated.ToString("O"));
+            using var row=query.ExecuteReader();
+            var now=DateTimeOffset.UtcNow;
+            if(!row.Read()||row.GetInt64(1)<=now.UtcTicks||row[2] is not byte[] cipher)return null;
+            string origin=row.GetString(0);
+            row.Close();
+            var prior=VerifiedPrefix(claim,parts,purpose,origin,cipher,now);
+            if(prior==null)return null;
+            Exec("""
+                INSERT INTO native_part_transfers SELECT uid,season,ep,$4,head_digest,part,digest,cid,media_hash,started,merged
+                FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3
+                """,claim.Uid,claim.Collection,claim.Episode,origin,claim.Updated.ToString("O"));
+            Event("NATIVE_PART_RESUMED",$"{claim.Collection} E{claim.Episode} · 复核前 {prior.Items.Length} 段合并记录，从 P{prior.Items.Length+1} 继续");
+            return prior;
+        });
+    }
+    MergedPrefix? VerifiedPrefix(NativePost claim,EpisodePart[] parts,string purpose,string origin,byte[] cipher,DateTimeOffset now){
+            MergedPrefix? prior;
+            try{
+                byte[] raw=CurrentUserData.Transform(cipher,purpose,false,"分段凭据不可用");
+                try{prior=JsonSerializer.Deserialize<MergedPrefix>(raw);}
+                finally{CryptographicOperations.ZeroMemory(raw);}
+            }catch(Exception e)when(e is InvalidDataException or JsonException){return null;}
+            if(prior?.Items is not {Length:>0} items||items.Length>=parts.Length||
+               prior.Started>now||now-prior.Started>=TimeSpan.FromHours(2)||
+               items.Any(x=>x==null||x.Cid is <=0 or >9007199254740991||string.IsNullOrWhiteSpace(x.Media))||
+               items.DistinctBy(x=>x.Cid).Count()!=items.Length||items.DistinctBy(x=>x.Media).Count()!=items.Length)return null;
+            using var history=Cmd("""
+                SELECT part,digest,cid,media_hash,merged FROM native_part_transfers
+                WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3 AND head_digest=$4 ORDER BY part
+                """,claim.Uid,claim.Collection,claim.Episode,origin,claim.Sha256);
+            using var rows=history.ExecuteReader();
+            for(int i=0;i<items.Length;i++){
+                var fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(items[i].Media)));
+                if(!rows.Read()||rows.GetInt32(0)!=i+1||rows.GetString(1)!=parts[i].Sha256||
+                   rows.GetInt64(2)!=items[i].Cid||rows.GetString(3)!=fingerprint||rows.IsDBNull(4))return null;
+            }
+            if(rows.Read())return null;
+            rows.Close();
+            return prior;
+    }
+}

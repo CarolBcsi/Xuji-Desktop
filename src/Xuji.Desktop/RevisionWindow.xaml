@@ -1,6 +1,6 @@
 <Window x:Class="Xuji.Desktop.RevisionWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="补源与逐条修订 · 仅离线" WindowStartupLocation="CenterOwner"
-        Width="1080" Height="730" MinWidth="790" MinHeight="620" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Width="1080" Height="730" MinWidth="790" MinHeight="590" FontFamily="Microsoft YaHei UI" FontSize="14"
         Background="#F3F6F9" Foreground="#163B52" ShowInTaskbar="False">
     <Window.Resources><ResourceDictionary Source="/Xuji.Desktop;component/WorkspaceTheme.xaml"/></Window.Resources>
     <Border Background="#F3F6F9" Padding="16">
@@ -25,7 +25,7 @@
         <DataGrid Grid.Row="1" x:Name="Rows" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Extended" SelectionUnit="FullRow" HeadersVisibility="Column" MinColumnWidth="76">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="番季集" Width="216" IsReadOnly="True" Binding="{Binding Item.Episode}"/>
-                <DataGridTextColumn Header="原稿" Width="122" IsReadOnly="True" Binding="{Binding Item.OldId}"/>
+                <DataGridTextColumn Header="原稿" Width="145" MinWidth="130" IsReadOnly="True" Binding="{Binding Item.OldId}"/>
                 <DataGridTextColumn Header="原因" Width="110" IsReadOnly="True" Binding="{Binding Item.Reason}"/>
                 <DataGridTextColumn Header="修正项" Width="85" IsReadOnly="True" Binding="{Binding Item.Field}"/>
                 <DataGridTextColumn Header="素材" Width="185" IsReadOnly="True" Binding="{Binding Material}"/>

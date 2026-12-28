@@ -12,7 +12,7 @@ public sealed partial class CreatorWorkspace {
     void BindBatchPage(){
         batchPost.SubmitRequested+=SubmitBatch;
         batchPost.CancelRequested+=()=>{if(batchPosting)running?.Cancel();};
-        IdentityChanged+=_=>{displayedBatch=null;batchPost.SetItems([]);};
+        IdentityChanged+=_=>{displayedBatch=null;batchPost.Works=WorkNames.Empty;batchPost.SetItems([]);};
     }
     string BatchBlock(){
         if(closed||client?.Account==null)return "请先登录投稿账号。";
@@ -28,6 +28,7 @@ public sealed partial class CreatorWorkspace {
     void BatchControls(){
         if(!batchPosting&&!ReferenceEquals(displayedBatch,queue.BatchChoices)){
             displayedBatch=queue.BatchChoices;
+            batchPost.Works=reviewWorks;
             batchPost.SetItems(displayedBatch);
         }
         var reason=BatchBlock();
@@ -83,7 +84,8 @@ public sealed partial class CreatorWorkspace {
                 // state have been read back; Run may also have held on journal IO.
                 success=success&&autoState!="held"&&!CreatorProfile.Paused;
                 string note=success?"已提交，审核结果请看「回执与核序」。同步目录后继续排片。":status.Text;
-                queue.BeginRecheck();
+                if(success&&!accepted.IsEmpty)await queue.BeginTargetedRecheck();
+                else queue.BeginRecheck();
                 Controls();
                 string text=$"本批已受理 {accepted.Count} 条。"+note;
                 status.Text=result.Text=text;
@@ -107,6 +109,7 @@ public sealed partial class CreatorWorkspace {
         }
         Guard();
         var original=request.Items;
+        var names=CreatorLabels.Names(lease,directory);
         if(original.Any(x=>x.Fresh==null||active.SubmissionBlock(x,groups[x.Collection],x.FreshSha256,true,"")!=null))
             throw new InvalidDataException("存在不符合投稿条件的集，请核对合集、分区和文件。");
         using var gate=new PostingBatchGate(owner.Uid);
@@ -152,7 +155,7 @@ public sealed partial class CreatorWorkspace {
             if(db.Control()!=generation)throw new InvalidDataException("本机任务已变化，已停止本批。");
             var hash=row.Parts?[0].Sha256??row.FreshSha256!;
             var command=active.PrepareSubmission(row,groups[row.Collection]!,hash,true,"");
-            string label=$"{row.Show} · 第 {row.Episode} 话";
+            string label=$"{names.Resolve(row.Collection,row.Show,row.Title)} · 第 {row.Episode} 话";
             progress.Report(($"{label} · 核对正片并抽帧",null));
             var seconds=row.Parts!=null&&row.PartOrigins?.Length==1?row.Parts[0].Duration:
                 await db.CoverProgrammeAsync(encoder,row.File,hash,token,(row.PartOrigins?[0]??row).Fresh?.Local?.Raw.Path);

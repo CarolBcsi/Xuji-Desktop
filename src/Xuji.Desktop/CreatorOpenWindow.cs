@@ -23,16 +23,7 @@ public sealed class CreatorOpenWindow : Window {
     static PasswordBox Secret(string key)=>new(){Name="Open"+key,Width=184,AllowDrop=false,Padding=new Thickness(6,4,6,4)};
     static Button Button(string key,string text)=>new(){Name="Open"+key,Content=text,Padding=new Thickness(12,5,12,5)};
     static TextBlock Note(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,6)};
-    static WrapPanel Line(params object[] elements){
-        var panel=new WrapPanel();
-        foreach(var element in elements){
-            var child=element as FrameworkElement??new TextBlock{Text=(string)element};
-            child.VerticalAlignment=VerticalAlignment.Center;
-            child.Margin=new Thickness(0,3,9,5);
-            panel.Children.Add(child);
-        }
-        return panel;
-    }
+    static WrapPanel Line(params object[] elements)=>CreatorVisual.FieldLine(new Thickness(0,3,9,5),elements);
 
     public CreatorOpenWindow(){
         CreatorVisual.WindowStyle(this);
@@ -52,11 +43,11 @@ public sealed class CreatorOpenWindow : Window {
         DockPanel.SetDock(bottom,Dock.Bottom);page.Children.Add(bottom);
         page.Children.Add(CreatorVisual.Table(table,"查询完成后在此查看稿件"));
         void Column(string label,string property,int width)=>table.Columns.Add(new DataGridTextColumn{
-            Header=label,Binding=new Binding(property){Mode=BindingMode.OneWay},Width=width
+            Header=label,Binding=new Binding(property){Mode=BindingMode.OneWay},ElementStyle=MediaSurface.Cell(property),Width=width
         });
-        Column("标题","Title",340);Column("状态","Status",135);Column("状态码","State",68);
-        Column("BVID","Bvid",133);Column("AID","Aid",115);Column("资源编号","ResourceId",145);
-        Column("时长（秒）","Duration",90);
+        Column("标题","Title",340);Column("状态","Status",135);Column("平台说明","Reason",212);
+        Column("时长（秒）","Duration",90);Column("BVID","Bvid",133);Column("AID","Aid",145);
+        Column("资源编号","ResourceId",145);Column("状态码","State",68);
         search.TextChanged+=(_,_)=>Filter();
         state.SelectionChanged+=(_,_)=>Filter();
         table.SelectionChanged+=(_,_)=>{

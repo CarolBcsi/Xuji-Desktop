@@ -94,6 +94,29 @@ public partial class MainWindow {
         NavigatePage("名称记录");
         TitleBoard.FilterBy(id);
     }
+    bool fullScreen;
+    WindowState previousState;
+    WindowStyle previousStyle;
+    ResizeMode previousResize;
+    internal void SetFullScreen(bool enabled){
+        if(enabled==fullScreen)return;
+        if(enabled){
+            previousState=WindowState;
+            previousStyle=WindowStyle;
+            previousResize=ResizeMode;
+        }
+        fullScreen=enabled;
+        // Change chrome only in normal state. This keeps Windows' restore
+        // bounds intact when entering from a maximized or snapped window.
+        WindowState=WindowState.Normal;
+        WindowStyle=enabled?WindowStyle.None:previousStyle;
+        ResizeMode=enabled?ResizeMode.NoResize:previousResize;
+        WindowState=enabled?WindowState.Maximized:previousState;
+        FullScreenButton.Content=enabled?"\uE73F":"\uE740";
+        FullScreenButton.ToolTip=enabled?"退出全屏 · Esc 或 F11":"全屏 · F11";
+        AutomationProperties.SetName(FullScreenButton,enabled?"退出全屏":"全屏");
+    }
+    void SwitchWindowMode(object sender,RoutedEventArgs e)=>SetFullScreen(!fullScreen);
     bool? compactShell;
     void FitShell(){
         bool compact=desk.Spacing==1||ActualHeight<720||ActualWidth<1040;
@@ -115,6 +138,10 @@ public partial class MainWindow {
         ShellFooter.Padding=compact?new Thickness(10,3,10,3):new Thickness(16,8,16,8);
         ShellBody.Margin=compact?new Thickness(7,3,7,3):new Thickness(18,4,18,5);
         PageTitle.FontSize=compact?18:22;
+        // Keep the current page stable while the worker reports changing
+        // file names or a long list of paused shows. Hover reveals the full text.
+        RunState.TextWrapping=Status.TextWrapping=compact?TextWrapping.NoWrap:TextWrapping.Wrap;
+        RunState.MaxHeight=Status.MaxHeight=PauseSummary.MaxHeight=compact?20:42;
         foreach(var link in navButtons.Values)link.MinHeight=compact?30:spacious?42:36;
         Home.SetCompact(compact,spacious);
     }
@@ -125,6 +152,7 @@ public partial class MainWindow {
             ShellRoot.Background=DeskPalette.Paint(DeskPalette.All[desk.Accent].Canvas,material?(byte)167:(byte)255);
         };
         SizeChanged+=(_,_)=>FitShell();
+        Loaded+=(_,_)=>ScheduleFitTables();
         NavScroll.SizeChanged+=(_,_)=>RevealDestination();
         Title="序集 "+DesktopInstance.VersionLabel+" · 桌面工作台";
         Closed+=(_,_)=>CloseCreator();
@@ -177,7 +205,14 @@ public partial class MainWindow {
             if(e.Key==Key.Escape){PageFilter.Clear();e.Handled=true;}
             if(e.Key==Key.Enter&&navButtons.Values.FirstOrDefault(b=>b.Visibility==Visibility.Visible) is {} choice){choice.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));e.Handled=true;}
         };
+        KeyDown+=(_,e)=>{
+            if(fullScreen&&e.Key==Key.Escape&&Keyboard.Modifiers==ModifierKeys.None){SetFullScreen(false);e.Handled=true;}
+        };
         PreviewKeyDown+=(_,e)=>{
+            if(Keyboard.Modifiers==ModifierKeys.None&&e.Key==Key.F11){
+                if(!e.IsRepeat)SetFullScreen(!fullScreen);
+                e.Handled=true;return;
+            }
             DeskKeys(e);
             if(e.Key==Key.K&&Keyboard.Modifiers==ModifierKeys.Control){
                 PageFilter.Focus();PageFilter.SelectAll();e.Handled=true;
@@ -225,6 +260,7 @@ public partial class MainWindow {
         // Keep the created panel for this session so a draft survives navigation.
         if(Pages.SelectedItem is TabItem {Content:null,Tag:Type panel} tab&&typeof(UserControl).IsAssignableFrom(panel))
             tab.Content=Activator.CreateInstance(panel);
+        ScheduleFitTables();
         var page=MenuPages.First(x=>x.Key==key);
         if(!IsPrimary(page.Group)&&expanded.Add(page.Group))BuildMenu();
         PageTitle.Text=page.Label;
@@ -237,7 +273,7 @@ public partial class MainWindow {
         if(key=="发现与差集")RefreshDiscovery(this,new RoutedEventArgs());
         if(key=="队列调度")ViewDispatch(this,new RoutedEventArgs());
         Status.Text=key switch{
-            "B站投稿与扫码登录"=>"已发送的请求请核对平台回执。切换页面不退出账号。",
+            "B站投稿与扫码登录"=>"查看投稿回执、审核和合集进度。切换页面后任务继续。",
             "多源追番与自动下载"=>"追踪以 Bangumi 条目为准，来源只用于搜索和下载。",
             "追番库"=>"维护本地名称、别名和 B 站合集。追踪开关统一在「我的追番」管理。",
             "实际逐集进度"=>"按当前账号和本地资料核对。切换账号后重新加载。",

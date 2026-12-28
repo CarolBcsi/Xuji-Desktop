@@ -41,7 +41,17 @@ public sealed class SweepWindow : Window {
     }
     public SweepWindow(string show,int season,string? file=null){
         this.show=show;this.season=season;
-        Title=$"本机联搜 · {show} 第 {season} 季";
+        Title=$"本机联搜 · 第 {season} 季";
+        Loaded+=async (_,_)=>{
+            try{
+                var caption=await Task.Run(()=>{using var db=new Store(database);return WorkNames.Read(db).ForShow(show);});
+                if(IsLoaded)Title=$"本机联搜 · 第 {season} 季 · {caption}";
+            }catch(Exception ex)when(ex is IOException or InvalidOperationException or InvalidDataException or
+                UnauthorizedAccessException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException){
+                // The existing controls report database errors when used. A
+                // missing window caption must never block opening the manifest.
+            }
+        };
         Width=Math.Min(1030,SystemParameters.WorkArea.Width);Height=Math.Min(665,SystemParameters.WorkArea.Height);
         MinWidth=Math.Min(750,Width);MinHeight=Math.Min(530,Height);
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -50,7 +60,7 @@ public sealed class SweepWindow : Window {
             RegisterName(el.Name,el);
         var root=new DockPanel{Margin=new Thickness(16,12,16,12)};Content=root;
         void Put(UIElement element,Dock edge=Dock.Top){DockPanel.SetDock(element,edge);root.Children.Add(element);}
-        Put(new TextBlock{Text="联搜本机快照",FontSize=20,FontWeight=FontWeights.SemiBold});
+        Put(SourceUi.WorkHeading(this));
         Put(new TextBlock{Text="按来源顺序比对已授权的本机文件。仅候选项需另行核对，不自动选定。这里不联网、不接收媒体、不投稿。",
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,8)});
         Put(new DockPanel{Children={browse,author,inspect,path}});
@@ -172,9 +182,10 @@ public sealed class SweepWindow : Window {
     }
     void CreateManifest(){
         if(!author.IsEnabled)return;
-        Execute("正在读取来源列表…",(db,token)=>(Providers:db.SeasonProviders(show,season),Subject:db.BangumiFor(show)??0),result=>{
+        Execute("正在读取来源列表…",(db,token)=>(Providers:db.SeasonProviders(show,season),Subject:db.BangumiFor(show)??0,
+            Name:WorkNames.Read(db).ForShow(show)),result=>{
             pending!.Token.ThrowIfCancellationRequested();
-            var editor=new SweepAuthorWindow(result.Providers,result.Subject,season){Owner=this};
+            var editor=new SweepAuthorWindow(result.Providers,result.Subject,season,result.Name){Owner=this};
             editor.ShowDialog();
             if(editor.SavedFile is string saved)path.Text=saved;
             status.Text=editor.SavedFile==null?"未创建新清单。":"已保存新清单，请联搜预检。";

@@ -75,16 +75,18 @@ public static class WorkerHealth {
         }
         return Convert.ToHexString(digest.GetHashAndReset());
     }
+    public static string FingerprintOf(string exe)=>Fingerprint(exe);
     public static async Task Pulse(string database,CancellationToken token){
         try{
+            using var poll=new Store.WorkerPoll(database);
             while(!token.IsCancellationRequested){
                 try{
                     if(File.Exists(database+".write-hold"))return;
-                    using var store=new Store(database);
-                    var state=store.Control();
+                    var store=poll.Next(out var state);
                     if(state.Intent=="simulation"&&!token.IsCancellationRequested)
                         store.RecordWorkerBeat(state.Generation,Owner.Value,Build.Value);
                 }catch(Exception ex)when(ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException){
+                    poll.Reset();
                     Trace.TraceWarning("Worker heartbeat unavailable: {0}",ex.GetType().Name);
                 }
                 await Task.Delay(2000,token);
@@ -116,6 +118,10 @@ public sealed partial class Store {
         using var r=q.ExecuteReader();
         return r.Read()?new(r.GetInt64(0),new(r.GetInt32(1),r.GetInt64(2),r.GetString(3)),r.GetString(4),
             r.GetInt64(5),r.GetInt32(6),r.GetInt64(7),r.GetString(8)):null;
+    }
+    internal void InvalidateWorkerBeat(){
+        if(!MigrationTable("worker_health"))return;
+        Exec("UPDATE worker_health SET pid=0,started=0,exe='',fingerprint='',stamp=0,attempts=0,due=0,ticket='' WHERE id=1");
     }
     bool WorkerBusy(long generation,long now){
         if(MigrationTable("leases")){

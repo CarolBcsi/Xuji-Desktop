@@ -11,7 +11,7 @@ public sealed partial class NativeCreator {
     internal sealed record OrderMember(long Aid,long Id,int Episode,string Title);
     internal static (string Section,OrderMember[] Rows) ExistingSection(JsonElement detail,long section,long uid,
         DirectorySeason group,IReadOnlyDictionary<long,DirectoryVideo> videos,long[] expected,bool allowDuplicateNumbers=false,
-        IReadOnlySet<long>? retained=null){
+        IReadOnlySet<long>? retained=null,bool allowCaptionLabels=false,Func<DirectoryVideo,long,string,bool>? untouchedLabel=null){
         var name=ValidateSection(detail,section,group.Id);
         static void Check(JsonElement row,string key,long expected){
             if(Field(row,key).ValueKind is not JsonValueKind.Undefined&&N(row,key)!=expected)
@@ -52,7 +52,9 @@ public sealed partial class NativeCreator {
             var number=ExistingOrder.Episode(video.Title);
             if(number==0||!keep&&video.State!=0||Field(archive,"title").ValueKind!=JsonValueKind.Undefined&&S(archive,"title")!=video.Title||
                title!=video.Title&&!(ExistingOrder.Episode(title)==number&&ExistingOrder.Stem(title)=="")&&
-               !(title==""&&S(archive,"title")==video.Title))
+               !(title==""&&S(archive,"title")==video.Title)&&
+               !(allowCaptionLabels&&(NativeMemberTitleWork.CaptionOnly(title,video.Title)||
+                  ExistingOrder.Episode(title)==number&&untouchedLabel?.Invoke(video,member,title)==true)))
                 throw new InvalidDataException("小节集号或题名与账号目录不一致。");
             rows.Add(new(aid,member,number,title));
         }

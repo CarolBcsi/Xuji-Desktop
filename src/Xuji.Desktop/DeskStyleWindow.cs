@@ -30,7 +30,7 @@ internal sealed class DeskStyleWindow:Window {
         Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
         Background=DeskPalette.Paint("#F3F6FC");
         if(!value.Opaque)SourceInitialized+=(_,_)=>{if(WindowMaterials.Apply(this,true) is {} tint)Background=tint;};
-        var root=new DockPanel{Margin=new Thickness(18,16,18,14)};Content=root;
+        var root=new DockPanel{Margin=new Thickness(18,16,18,14),MaxWidth=860};Content=root;
         var buttons=new DockPanel{Margin=new Thickness(0,10,0,0)};
         DockPanel.SetDock(buttons,Dock.Bottom);root.Children.Add(buttons);
         var accept=new Button{Name="SaveDeskLayout",IsDefault=true,Content="保存布局",Padding=new Thickness(18,6,18,6),

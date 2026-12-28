@@ -101,6 +101,32 @@ static partial class Program
         Check(sorting.NeedsReviewCount == 1 && sorting.Groups.Single().NeedsReviewCount == 1 &&
               sorting.Items.Single().State == CreatorQueueWorkflowStates.Membership && sorting.ExecutableCount == 0,
               "脱离上传顺序的等待排序回执仍出现在队列与合集待办汇总");
+        var project=typeof(AutoQueuePanel).GetMethod("ObservedPostWorkflowState",Flags)!
+            .CreateDelegate<Func<NativePost,(string State,string Stage,string Reason)>>(panel);
+        var accepted=post with{Stage="已受理",Aid=101,Bvid="BV0000000101"};
+        var evidence=new RemovalEvidence(0,-100,"Deleted",true,false,[],"已删除，原保护保留");
+        var missing=new MissingReceiptDiagnostic(101,72,8,"Protected","Copyright",evidence.Summary,DateTimeOffset.UtcNow){Evidence=evidence};
+        var records=new Dictionary<long,MissingReceiptDiagnostic>{{101,missing}};
+        Set(panel,"workflowMissing",records);
+        Check(project(accepted) is {State:CreatorQueueWorkflowStates.Blocked,Stage:"已删除·保留保护"}&&
+            project(accepted with{Stage="已公开入集并核序"}).Stage=="已删除·保留保护",
+            "明确删除且有保护时不沿用旧受理和公开状态");
+        Check(project(accepted with{Episode=7}).Stage=="已受理"&&project(accepted with{Uid=98}).Stage=="已受理"&&
+            project(accepted with{Updated=DateTimeOffset.UtcNow.AddHours(1)}).Stage=="已受理",
+            "过期、不同账号或不同集号的缺失证据不覆盖回执");
+        records[101]=missing with{Evidence=null};
+        Check(project(accepted).Stage=="原稿受保护","没有明确删除证据时不标已删除");
+        records[101]=missing;
+        Set(panel,"workflowOnlineStates",new Dictionary<long,(int,string)>{{101,(-30,"审核中")}});
+        Check(project(accepted).Stage=="审核中","原稿重新出现优先采用线上状态");
+        Set(panel,"workflowOnlineStates",new Dictionary<long,(int,string)>{{101,(-2,"退回")}});
+        Set(panel,"workflowRights",new HashSet<long>{101});
+        Check(project(accepted).Stage=="权利限制","已核实的原稿权利原因不误显示普通退回");
+        var due=DateTimeOffset.UtcNow.AddHours(1);
+        Set(panel,"workflowRefusals",new Dictionary<NativePost,DateTimeOffset>{{post,due}});
+        Check(project(post).Reason.Contains("HTTP 406")&&project(post).Reason.Contains(due.ToLocalTime().ToString("HH:mm:ss"))&&
+            !project(post with{Stage="提交待核"}).Reason.Contains("406"),"精确未提交记录显示 406 与本集复查时间，不覆盖提交待核");
+        panel.EndSession();
     }
 
     static CreatorQueueWorkflowItem Item(

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Xuji.Core;
 
 if(args.Length!=1||!Path.GetFullPath(Path.GetTempPath()).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
@@ -8,7 +9,9 @@ MediaEngine.RejectLinks(root);
 Console.WriteLine(root);
 string Folder(string name)=>Directory.CreateDirectory(Path.Combine(root,name)).FullName;
 RuntimePaths.TestDirectory=Folder("模拟资料");
-using var limit=new CancellationTokenSource(TimeSpan.FromMinutes(4));
+// Eight boundary probes and one additional 1080p multi-tail render run
+// alongside the desktop's normal encoder. Keep a bound on the whole fixture.
+using var limit=new CancellationTokenSource(TimeSpan.FromMinutes(9));
 var ct=limit.Token;
 string ff=Path.GetFullPath(args[0]),probe=Path.Combine(Path.GetDirectoryName(ff)!,"ffprobe.exe");
 using var db=new Store(RuntimePaths.Database);
@@ -68,6 +71,11 @@ await AutoTailSettings.SaveAsync(config,config with{Quick=[quick],First=[first],
 var digest=MediaEngine.Hash(raw);
 var original=await engine.Probe(raw,ct);
 Check(await Frames(raw)==2881,"120 秒加 1 帧的合成正片");
+for(int repeat=0;repeat<8;repeat++){
+    if(await NativePartRender.CountAsync(ff,raw,original.Duration,[0,60,120],ct)!=3)
+        throw new Exception("末帧位置不稳定");
+}
+Check(true,"同一原片连续 8 次确认 120 秒切点恰有一帧");
 var freshSource=Path.Combine(inputs,"《星港》第7集.mp4");
 File.Copy(raw,freshSource);
 var freshOutput=Path.Combine(Directory.CreateDirectory(Path.Combine(Folder("出片"),"星港")).FullName,"《星港》第7集.mp4");
@@ -157,6 +165,34 @@ Check(Near(await Tone(plain[0].File,59.7),400,30)&&Near(await Tone(plain[1].File
     Near(await Tone(plain[2].File,.005,.028),800,45),"纯分段无额外片尾音轨，切点两侧音调正确");
 var custom=Path.Combine(inputs,"自选片尾.mkv");
 await MediaEngine.Run(ff,["-v","error","-n","-i",first,"-c","copy",custom],ct);
+var assignments=new EpisodePartTail[]{new(3,AutoTailKind.First,TailFile:custom),new(1,AutoTailKind.Second)};
+var mixed=new EpisodeSplit(1,AutoTailKind.Quick){NoTail=true,PartTails=assignments};
+mixed.Validate();
+var restored=JsonSerializer.Deserialize<EpisodeSplit>(JsonSerializer.Serialize(mixed))!;
+assignments[0]=new(3,AutoTailKind.Quick);
+mixed.PartTails![0]=new(1,AutoTailKind.Quick);
+Check(restored==mixed&&restored.GetHashCode()==mixed.GetHashCode()&&restored.TailFor(1).Tail==AutoTailKind.Second&&
+    restored.TailFor(2).NoTail&&restored.TailFor(3).TailFile==custom&&
+    restored!=mixed with{PartTails=assignments},"重读后的逐 P 设置按内容比较，外部修改数组不会改变已确认方案");
+var combinations=await NativePartRender.RenderAsync(RuntimePaths.Database,row,raw,digest,restored,progress,ct,Guard);
+Check(combinations.Length==3&&await Frames(combinations[0].File)==1440+24&&await Frames(combinations[1].File)==1440&&
+    await Frames(combinations[2].File)==1+24&&Near(await Tone(combinations[0].File,60.2),1600,25)&&
+    Near(await Tone(combinations[1].File,59.7),600,30)&&Near(await Tone(combinations[2].File,.25),1400,25),
+    "P1 第二档、P2 默认不拼接、P3 自选片尾，逐段实测音调和帧数均符合设置");
+foreach(var invalid in new EpisodePartTail[][]{[new(0,AutoTailKind.First)],[new(10001,AutoTailKind.First)],
+    [new(1,AutoTailKind.First),new(1,AutoTailKind.Second)],[new(2,AutoTailKind.First,true,custom)]}){
+    try{(mixed with{PartTails=invalid}).Validate();throw new Exception("逐 P 设置冲突未拒绝");}
+    catch(InvalidDataException){}
+}
+Check(true,"逐 P 设置拒绝越界、重复和片尾方式冲突");
+var unchanged=Directory.GetDirectories(work).Order().ToArray();
+try{
+    await NativePartRender.RenderAsync(RuntimePaths.Database,row,raw,digest,
+        mixed with{PartTails=[new(3,AutoTailKind.First,TailFile:quick)]},null,ct,Guard);
+    throw new Exception("缺失自选片尾仍开始出片");
+}catch(InvalidDataException){
+    Check(unchanged.SequenceEqual(Directory.GetDirectories(work).Order()),"第 3 P 片尾缺失时提前拒绝，不产生部分输出");
+}
 var variable=new EpisodeSplit(1,AutoTailKind.Quick){Seconds=17,JitterSeconds=3,TailFile=custom};
 var varied=await NativePartRender.RenderAsync(RuntimePaths.Database,row,raw,digest,variable,progress,ct,Guard);
 Check(varied.Length==2&&varied[0].Start==0&&varied[0].Duration is >=74 and <=80&&

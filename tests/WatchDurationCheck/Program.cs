@@ -28,13 +28,22 @@ var good=await Sample("regular","100");
 var wrong=await Sample("extended","118.5");
 
 async Task Trial(string name,Dictionary<string,double> seconds,string order,string transfers,string? success,
-    string traditional="",string offline="",string rejected="",string stale="",string same="",string rate="",string unknown="",bool dispute=false,int skips=0,string unlabelled="",bool repair=false,bool recover=false){
+    string traditional="",string offline="",string rejected="",string stale="",string same="",string rate="",string unknown="",bool dispute=false,int skips=0,string unlabelled="",bool repair=false,bool recover=false,ProgrammeAdState? firstAd=null,string? verified=null,
+    string missingProbe="",bool restart404=false,bool firstTraditional=false,bool waitForHans=false){
+    int scans=0;
+    using var inspection=ProgrammeAdGuard.WithScanner((file,enc,info,ct,digest,progress)=>{
+        var state=scans++==0?firstAd??ProgrammeAdState.NoEvidence:ProgrammeAdState.NoEvidence;
+        return Task.FromResult(new ProgrammeAdReport(state,"模拟", (int)Math.Ceiling(info.Duration/3),
+            state is ProgrammeAdState.Detected or ProgrammeAdState.Suspected?[new(32,"画面","测试广告")]:[],TimeSpan.Zero){
+                Caption=firstTraditional&&scans==1?"繁中":verified??"未知"});
+    });
     RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(root,name)).FullName;
     string path=RuntimePaths.Database;
     var trace=new List<string>();
     var messages=new List<string>();
     using var db=new Store(path);
     bool initialReceipt=recover;
+    string signature="first";
     if(recover){
         var folders=MediaLibraryPaths.ReadForEdit();
         Require(folders.Download.StartsWith(RuntimePaths.TestDirectory),"isolated download");
@@ -81,6 +90,12 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
             .Replace("</div></div></body>","</div><div><ul><li><a href=\"/play/41/9/43\">02</a></li></ul></div></div></body>");
     }
     var live=search.Keys.Where(seconds.ContainsKey).ToArray();
+    if(waitForHans)db.UseAllAdaptedSources();
+    else if(verified!=null){
+        db.UseAllAdaptedSources();
+        foreach(var origin in db.SourceProviders().Where(p=>p.DownloadAllowed&&!live.Any(key=>sources[key]==p.Id)))
+            db.SetSourceDownload(origin.Id,false);
+    }
     foreach(var id in live){
         var source=sources[id];
         db.SetSourceDownload(source,true);
@@ -111,7 +126,7 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
         if(offline.Contains(id))throw PlayerPageLink.NoMedia(45);
         actualPages[id]=req.Page;
         string origin=same.Contains(id)?"mirror":id;
-        return Task.FromResult(new PlayMedia(new Uri($"https://media.example.org/{origin}.mp4?opaque={id}"),"GET",Page:req.Page));
+        return Task.FromResult(new PlayMedia(new Uri($"https://media.example.org/{origin}.mp4?sig={signature}&opaque={id}"),"GET",Page:req.Page));
     }
     HttpMessageHandler Transport()=>new Handler(req=>{
         var id=req.RequestUri!.Query[^1].ToString();
@@ -119,6 +134,7 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
             req.Method==HttpMethod.Get&&!req.Headers.Contains("Cookie"),"unexpected request");
         if(req.Headers.Range!=null){
             trace.Add("probe"+id);
+            if(missingProbe.Contains(id))return new(HttpStatusCode.NotFound){Content=new StringContent("not found",Encoding.UTF8,"text/html")};
             if(unknown.Contains(id))return new(HttpStatusCode.OK){Content=new ByteArrayContent([])};
             if(rate.Contains(id))return new(HttpStatusCode.TooManyRequests);
             var range=req.Headers.Range.Ranges.Single();
@@ -134,7 +150,7 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
         }
         trace.Add("get"+id);
         Require(initialReceipt?id=="F":transfers.Contains(id),"unexpected full transfer "+id);
-        if(rejected.Contains(id))return new(HttpStatusCode.NotFound);
+        if(!initialReceipt&&rejected.Contains(id))return new(HttpStatusCode.NotFound){Content=new StringContent("not found",Encoding.UTF8,"text/html")};
         var film=new ByteArrayContent(stale.Contains(id)?wrong:good);
         film.Headers.ContentType=new("video/mp4");
         return new(HttpStatusCode.OK){Content=film};
@@ -146,6 +162,31 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
     await Tick();
     Require(trace.Count==0,"future episode");
     Date("2025-01-01");
+    if(waitForHans){
+        var owner=db.Shows().Single();
+        db.ScheduleDiscoveries(owner,entry.Id,1,["not-visited"],null);
+        Require(db.PendingSimplifiedSearch(owner,entry.Id,1)>0,"隔离来源池尚有未查目录");
+        string? Scalar(string sql){
+            using var connection=new SqliteConnection($"Data Source={path};Pooling=False");
+            connection.Open();
+            using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            return command.ExecuteScalar()?.ToString();
+        }
+        Require(db.PreviewDownloads(show,1) is [{WaitingSimplified:true,Candidate:""}]&&
+            Scalar("SELECT count(*) FROM sqlite_master WHERE name='watch_caption_wait'")=="0",
+            "预览繁中候补不启动等待时钟");
+        var waiting=await Tick();
+        Require(trace.Count==0&&waiting.Contains("待查简中")&&Scalar("SELECT count(*) FROM watch_retry")=="0",
+            "未查完的简中目录先等候，不按下载失败退避");
+        var started=Scalar("SELECT started FROM watch_caption_wait");
+        await Tick();
+        Require(started!=null&&Scalar("SELECT started FROM watch_caption_wait")==started,"多次检查不重置等候时间");
+        Scalar($"UPDATE watch_caption_wait SET started={DateTimeOffset.UtcNow.AddMinutes(-Store.CaptionWaitMinutes-1).UtcTicks}");
+        using var reopened=new Store(path);
+        Require(reopened.PreviewDownloads(show,1) is [{WaitingSimplified:false,Candidate.Length:>0}],
+            "独立重开后繁中候补按期可用");
+    }
     if(recover){
         await Tick();
         string file=MediaLibraryPaths.EpisodePath(MediaLibraryPaths.Read().Download,entry.Name,2);
@@ -155,6 +196,15 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
         trace.Clear();
     }
     string report=await Tick();
+    if(firstTraditional)Require(scans==2&&messages.Any(m=>m.Contains("实片为繁中")),
+        "首站验出繁中后应续查简中，或在其他线路失败后重新核验候补 "+report);
+    if(firstAd!=null){
+        var results=db.PlaybackInspections();
+        Require(results.Count==2&&scans==2,"没有逐线检测 "+report+" "+string.Join("|",messages));
+        Require(PlaybackLineBlocklist.Listed("FSDM","原站线路 1")==(firstAd==ProgrammeAdState.Detected)&&
+            !PlaybackLineBlocklist.Listed("FSDM","原站线路 2")&&!db.OnlineWatchHolds().Contains("www.fsdm03.com"),"线路污染了整站");
+        Require(results[0].Result=="抽检未见广告"&&results[1].Blocked==(firstAd==ProgrammeAdState.Detected),"检测记录与黑名单不符");
+    }
     var expected=order.SelectMany(c=>offline.Contains(c)?new[]{"resolve"+c}:new[]{"resolve"+c,"probe"+c})
         .Concat(transfers.Select(c=>"get"+c)).ToArray();
     if(!trace.SequenceEqual(expected))throw new Exception(name+" "+string.Join(",",trace)+" / "+report+" / "+string.Join("|",messages));
@@ -173,6 +223,7 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
         else{
             using var doc=JsonDocument.Parse(receipt!);
             var saved=doc.RootElement;
+            if(verified!=null)Require(saved.GetProperty("InspectedCaption").GetString()==verified,"未保存实片识别的字幕");
             if(repair)Require(saved.GetProperty("RepairOf").GetString()=="BVlocked","repair lost original identity");
             Require(saved.GetProperty("Route").GetProperty("Source").GetString()==sources[success]&&
                 saved.GetProperty("Subject").GetInt32()==entry.Id&&saved.GetProperty("Gap").GetProperty("Episode").GetInt32()==2&&
@@ -184,6 +235,34 @@ async Task Trial(string name,Dictionary<string,double> seconds,string order,stri
     var count=trace.Count;
     using(var again=new Store(path))await again.WatchDownloadCore("",Resolve,token,Transport,Read);
     Require(trace.Count==count,"retry hold or duplicate");
+    if(missingProbe!=""||rejected!=""){
+        Require(!db.OnlineWatchHolds().Any(),"404 must not mark an entire host held");
+        Require(events.Any(e=>e.Kind=="WATCH_MEDIA_404"),"missing address not recorded");
+    }
+    if(restart404){
+        Require(success==null,"fixture expected only missing objects");
+        void NextRound(){
+            using var connection=new SqliteConnection($"Data Source={path};Pooling=False");
+            connection.Open();
+            using var command=connection.CreateCommand();
+            command.CommandText="SELECT COUNT(*) FROM watch_media_retry WHERE length(fingerprint)=64 AND failures=1 AND due-last=36000000000";
+            Require((long)command.ExecuteScalar()! ==2,"opaque hour-long 404 holds");
+            command.CommandText="DELETE FROM watch_retry";
+            command.ExecuteNonQuery();
+        }
+        NextRound();
+        signature="rotated";
+        using(var reopened=new Store(path))await reopened.WatchDownloadCore("",Resolve,token,Transport,Read);
+        Require(trace.Skip(count).SequenceEqual(["resolveF","resolveR"]),"re-probed a held media object after a signature change");
+        NextRound();
+        count=trace.Count;
+        signature="rotated&mirror=backup";
+        rejected="";
+        missingProbe="";
+        using(var reopened=new Store(path))await reopened.WatchDownloadCore("",Resolve,token,Transport,Read);
+        Require(trace.Skip(count).SequenceEqual(["resolveF","probeF","resolveR","probeR","getF"])&&
+                db.WatchCounts()[show].Received==1,"same endpoint with a new mirror must remain eligible");
+    }
     Store.ClearPublished(session);
     db.Stop();
     Console.WriteLine($"PASS {name} · {string.Join(" ",trace)} · {report}");
@@ -308,6 +387,19 @@ Require(PlayerPageLink.StopForHttp(429,45) is PlayRateLimitedException{RetryAfte
     new[]{401,403,407,412,451,456}.All(s=>PlayerPageLink.StopForHttp(s) is InvalidDataException)&&
     new[]{200,206,404,500,502}.All(s=>PlayerPageLink.StopForHttp(s)==null),"HTTP playback classification");
 Console.WriteLine("PASS 验证页面、HTTP 拒绝、限流与普通线路错误分开处理");
+await Trial("时长探测返回404后同站换线不再接收原地址",new(){{"F",100},{"X",100},{"R",101}},"FXR","X","X",missingProbe:"F");
+await Trial("正式接收返回404后同站换线",new(){{"F",100},{"X",100},{"R",101}},"FXR","FX","X",rejected:"F");
+await Trial("重启且签名变化保留地址退避而新镜像仍接收",new(){{"F",100},{"R",100}},"FR","F",null,rejected:"F",missingProbe:"R",restart404:true);
+await Trial("全源：只有实片确认的未标字幕才接收",new(){{"R",100},{"A",100}},"RA","RA","A",rejected:"R",unlabelled:"A",verified:"简中");
+await Trial("全源：实片无充分对白不假定简中",new(){{"R",100},{"A",100}},"RA","RA",null,rejected:"R",unlabelled:"A",verified:"未知");
+await Trial("全源：已确认简中失效可查实片繁中",new(){{"R",100},{"A",100}},"RA","RA","A",rejected:"R",unlabelled:"A",verified:"繁中");
+await Trial("全源：首站标简实繁继续查后站简中",new(){{"F",100},{"R",100}},"FR","FR","R",verified:"简中",firstTraditional:true);
+await Trial("全源：首站实繁继续查未标实简",new(){{"F",100},{"A",100}},"FA","FA","A",unlabelled:"A",verified:"简中",firstTraditional:true);
+await Trial("全源：后站失败复验暂存繁中不重新下载",new(){{"F",100},{"R",100}},"FR","FR","F",rejected:"R",verified:"繁中",firstTraditional:true);
+await Trial("补档：首站实繁仍选前三站外简中",new(){{"F",100},{"A",100}},"FA","FA","A",verified:"简中",firstTraditional:true,repair:true);
+await Trial("确认广告排除当前线路转本站下一条",new(){{"F",100},{"X",100},{"R",100}},"FXR","FX","X",firstAd:ProgrammeAdState.Detected);
+await Trial("疑似广告换线但不永久封锁",new(){{"F",100},{"X",100},{"R",100}},"FXR","FX","X",firstAd:ProgrammeAdState.Suspected);
+await Trial("检测未完成跳过本次且不误封",new(){{"F",100},{"X",100},{"R",100}},"FXR","FX","X",firstAd:ProgrammeAdState.Unknown);
 await Trial("番薯主线路普通超时仍尝试本站下一条",new(){{"F",100},{"X",100},{"R",100}},"FXR","X","X",offline:"F",unlabelled:"R");
 await Trial("两站均无字幕标签时优先番薯",new(){{"F",100},{"R",100}},"FR","F","F",unlabelled:"R");
 await Trial("两站均无字幕标签且番薯超时转稀饭",new(){{"F",100},{"R",100}},"FR","R","R",offline:"F",unlabelled:"R");
@@ -315,11 +407,15 @@ await Trial("两站均无字幕标签且番薯超时转稀饭",new(){{"F",100},{
 await Trial("多数跳过异常最高优先简中",new(){{"F",118.5},{"R",100},{"A",101}},"FRA","R","R",skips:1);
 await Trial("两站一致优先简中",new(){{"R",100},{"A",101}},"AR","A","A",traditional:"R");
 await Trial("简中解析均失效转繁中",new(){{"F",100},{"R",100},{"A",101}},"FRA","A","A",traditional:"A",offline:"FR");
+await Trial("待查简中有上限，繁中仍经时长和实片核验",new(){{"R",100},{"A",101}},"RA","R","R",traditional:"RA",waitForHans:true);
 await Trial("简中传输均失效转繁中",new(){{"F",100},{"R",100},{"A",101}},"FRA","FRA","A",traditional:"A",rejected:"FR");
-await Trial("补档不回落到已授权的其他站繁中",new(){{"F",100},{"R",100},{"A",101}},"FR","FR",null,traditional:"A",rejected:"FR",repair:true);
-await Trial("补档不回落到已授权的其他站简中",new(){{"F",100},{"R",100},{"A",101}},"FR","FR",null,rejected:"FR",repair:true);
-await Trial("补档在三源内换线并保留原稿关联",new(){{"F",100},{"R",100},{"A",101}},"FR","FR","R",rejected:"F",repair:true);
-await Trial("缺失原片只在三源内恢复简中",new(){{"F",100},{"R",100},{"A",101}},"FR","R","R",recover:true);
+await Trial("补档简中全部失败才回落至其他站繁中",new(){{"F",100},{"R",100},{"A",101}},"FRA","FRA","A",traditional:"A",rejected:"FR",repair:true);
+await Trial("补档可选前三站之外的简中",new(){{"F",100},{"R",100},{"A",101}},"FRA","FRA","A",rejected:"FR",repair:true);
+await Trial("补档按偏好换线并保留原稿关联",new(){{"F",100},{"R",100},{"A",101}},"FRA","FR","R",rejected:"F",repair:true);
+await Trial("缺失原片从所有合格来源恢复简中",new(){{"F",100},{"R",100},{"A",101}},"FRA","R","R",recover:true);
+await Trial("补档优先较后来源的简中而非前站繁中",new(){{"F",100},{"R",100},{"A",101}},"FAR","FA","A",traditional:"R",rejected:"F",repair:true);
+await Trial("补档主站繁中也可候补",new(){{"F",100},{"R",100},{"A",101}},"FAR","FAR","R",traditional:"R",rejected:"FA",repair:true);
+await Trial("缺失原片前站均失败时用其他站繁中",new(){{"F",100},{"R",100},{"A",101}},"FRA","RFA","A",traditional:"A",rejected:"FR",recover:true);
 await Trial("同站多线路不能构成多数",new(){{"F",118.5},{"X",118.5},{"R",100}},"FXR","",null,dispute:true);
 await Trial("两站强冲突不下载",new(){{"F",118.5},{"R",100}},"FR","",null,dispute:true);
 await Trial("共享签名地址只算一站",new(){{"F",118.5},{"R",118.5},{"A",100}},"FRA","",null,same:"FR",dispute:true);
@@ -327,7 +423,7 @@ await Trial("同站备用线获得独立支持",new(){{"F",118.5},{"X",100},{"R"
 await Trial("首站限流不试同站备线",new(){{"F",100},{"X",100},{"R",101},{"A",100}},"FRA","R","R",rate:"F");
 await Trial("实片变长不登记再换线",new(){{"F",100},{"R",101}},"FR","FR","R",stale:"F");
 
-await Trial("主站繁中只参与比时长，手动增选的其他来源保留原有字幕配置",new(){{"F",118.5},{"X",118.5},{"R",100},{"A",101}},"FXAR","A","A",traditional:"RA",skips:2);
+await Trial("相同字幕同等证据时保留来源顺序",new(){{"F",118.5},{"X",118.5},{"R",100},{"A",101}},"FXRA","R","R",traditional:"RA",skips:2);
 await Trial("未取得时长的同级线路放后",new(){{"F",100},{"R",100},{"A",101}},"FRA","R","R",unknown:"F");
 await Trial("两站冲突第三站无时长",new(){{"F",118.5},{"R",100},{"A",101}},"FRA","",null,unknown:"A",dispute:true);
 await Trial("未标字幕仅作时长参考",new(){{"F",118.5},{"R",100},{"A",101}},"FRA","R","R",unlabelled:"A",skips:1);

@@ -23,7 +23,7 @@ public static class ExistingOrder {
         var videos=data.Videos.ToDictionary(x=>x.Aid);
         var ambiguous=data.Seasons.SelectMany(s=>s.Members).GroupBy(x=>x).Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet();
         var owned=db?.Shows().ToLookup(x=>x.Season);
-        var aliases=db==null?null:NativeAlias.Index(db);
+        var aliases=db==null?null:NativeAlias.Index(db,data);
         var complete=data.Seasons.All(s=>s.Complete&&s.Count==s.Members.Length)&&
             data.Pages==Math.Max(1,(videos.Count+49)/50);
         ExistingOrderRow Read(DirectorySeason s){
@@ -48,8 +48,11 @@ public static class ExistingOrder {
                 var owner=shows[0];
                 if(!owner.Tracking||!owner.Download||!owner.Upload)return "未开启追踪、下载或上传";
                 var names=new NativeAlias.Names(owner.Site,aliases!.GetValueOrDefault(key)??[]);
-                if(!names.Usable||!names.Exact(s.Title)||data.Seasons.Count(x=>names.Exact(x.Title))!=1||
-                   rows.Any(v=>!names.Exact(Stem(v!.Title))))return "番名或季别待核";
+                if(!names.Usable)return "番名或季别待核";
+                bool CollectionName(string value)=>names.Exact(value)||names.Compatible(value);
+                if(!CollectionName(s.Title)||data.Seasons.Count(x=>CollectionName(x.Title))!=1||
+                   rows.Any(v=>!names.Exact(Stem(v!.Title))&&!names.Compatible(Stem(v!.Title))))
+                    return "番名或季别待核";
                 if(db!.BangumiFor(owner.Id) is not >0||db.MigrationExcluded(owner.Id))return "需核实 Bangumi 绑定及上传范围";
                 return "";
             }

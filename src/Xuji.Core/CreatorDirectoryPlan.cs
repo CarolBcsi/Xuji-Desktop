@@ -17,7 +17,7 @@ public sealed record CreatorDirectoryPlan(string Action,string Message,string Co
         return string.Concat(text.Where(c=>!char.IsWhiteSpace(c)&&!"【】[]()《》『』「」·・.,、:-—_!?~".Contains(c))).ToLowerInvariant();
     }
     static string State(int state)=>state switch{
-        0=>"公开",-30=>"审核中",-60=>"转码中",-6=>"处理中",-2=>"退回",-4=>"锁定",
+        0=>"公开",-30 or -1=>"审核中",-60=>"转码中",-6=>"处理中",-2=>"退回",-4=>"锁定",
         -50=>"仅自见",_=>$"状态 {state}"
     };
 
@@ -58,6 +58,14 @@ public sealed record CreatorDirectoryPlan(string Action,string Message,string Co
         var names=new NativeAlias.Names(item.Show,aliases);
         if(!names.Usable)return Hold("缺少本番独占的名称证据，不能自动配对。");
         var matches=data.Seasons.Where(x=>names.Exact(x.Title)).ToArray();
+        if(matches.Length==0){
+            // Keep old platform titles usable when only punctuation, subtitle
+            // suffixes, or a translated historical alias changed. Compatibility
+            // is accepted only for a unique strong match and never rebinds a
+            // conflicting explicit collection id.
+            var compatible=data.Seasons.Where(x=>names.Compatible(x.Title)).ToArray();
+            if(compatible.Length==1)matches=compatible;
+        }
         if(matches.Length>1)return Hold("同名合集不唯一，不自动重绑或新建。");
         var target=matches.SingleOrDefault();
         if(target==null){
@@ -70,10 +78,12 @@ public sealed record CreatorDirectoryPlan(string Action,string Message,string Co
             return Hold("原合集编号仍在线，但番名或季度不符，请核对别名。");
         if(target?.State is <0)return Hold($"目标合集状态异常（{target.State}），不改绑、不新建。");
         CreatorDirectoryPlan Result(string action,string message)=>new(action,message,id,target?.Title??"");
-        // A complete, active collection may contain only rejected or locked posts.
-        // Do not treat an empty collection (or a pending review) as that signal.
-        if(target is {Count:>0}&&target.Members.All(aid=>videos[aid].State is -2 or -4))
-            return Result("需复核",$"目标合集的 {target.Count} 条稿件全部退回或锁定，无公开稿件。请先核对审核原因和投稿授权，暂停自动投稿与入集。");
+        // A member-level rejection is not a series verdict. NativeSeriesHold
+        // counts exhausted episodes and withdraws the upload grant; a small
+        // collection without a public member must still accept other episodes.
+        if(target is {Count:>0}&&target.Members.All(aid=>videos[aid].State is -2 or -4)&&
+           target.Members.Any(aid=>NativeReview.SubmissionForbidden(videos[aid].Reason)))
+            return Result("需复核","目标合集的稿件均已退回或锁定，且含平台明确的投稿限制或权利投诉。");
 
         var warnings=new List<DirectoryVideo>();
         // A directory is not a section readback. Refuse contradictory member labels
@@ -89,7 +99,7 @@ public sealed record CreatorDirectoryPlan(string Action,string Message,string Co
             if(!member){
                 if(hits.Count==1&&NativeOrder.TryNumber(hits[0],out var other)&&other!=item.Episode)continue;
                 var withoutEpisode=Episode.Replace(title,"");
-                if(!names.Exact(withoutEpisode)){
+                if(!names.Exact(withoutEpisode)&&!names.Compatible(withoutEpisode)){
                     if(names.Hint(withoutEpisode)>=.82)ambiguous=true;
                     continue;
                 }

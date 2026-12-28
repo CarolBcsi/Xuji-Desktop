@@ -9,6 +9,7 @@ public static class CreatorQueueWorkflowStates
     public const string Rendering="rendering";
     public const string Ready="ready";
     public const string Transmitting="transmitting";
+    public const string Editing="editing";
     public const string AwaitingReceipt="awaitingReceipt";
     public const string Membership="membership";
     public const string Parked="parked";

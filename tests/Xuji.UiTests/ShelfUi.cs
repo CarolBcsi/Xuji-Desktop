@@ -51,8 +51,9 @@ partial class Program {
             var initial=db.SourceProviders();
             Check(order.Items.Cast<SourceProvider>().Select(x=>x.Id).SequenceEqual(initial.Select(x=>x.Id))&&
                 initial.Length>=6&&initial[0].Id=="FSDM"&&initial[1].Name=="xfdmnext"&&
-                initial[1..^1].All(x=>x.Family=="AnimeFlow")&&initial[^1].Id=="AniCh",
-                "多源 WPF 离线目录与存储顺序一致，番薯、稀饭、其余 AnimeFlow、AniCh");
+                initial[2].Id=="AniCh"&&initial[3..].Where(x=>x.SupportsDownload).All(x=>x.Family=="AnimeFlow")&&
+                initial.Single(x=>x.Id=="Mikan") is {Enabled:true,SupportsDownload:false,DownloadAllowed:false},
+                "多源 WPF 离线目录与存储顺序一致，番薯、稀饭、AniCh、其余 AnimeFlow");
             // Keep the isolated FSDM episode fixture enabled throughout the calendar checks.
             order.SelectedIndex=1;Settle(shelf);
             Press(shelf,"SourceDown");

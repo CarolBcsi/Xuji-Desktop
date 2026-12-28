@@ -34,10 +34,10 @@
             <Grid>
             <DataGrid x:Name="Lines" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" EnableRowVirtualization="True" EnableColumnVirtualization="True" AutomationProperties.Name="待拼接的分集预览">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="源文件" Binding="{Binding Input}" Width="*" MinWidth="145"/>
-                    <DataGridTextColumn Header="成片文件名" Binding="{Binding FileName}" Width="1.45*" MinWidth="250"/>
-                    <DataGridTextColumn Header="独立投稿标题" Binding="{Binding Info.Title}" Width="*" MinWidth="170"/>
-                    <DataGridTextColumn Header="画幅 · 帧率 · 音轨" Binding="{Binding Format}" Width="235" MinWidth="155"/>
+                    <DataGridTextColumn Header="源文件" Binding="{Binding Input}" Width="*" MinWidth="114"/>
+                    <DataGridTextColumn Header="成片文件名" Binding="{Binding FileName}" Width="1.45*" MinWidth="178"/>
+                    <DataGridTextColumn Header="独立投稿标题" Binding="{Binding Info.Title}" Width="1.2*" MinWidth="141"/>
+                    <DataGridTextColumn Header="画幅 · 帧率 · 音轨" Binding="{Binding Format}" Width="1.25*" MinWidth="155"/>
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock Margin="10,33,10,0" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#586982"

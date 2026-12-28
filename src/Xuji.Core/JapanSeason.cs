@@ -1,17 +1,39 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Xuji.Core;
 
 public enum JapanOrigin { Unknown, Japan, Other }
 
 public sealed partial class Store {
+    // Only a deliberate choice in the manual picker or its MCP equivalent
+    // can add a work without a verified country or quarter.
+    public string TrackManualSubject(JapanSeasonCandidate row,ShowRow? associate=null){
+        ArgumentNullException.ThrowIfNull(row);
+        if(row.Type is not (2 or 6))throw new InvalidOperationException("请选择 Bangumi 的动画或三次元条目。");
+        BangumiCalendar.Unique([row.Entry]);
+        var known=BangumiEntries().SingleOrDefault(e=>e.Id==row.Id);
+        if(BangumiOwners().TryGetValue(row.Id,out var owner)){
+            var current=Shows().SingleOrDefault(s=>s.Id==owner);
+            if(known==null||current==null||IsShowRemoved(owner)||associate!=null&&associate!=current||
+               known.Year!=0&&row.Entry.Year!=0&&known.Year!=row.Entry.Year||
+               known.Name!=""&&row.Entry.Name!=""&&known.Name!=row.Entry.Name||
+               known.Chinese!=""&&row.Entry.Chinese!=""&&known.Chinese!=row.Entry.Chinese)
+                throw new InvalidOperationException("条目已关联，现有番剧或资料不符，未改动名单。");
+            return owner;
+        }
+        // Keep a saved calendar's weekday. A new entry may have an explicit
+        // broadcast weekday in its infobox, independent of the premiere date.
+        return SaveSearchedSubject(known==null?row.Entry:row.Entry with{Weekday=0},associate);
+    }
+
     public string TrackJapanSeason(JapanSeasonCandidate row,int year,int quarter){
         ShelfStopped();
         if(!row.IsJapan||row.Type is not (2 or 6)||!DateOnly.TryParseExact(row.Date,"yyyy-MM-dd",CultureInfo.InvariantCulture,
             DateTimeStyles.None,out var date)||date.Year!=year||row.Entry.Year!=year||(date.Month-1)/3+1!=quarter)
-            throw new InvalidOperationException("仅可从本窗口加入所选季度内产地已经核实的日本作品。");
+            throw new InvalidOperationException("该作品不在本季度日本作品范围内，请用「备选追踪」手动添加。");
         if(BangumiOwners().ContainsKey(row.Id))throw new InvalidOperationException("条目已关联，保留原有开关。");
         var existing=BangumiEntries().SingleOrDefault(x=>x.Id==row.Id);
         if(existing!=null){
@@ -37,6 +59,17 @@ public sealed record JapanSeasonCandidate(BangumiEntry Entry,int Type,string Dat
 
 // Read-only discovery. No implicit tracking, permission changes, imports or removal.
 public static partial class JapanSeason {
+    // Parse an identifier only. Requests always go to the fixed API host.
+    public static bool TrySubjectId(string? text,out int subject){
+        subject=0;
+        if(text==null||text.Length>2048||text.Any(char.IsControl))return false;
+        var match=Regex.Match(text.Trim(),
+            @"\A(?:#?([0-9]{1,10})|https?://(?:bgm\.tv|bangumi\.tv|chii\.in)/subject/([0-9]{1,10})/?(?:[?#][^\s]*)?)\z",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+        return match.Success&&int.TryParse(match.Groups[1].Success?match.Groups[1].Value:match.Groups[2].Value,
+            NumberStyles.None,CultureInfo.InvariantCulture,out subject)&&subject>0;
+    }
+
     public static (int Year,int Quarter) Quarter(DateTimeOffset now){
         var date=now.ToOffset(TimeSpan.FromHours(8));
         return (date.Year,(date.Month-1)/3+1);

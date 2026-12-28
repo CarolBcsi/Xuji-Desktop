@@ -35,7 +35,7 @@ public sealed class CreatorTitleWindow : Window
         var page = new StackPanel();
         var card=MediaSurface.Card(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled });
-        card.Margin=new Thickness(14);Content=card;
+        card.Margin=new Thickness(14);card.MaxWidth=920;card.VerticalAlignment=VerticalAlignment.Center;Content=card;
         TextBlock Note(string value, double size = 14)
         {
             var label = new TextBlock { Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap,

@@ -78,7 +78,7 @@ internal static class PlotTranslationCache {
             }
         }catch(Exception e)when(Optional(e)){ /* A cache failure cannot block a fresh result. */ }
     }
-    static string VerifiedSource(int subject,int ep){
+    internal static string VerifiedSource(int subject,int ep){
         Episode? match;
         try{
             lock(sync){

@@ -1,12 +1,14 @@
 using System.Globalization;
+using EpisodeGrant=(string Show,int Subject,string Collection,int Episode,long Aid,System.Guid Token);
 
 namespace Xuji.Core;
 
 // Only the open workspace can hold a grant. Full flow requires an explicit start
 // against a running preparation generation. Restoring a login cannot recreate it.
-internal sealed class NativeAutoSlot {
+internal sealed partial class NativeAutoSlot {
     sealed record Scope(string Show,int Subject,string Collection);
     readonly Dictionary<string,Scope> owners;
+    readonly HashSet<EpisodeGrant> singleSplits;
     readonly object ownersGate=new();
     readonly (string Intent,long Generation) generation;
     readonly long uid;
@@ -18,21 +20,64 @@ internal sealed class NativeAutoSlot {
     int scopeInvalidated;
     int cancelled;
     CreatorQueueItem? claiming;
+    // Keep a denial scoped to the next exact claim. Never infer it from
+    // the presence of a local render or from a missing UI flag.
+    CreatorQueueItem? editUnavailable;
+    // A monitor may observe the exact denial while its original claim is
+    // still current. Neither the receipt log nor a "locked" label suffices.
+    internal bool IsEditUnavailable(NativeReview row)=>row.Uid==uid&&Continuous&&
+        editUnavailable is {} item&&item.Revision==row&&(claiming==null||ReferenceEquals(claiming,item))&&
+        ValidAt(DateTimeOffset.UtcNow);
+    internal void ConfirmEditUnavailable(CreatorQueueItem item){
+        if(!Continuous||claiming!=null||!Includes(item)||item.Revision is not
+            {CanSubmitRevision:true,PendingEdit:null,WebOrigin:null} revision||
+            revision.Split!=null&&(revision.Action!=NativeReview.ReplacedAction||item.Parts is not {Length:>0} parts||
+                revision.PartList!=System.Text.Json.JsonSerializer.Serialize(parts)||
+                NativePartUpload.Issue(item,revision.Digest)!=null))throw Changed();
+        editUnavailable=item;
+    }
+    internal bool ConfirmedRepair(NativeReview row,NativePost old,NativePost next)=>
+        Continuous&&claiming is {} item&&ReferenceEquals(editUnavailable,item)&&item.Revision==row&&
+        row is {HadPublicReceipt:true,Action:NativeReview.Repair,CanSubmitRevision:true,PendingEdit:null,Input.Digest.Length:64}&&
+        !NativeReview.SubmissionForbidden(row.Reason)&&!NativeReview.TrafficAffected(0,row.Reason)&&
+        uid==row.Uid&&old.Uid==uid&&next.Uid==uid&&row.Collection==old.Collection&&row.Collection==next.Collection&&
+        row.Episode==old.Episode&&row.Episode==next.Episode&&row.Title==old.Title&&
+        (row.SubmittedTitle==next.Title||ReferenceEquals(old,next))&&
+        old.Aid==row.Aid&&old.Bvid==row.Bvid&&old.Aid>0&&old.Stage is not ("传输中" or "提交待核")&&
+        row.Digest.Length==64&&row.Digest==next.Sha256&&next.Sha256==old.Sha256;
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string Collection,int Episode),DateTimeOffset> synopsisHolds=new();
+    // A single item can fail local evidence validation after a quota hold or
+    // account refresh. Keep it out of this run temporarily without revoking
+    // the workflow grant or blocking unrelated episodes.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string Collection,int Episode),DateTimeOffset> episodeHolds=new();
     internal bool SynopsisReady(string collection,int episode,DateTimeOffset now)=>
         !synopsisHolds.TryGetValue((collection,episode),out var until)||until<=now;
     internal void ClearExpiredSynopses(DateTimeOffset now){
         foreach(var hold in synopsisHolds)
             if(hold.Value<=now)synopsisHolds.TryRemove(hold);
     }
+    internal bool EpisodeReady(string collection,int episode,DateTimeOffset now)=>
+        !episodeHolds.TryGetValue((collection,episode),out var until)||until<=now;
+    internal void HoldEpisode(string collection,int episode,DateTimeOffset until){
+        episodeHolds.AddOrUpdate((collection,episode),until,(_,prior)=>prior>until?prior:until);
+        ClearExpiredEpisodes(DateTimeOffset.UtcNow);
+    }
+    internal void ClearExpiredEpisodes(DateTimeOffset now){
+        foreach(var hold in episodeHolds)
+            if(hold.Value<=now)episodeHolds.TryRemove(hold);
+    }
     // A resumed, missing episode keeps the same queue slot. Only the verified
     // first P identifies the upload itself; the unsplit item stays its origin.
-    internal CreatorQueueItem BindSeriesParts(Store db,long user,CreatorQueueItem item,EpisodeSplit recipe,EpisodePart[] parts){
+    internal CreatorQueueItem BindSeriesParts(Store db,long user,CreatorQueueItem item,EpisodeSplit recipe,EpisodePart[] parts,
+        Guid? preparedToken=null){
         if(!Continuous||!ReferenceEquals(claiming,item)||item.Fresh==null||item.Revision!=null||
            item.ContinuousReview!=null||item.BatchGate!=null||item.Parts!=null||item.PartOrigins!=null||
            parts is not [{ } first,..]||!SameScope(db,user,DateTimeOffset.UtcNow)||!Includes(item)||
            db.SeriesSplitFor(user,item)!=recipe)throw Changed();
-        var prepared=item with{Fresh=null,File=first.File,Parts=parts,PartOrigins=[item]};
+        var live=SeriesPartRequest.For(db,user,item);
+        if(preparedToken is {} token&&live?.Token!=token)throw Changed();
+        preparedToken??=live?.Token;
+        var prepared=item with{Fresh=null,File=first.File,Parts=parts,PartOrigins=[item],PreparedSeriesToken=preparedToken};
         if(NativePartUpload.Issue(prepared,first.Sha256)!=null||
            !ReferenceEquals(Interlocked.CompareExchange(ref claiming,NativePartUpload.Freeze(prepared),item),item))throw Changed();
         return prepared;
@@ -47,21 +92,78 @@ internal sealed class NativeAutoSlot {
     void ReleaseUnsubmitted(Store db,long user,CreatorQueueItem item,DateTimeOffset now){
         item=Claimed(item);
         if(!Continuous||!SameScope(db,user,now)||!ReferenceEquals(claiming,item)||
-           !long.TryParse(item.Collection,out var id)||!HasCollection(id)||
+           !long.TryParse(item.Collection,out var id)||!CoversEpisode(id,item.Episode)||
            db.NativePosts(user).Any(p=>p.Collection==id&&p.Episode==item.Episode&&
               (p.Stage is "传输中" or "提交待核"||p.Aid<=0||p.Sha256==NativePartUpload.ReceiptDigest(item)&&
-               !(item.Revision is {FinalSubmission:true} previous&&p.Aid==previous.Aid&&
+               !(item.Revision is {} previous&&(previous.FinalSubmission||ConfirmedRepair(previous,p,p))&&p.Aid==previous.Aid&&
                  p.Bvid==previous.Bvid&&p.Title==previous.Title&&db.NativeReviews(user).Contains(previous))))||
            !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,item),item))throw Changed();
     }
-    internal void DeferQuota(Store db,long user,CreatorQueueItem item,DateTimeOffset now){
-        if(db.UploadQuotaUntil(user,now)==null)throw Changed();
+    // A frequency refusal may arrive before Take, during a transfer, or
+    // from the final POST. Leave any uncertain persistent receipt fenced.
+    internal void DeferFrequency(Store db,long user,DateTimeOffset now){
+        if(!Continuous||!SameScope(db,user,now)||db.SubmissionFrequencyUntil(user,now)==null)throw Changed();
+        var held=Volatile.Read(ref claiming);
+        if(held!=null&&(!long.TryParse(held.Collection,out var id)||!CoversEpisode(id,held.Episode)||
+           !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held)))throw Changed();
+        editUnavailable=null;
+    }
+    internal void DeferQuota(Store db,long user,CreatorQueueItem item,DateTimeOffset now,DateTimeOffset? refusedUntil=null){
+        // The UI may be dispatched across the instant the persisted gate
+        // expires. Require the same gate on disk before returning the claim.
+        if(db.UploadQuotaUntil(user,now)==null&&
+           (refusedUntil is not {} due||due>now||due<=DateTimeOffset.MinValue||
+            db.UploadQuotaUntil(user,due.AddTicks(-1))!=due))throw Changed();
+        // A parallel read can close the gate after transfer began, leaving
+        // the pre-submit reservation for independent directory recovery.
+        if(TryDeferReserved(db,user,item,now))return;
         ReleaseUnsubmitted(db,user,item,now);
     }
     internal void DeferSynopsis(Store db,long user,CreatorQueueItem item,DateTimeOffset now){
         ReleaseUnsubmitted(db,user,item,now);
         synopsisHolds[(item.Collection,item.Episode)]=now.AddMinutes(10);
         ClearExpiredSynopses(now);
+    }
+    internal void DeferEpisode(Store db,long user,CreatorQueueItem item,DateTimeOffset now,TimeSpan delay){
+        ReleaseUnsubmitted(db,user,item,now);
+        HoldEpisode(item.Collection,item.Episode,now+delay);
+    }
+    // Preparation runs before Take. Never consume another item's claim here.
+    internal void DeferPreparation(Store db,long user,CreatorQueueItem item,DateTimeOffset now,TimeSpan delay){
+        if(!Continuous||!SameScope(db,user,now)||!Includes(item)||Volatile.Read(ref claiming)!=null)throw Changed();
+        HoldEpisode(item.Collection,item.Episode,now+delay);
+    }
+    // Only end this in-memory turn. A pending POST has no safe retry deadline.
+    // A pre-submit reservation still requires independent directory recovery.
+    internal bool ReleaseStoppedClaim(Store db,long user,CreatorQueueItem item,SeriesPostingStopped stop){
+        if(!Continuous||user!=uid||stop.Uid!=uid||!long.TryParse(item.Collection,out var id)||
+           stop.Collection!=id||!db.HasSeriesStop(user,id))return false;
+        var held=Volatile.Read(ref claiming);
+        // In-place edits run before Take. A different claim must never
+        // be released, even when it belongs to the same collection.
+        if(held==null)return true;
+        if(!ReferenceEquals(held,item)&&!(held.PartOrigins is [var origin]&&ReferenceEquals(origin,item)))return false;
+        var saved=db.NativePosts(user).SingleOrDefault(p=>p.Collection==id&&p.Episode==held.Episode);
+        if(saved!=null&&!(saved is {Stage:"未提交，待复核" or "提交待核",Aid:0,Bvid:""}&&
+            saved.Title==held.Title&&saved.Sha256==NativePartUpload.ReceiptDigest(held))&&
+            !(held.Revision is {} prior&&saved.Aid==prior.Aid&&saved.Bvid==prior.Bvid&&saved.Title==prior.Title))return false;
+        if(!ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held))return false;
+        Interlocked.CompareExchange(ref editUnavailable,null,item);
+        return true;
+    }
+    internal bool TryDeferReserved(Store db,long user,CreatorQueueItem item,DateTimeOffset now){
+        var held=Volatile.Read(ref claiming);
+        if(!Continuous||held==null||!(ReferenceEquals(item,held)||
+           held.PartOrigins is [var origin]&&ReferenceEquals(origin,item))||
+           !SameScope(db,user,now)||!long.TryParse(held.Collection,out var id)||!CoversEpisode(id,held.Episode)||
+           NativePartUpload.ReceiptDigest(held) is not {Length:64} digest)return false;
+        var saved=db.NativePosts(user).SingleOrDefault(p=>p.Collection==id&&p.Episode==held.Episode);
+        if(saved is not {Stage:"提交待核" or "未提交，待复核",Aid:0,Bvid:""}||
+           saved.Title!=held.Title||saved.Sha256!=digest||saved.Updated==default||
+           !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held))return false;
+        Interlocked.CompareExchange(ref editUnavailable,null,item);
+        HoldEpisode(held.Collection,held.Episode,saved.Stage=="提交待核"?DateTimeOffset.MaxValue:now.AddMinutes(10));
+        return true;
     }
     // An unambiguous pre-submit interruption may release this in-memory turn.
     // The on-disk reservation stays in force until an independent account sync.
@@ -70,7 +172,8 @@ internal sealed class NativeAutoSlot {
         if(!Continuous||!ReferenceEquals(claiming,item)||!SameScope(db,user,now)||failure.Uid!=user||
            failure.Collection.ToString(CultureInfo.InvariantCulture)!=item.Collection||failure.Episode!=item.Episode||
            failure.Digest!=NativePartUpload.ReceiptDigest(item)||
-           !OwnerSnapshot().Any(x=>x.Collection==item.Collection&&x.Subject==failure.Subject))throw Changed();
+           !OwnerSnapshot().Any(x=>x.Collection==item.Collection&&x.Subject==failure.Subject)&&
+           !ApprovedSingleSplits.Any(x=>x.Collection==item.Collection&&x.Subject==failure.Subject&&x.Episode==item.Episode))throw Changed();
         if(failure.Reservation is not {} saved){
             ReleaseUnsubmitted(db,user,item,now);
             return;
@@ -82,16 +185,48 @@ internal sealed class NativeAutoSlot {
     }
     // Short-lived metadata failures are scoped to this run and this subject.
     // Keep the grant itself unchanged so unrelated ready episodes can proceed.
-    readonly System.Collections.Concurrent.ConcurrentDictionary<int,DateTimeOffset> deferredOrigins=new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<int,(DateTimeOffset Until,string Note)> deferredOrigins=new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<int,DateTimeOffset> verifiedOrigins=new();
     internal bool OriginReady(int subject,DateTimeOffset now)=>
-        !deferredOrigins.TryGetValue(subject,out var until)||until<=now;
-    internal void DeferOrigin(int subject,DateTimeOffset until){
-        if(!Continuous||subject<=0||!OwnerSnapshot().Any(s=>s.Subject==subject))throw Changed();
-        deferredOrigins[subject]=until;
+        !deferredOrigins.TryGetValue(subject,out var hold)||hold.Until<=now;
+    internal string? OriginHold(int subject,DateTimeOffset now)=>
+        deferredOrigins.TryGetValue(subject,out var hold)&&hold.Until>now?hold.Note:null;
+    internal bool VerifiedOrigin(int subject,DateTimeOffset now)=>verifiedOrigins.TryGetValue(subject,out var until)&&until>now;
+    bool OwnsSubject(int subject){
+        lock(ownersGate)return Continuous&&subject>0&&
+            (owners.Values.Any(s=>s.Subject==subject)||singleSplits.Any(s=>s.Subject==subject));
+    }
+    internal bool VerifyOrigin(int subject,JapanSeasonCandidate result,DateTimeOffset now){
+        if(!OwnsSubject(subject))throw Changed();
+        if(result.Id!=subject)throw new InvalidDataException("Bangumi 返回的条目与本集不匹配。");
+        // Country is a discovery filter. An exact Bangumi binding on
+        // an approved watchlist is allowed regardless of its origin tag.
+        if(result.Type is 2 or 6){
+            verifiedOrigins[subject]=now.AddHours(6);
+            deferredOrigins.TryRemove(subject,out _);
+            return true;
+        }
+        DeferOrigin(subject,DateTimeOffset.MaxValue,"Bangumi 条目类型不在自动出片范围内。");
+        return false;
+    }
+    internal void DeferOrigin(int subject,DateTimeOffset until,string note="Bangumi 条目尚未核实，等待定点重查。"){
+        if(!OwnsSubject(subject))throw Changed();
+        verifiedOrigins.TryRemove(subject,out _);
+        deferredOrigins[subject]=(until,note);
     }
     internal bool Continuous {get;}
     internal RunTailBuffer ReusableTail {get;}=new();
-    internal bool AllowCleanup {get;private init;}
+    internal SeriesPartBuffer PreparedSeries {get;}=new();
+    internal bool AllowCleanup {get;private set;}
+    // The cleanup choice belongs to this exact live run, never to a saved login.
+    internal Guid CleanupRevision {get;private set;}=Guid.NewGuid();
+    internal bool SetCleanup(Store db,long user,Guid expected,bool value){
+        if(!Continuous||user!=uid||CleanupRevision!=expected||!ValidAt(DateTimeOffset.UtcNow)||
+           value&&!SameScope(db,user,DateTimeOffset.UtcNow))return false;
+        AllowCleanup=value;
+        CleanupRevision=Guid.NewGuid();
+        return true;
+    }
     internal bool IncludesLocal=>Continuous||!newOnly;
     readonly Dictionary<long,NativePost> accepted=new();
     internal int Accepted {get{lock(accepted)return accepted.Count;}}
@@ -99,8 +234,23 @@ internal sealed class NativeAutoSlot {
     internal bool AcceptedHere(NativePost post){
         lock(accepted)return accepted.TryGetValue(post.Aid,out var saved)&&saved==post;
     }
+    // The immutable grant records acceptance. Independent collection work
+    // may advance only the stage and timestamp of that exact receipt.
+    internal static bool SameReceiptOrMembership(NativePost original,NativePost current){
+        static int Step(string stage)=>stage switch{
+            "已受理"=>1,"入集待核"=>2,"等待排序"=>3,"排序待核"=>4,"已公开入集并核序"=>5,_=>0
+        };
+        var from=Step(original.Stage);
+        return original==current||from>0&&Step(current.Stage)>from&&original.Aid>0&&current.Updated>=original.Updated&&
+            (current with{Stage=original.Stage,Updated=original.Updated})==original;
+    }
+    internal bool AcceptedWithMembership(NativePost post){
+        lock(accepted)return accepted.TryGetValue(post.Aid,out var saved)&&SameReceiptOrMembership(saved,post);
+    }
     internal bool OwnsClaim(CreatorQueueItem item){
-        var held=Volatile.Read(ref claiming);
+        return MatchesClaim(item,Volatile.Read(ref claiming))||ParallelClaimFor(item)!=null;
+    }
+    bool MatchesClaim(CreatorQueueItem item,CreatorQueueItem? held){
         return Continuous&&item.ContinuousReview?.Grant==this&&held!=null&&item.BatchGate==null&&
             (item.PartOrigins==null&&held.PartOrigins==null||
              item.PartOrigins is [var origin]&&held.PartOrigins is [var claimed]&&ReferenceEquals(origin,claimed))&&
@@ -110,22 +260,65 @@ internal sealed class NativeAutoSlot {
     internal NativeCategory? SelectedCategory=>category;
     Scope[] OwnerSnapshot(){lock(ownersGate)return [..owners.Values];}
     bool TryOwner(string show,out Scope row){lock(ownersGate)return owners.TryGetValue(show,out row!);}
-    internal int Count{get{lock(ownersGate)return owners.Count;}}
+    internal int Count{get{lock(ownersGate)return owners.Count+singleSplits.Count;}}
     internal IReadOnlySet<(string Show,int Subject,string Collection)> Approved=>OwnerSnapshot()
         .Select(x=>(x.Show,x.Subject,x.Collection)).ToHashSet();
     internal IReadOnlySet<string> Pending=>OwnerSnapshot().Where(x=>x.Collection=="").Select(x=>x.Show).ToHashSet();
     internal bool HasCollection(long id)=>id>0&&OwnerSnapshot().Any(x=>x.Collection==id.ToString(CultureInfo.InvariantCulture));
+    internal bool IsClaiming(long collection,int episode)=>
+        Covers(Volatile.Read(ref claiming),collection,episode)||Covers(Volatile.Read(ref parallelSeries)?.Item,collection,episode);
+    static bool Covers(CreatorQueueItem? item,long collection,int episode)=>item!=null&&
+        item.Collection==collection.ToString(CultureInfo.InvariantCulture)&&
+        (item.Episode==episode||item.PartOrigins?.Any(p=>p.Episode==episode)==true);
+    internal IReadOnlySet<EpisodeGrant> ApprovedSingleSplits{get{lock(ownersGate)return singleSplits.ToHashSet();}}
+    static EpisodeGrant SingleKey(NativeReview row){
+        var single=row.SingleSplit!;
+        return (single.Hold.Show,single.Hold.Subject,row.Collection.ToString(CultureInfo.InvariantCulture),row.Episode,row.Aid,single.Token);
+    }
+    static EpisodeGrant FreshKey(FreshSingleSplit row)=>
+        (row.Hold.Show,row.Hold.Subject,row.Collection,row.Raw.Episode,0,row.Token);
+    static HashSet<EpisodeGrant> ScopedEpisodes(Store db,long uid,bool maintenance=false)=>
+        db.SingleSplitRows(uid,maintenance).Select(SingleKey)
+            .Concat(db.FreshSplitRows(uid,maintenance).Select(FreshKey)).ToHashSet();
+    internal static IReadOnlySet<EpisodeGrant> PreviewSingleSplits(Store db,long uid)=>ScopedEpisodes(db,uid);
+    internal bool TracksFresh(FreshSingleSplit row){
+        lock(ownersGate)return Continuous&&row.Hold.Uid==uid&&singleSplits.Contains(FreshKey(row));
+    }
+    internal bool CoversFresh(LocalQueueEntry local)=>local.HeldSplit is {} held?
+        held.Matches(local)&&TracksFresh(held):TryOwner(local.Raw.Show,out var owner)&&
+        local.Subject==owner.Subject&&local.Collection.ToString(CultureInfo.InvariantCulture)==owner.Collection;
+    // Episode-level visibility is for observation, never for selecting an
+    // unrelated fresh video. New claims must match the saved review token.
+    internal bool CoversEpisode(long collection,int episode){
+        if(HasCollection(collection))return true;
+        lock(ownersGate)return singleSplits.Any(x=>x.Collection==collection.ToString(CultureInfo.InvariantCulture)&&x.Episode==episode);
+    }
+    internal bool AllowsReview(NativeReview row){
+        if(row.Uid!=uid)return false;
+        if(HasCollection(row.Collection))return true;
+        lock(ownersGate)return Continuous&&row.SingleSplit is {} single&&single.Matches(row)&&singleSplits.Contains(SingleKey(row));
+    }
+    internal bool TracksSelection(NativeReview row){
+        lock(ownersGate)return row.Uid==uid&&Continuous&&row.SingleSplit is {} single&&single.Identifies(row)&&
+            singleSplits.Contains(SingleKey(row));
+    }
+    // Scope for display only. This function cannot authorize a submission.
+    internal bool CoversPlan(NativePlannedEpisode row)=>Continuous&&ValidAt(DateTimeOffset.UtcNow)&&
+        (TryOwner(row.ShowId,out var owner)&&owner.Subject==row.Subject&&owner.Collection==row.Collection||
+         ApprovedSingleSplits.Any(x=>(row.Review||x.Aid==0)&&x.Show==row.ShowId&&x.Subject==row.Subject&&
+            x.Collection==row.Collection&&x.Episode==row.Episode));
     internal bool ValidAt(DateTimeOffset now)=>Volatile.Read(ref cancelled)==0&&now<expires;
     NativeAutoSlot(long user,Dictionary<string,Scope> allowed,(string,long) state,DateTimeOffset until,
-        NativeCategory? selected,bool fresh,bool continuous){
+        NativeCategory? selected,bool fresh,bool continuous,HashSet<EpisodeGrant> splits){
         uid=user;owners=allowed;generation=state;expires=until;category=selected;newOnly=fresh;Continuous=continuous;
+        singleSplits=splits;
     }
-    static Dictionary<string,Scope> Allowed(Store db,bool includeNew,long uid=0){
+    static Dictionary<string,Scope> Allowed(Store db,bool includeNew,long uid=0,bool maintenance=false){
         var flags=db.LibraryFlags();
         var subjects=uid>0?db.NativeSubjectsFor(uid):db.BoundSubjects();
         var holds=db.ReviewBlocks().Where(x=>x.Episode==0).Select(x=>x.Show).ToHashSet();
         var paused=db.Pauses().Where(p=>p.Paused).ToArray();
-        if(paused.Any(p=>p.Scope=="upload"||includeNew&&p.Scope=="preparation"))return new();
+        if(paused.Any(p=>p.Scope=="upload"&&!maintenance||includeNew&&p.Scope=="preparation"))return new();
         var shows=db.Shows();
         var groups=shows.ToLookup(s=>s.Season);
         var pending=includeNew?db.UnboundSeasons().Select(x=>x.Show).ToHashSet():[];
@@ -136,22 +329,45 @@ internal sealed class NativeAutoSlot {
     }
     internal static IReadOnlySet<(string Show,int Subject,string Collection)> Preview(Store db,long uid=0)=>
         Allowed(db,true,uid).Values.Select(x=>(x.Show,x.Subject,x.Collection)).ToHashSet();
+    internal bool MayPrepareLocal(Store db,long user,LocalQueueEntry task){
+        if(!Continuous||!CoversFresh(task)||!SameWorkflow(db,user,DateTimeOffset.UtcNow))return false;
+        var collection=task.Collection.ToString(CultureInfo.InvariantCulture);
+        return Allowed(db,true,user,maintenance:true).TryGetValue(task.Raw.Show,out var owner)&&
+            owner.Subject==task.Subject&&owner.Collection==collection||
+            db.FreshSplitRows(user,maintenance:true).Any(c=>c.Hold.Show==task.Raw.Show&&c.Hold.Subject==task.Subject&&
+                c.Collection==collection&&c.Raw.Episode==task.Raw.Episode);
+    }
     internal static NativeAutoSlot Arm(Store db,long uid,NativeCategory? category,bool newOnly,DateTimeOffset now,bool continuous=false,bool allowCleanup=false){
         var state=db.Control();
         if(continuous&&(state.Intent!="simulation"||db.Dispatch().Mode!=WorkMode.Prepare||!newOnly))
             throw new InvalidOperationException("全流程仅在准备队列运行时接续新成片。");
         var allowed=Allowed(db,continuous,uid);
-        if(uid<=0||allowed.Count==0||db.Control()!=state)
+        HashSet<EpisodeGrant> splits=continuous?ScopedEpisodes(db,uid):[];
+        if(uid<=0||allowed.Count+splits.Count==0||db.Control()!=state)
             throw new InvalidOperationException("未找到当前账号可用的 Bangumi 三开名单或队列代次已变化。");
-        return new(uid,allowed,state,continuous?DateTimeOffset.MaxValue:now.AddHours(4),category,newOnly,continuous){
+        return new(uid,allowed,state,continuous?DateTimeOffset.MaxValue:now.AddHours(4),category,newOnly,continuous,splits){
             AllowCleanup=continuous&&allowCleanup};
     }
     internal bool Includes(CreatorQueueItem item){
-        if(item.Collection==""||!SynopsisReady(item.Collection,item.Episode,DateTimeOffset.UtcNow))return false;
+        if(item.Collection==""||!SynopsisReady(item.Collection,item.Episode,DateTimeOffset.UtcNow)||
+           !EpisodeReady(item.Collection,item.Episode,DateTimeOffset.UtcNow))return false;
+        if(item.Fresh is {Local:{HeldSplit:not null} local} single)return OriginReady(single.Subject,DateTimeOffset.UtcNow)&&
+            item.BatchGate==null&&item.Revision==null&&item.Parts==null&&item.PartOrigins==null&&
+            single.ShowId==local.Raw.Show&&single.Subject==local.Subject&&item.Episode==local.Raw.Episode&&
+            item.Collection==local.HeldSplit.Collection&&single.Matches(item)&&CoversFresh(local);
         if(item.Fresh is {} proof)return OriginReady(proof.Subject,DateTimeOffset.UtcNow)&&
             (proof.Local==null||IncludesLocal)&&TryOwner(proof.ShowId,out var row)&&
             row.Subject==proof.Subject&&row.Collection==item.Collection&&proof.Matches(item);
-        if(!long.TryParse(item.Collection,out var id)||!HasCollection(id))return false;
+        if(item.HistoricalCandidate is {Target:var target} historical)return Continuous&&target.Uid==uid&&
+            OriginReady(target.Subject,DateTimeOffset.UtcNow)&&TryOwner(target.ShowId,out var bound)&&
+            bound.Subject==target.Subject&&bound.Collection==item.Collection&&item.Index is >850000000 and <900000000&&
+            item==historical.QueueItem(item.Index-850000000);
+        if(!long.TryParse(item.Collection,out var id))return false;
+        if(!HasCollection(id))return item.Revision is {SingleSplit:not null,PartList:not null} selected&&
+            selected.Collection==id&&selected.Episode==item.Episode&&selected.SubmittedTitle==item.Title&&AllowsReview(selected)&&
+            item.Parts is {Length:>0} parts&&item.HistoricalRepost==null&&item.LinkedGrant==null&&
+            NativePartUpload.Issue(item,selected.Digest)==null&&
+            System.Text.Json.JsonSerializer.Serialize(parts)==selected.PartList;
         if(item.Revision?.Restricted==true)return Continuous&&item.LinkedGrant==this&&
             item.Revision.CanSubmitLinked&&item.Revision.Uid==uid&&item.Revision.Collection==id&&item.Revision.Episode==item.Episode;
         return !newOnly||Continuous&&item.Revision is {CanSubmitRevision:true} prior&&prior.Uid==uid&&
@@ -159,29 +375,36 @@ internal sealed class NativeAutoSlot {
     }
     bool Active(Store db,long user,DateTimeOffset now)=>ValidAt(now)&&user==uid&&generation==db.Control()&&
         (!Continuous||db.Dispatch().Mode==WorkMode.Prepare);
-    internal bool SameScope(Store db,long user,DateTimeOffset now){
+    // A manual upload pause must still reject every new Take or publish.
+    // An existing full workflow may finish local preparation, exact readback
+    // and membership work for the very same bound account and series.
+    internal bool SameWorkflow(Store db,long user,DateTimeOffset now)=>CheckScope(db,user,now,Continuous);
+    internal bool SameScope(Store db,long user,DateTimeOffset now)=>CheckScope(db,user,now,false);
+    bool CheckScope(Store db,long user,DateTimeOffset now,bool maintenance){
         if(!Active(db,user,now))return false;
         if(Volatile.Read(ref scopeInvalidated)!=0)return false;
-        var current=Allowed(db,Continuous,uid);
+        var current=Allowed(db,Continuous,uid,maintenance);
         if(!Continuous){
             lock(ownersGate)return current.Count==owners.Count&&owners.All(x=>current.GetValueOrDefault(x.Key)==x.Value);
         }
 
-        // A global pause is an explicit stop for the whole workflow. Do not
-        // reinterpret it as a collection of harmless per-show revocations.
+        // A preparation stop invalidates the run. A paused submission lane
+        // cannot be used as evidence of a change in series ownership.
         var paused=db.Pauses().Where(p=>p.Paused).ToArray();
-        if(paused.Any(p=>p.Scope is "upload" or "preparation"))return false;
+        if(paused.Any(p=>p.Scope=="preparation"||!maintenance&&p.Scope=="upload"))return false;
         var shows=db.Shows();
         var byShow=shows.ToDictionary(x=>x.Id);
         var subjects=db.NativeSubjectsFor(uid);
         var flags=db.LibraryFlags();
         var seriesHolds=db.NativeSeriesHolds(uid);
+        var selected=seriesHolds.Length==0?[]:ScopedEpisodes(db,uid,maintenance);
         lock(ownersGate){
             // Additions and changed bindings are never admitted into an
             // already-issued grant, even if an unrelated show was revoked.
             if(current.Any(x=>!owners.TryGetValue(x.Key,out var saved)||saved!=x.Value))return false;
+            if(!selected.IsSubsetOf(singleSplits))return false;
             var removed=owners.Values.Where(x=>!current.ContainsKey(x.Show)).ToArray();
-            if(removed.Length==0)return true;
+            if(removed.Length==0&&selected.Count==singleSplits.Count)return true;
             foreach(var row in removed){
                 if(!byShow.TryGetValue(row.Show,out var show)||show.Season!=row.Collection||
                    db.BangumiFor(row.Show)!=row.Subject||subjects.GetValueOrDefault(row.Show)!=row.Subject||
@@ -195,7 +418,8 @@ internal sealed class NativeAutoSlot {
                 if(!explicitlyRevoked)return false;
             }
             foreach(var row in removed)owners.Remove(row.Show);
-            if(owners.Count==0){
+            singleSplits.IntersectWith(selected);
+            if(owners.Count+singleSplits.Count==0){
                 Interlocked.Exchange(ref scopeInvalidated,1);
                 return false;
             }
@@ -203,7 +427,7 @@ internal sealed class NativeAutoSlot {
         }
     }
     internal void DropStoppedShows(Store db,long user,DateTimeOffset now){
-        _=SameScope(db,user,now);
+        _=SameWorkflow(db,user,now);
     }
     // An explicitly authorized first-season transaction can change only its
     // own blank collection. No other new show, subject or collection can enter.
@@ -219,7 +443,7 @@ internal sealed class NativeAutoSlot {
         lock(ownersGate){
             if(!owners.TryGetValue(show,out var before)||before.Collection!=expected||
                owners.Values.Any(x=>x.Collection==collection.ToString(CultureInfo.InvariantCulture)))throw Changed();
-            var current=Allowed(db,true,uid);
+            var current=Allowed(db,true,uid,maintenance:true);
             var after=before with{Collection=collection.ToString(CultureInfo.InvariantCulture)};
             if(current.Count!=owners.Count||owners.Any(x=>current.GetValueOrDefault(x.Key)!=(x.Key==show?after:x.Value)))
                 throw Changed();
@@ -229,24 +453,54 @@ internal sealed class NativeAutoSlot {
     static InvalidDataException Changed()=>new("自动范围、分区、集号或授权已变化，本次不提交。");
     internal void Cancel(){
         Interlocked.Exchange(ref cancelled,1);
+        Volatile.Read(ref parallelSeries)?.Cancel();
         ReusableTail.Dispose();
+        PreparedSeries.Dispose();
     }
     internal void Take(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
+        if(item.HistoricalCandidate!=null||item.Revision?.WebOrigin!=null)throw new InvalidDataException("历史原稿不得领取普通新稿名额。");
+        TakeCore(db,user,item,selected,now);
+    }
+    internal void TakeHistoricalReplacement(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
+        if(!Continuous||item.HistoricalRepost is not {Inspection:{Code:"repost_allowed",WebOrigin:null}} source||
+           !NativeRepairPlan.HistoricalRepostReason(source.Target.Original))throw Changed();
+        TakeCore(db,user,item,selected,now);
+    }
+    internal void ReleaseHistoricalReplacement(CreatorQueueItem item){
+        if(item.HistoricalRepost!=null)Interlocked.CompareExchange(ref claiming,null,item);
+    }
+    void TakeCore(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
         if(db.UploadQuotaUntil(user,now) is {} due)throw new UploadQuotaWaitException(user,due);
         if(db.ManualUploadQueue(user).Any(x=>x.Removed&&x.Collection==item.Collection&&x.Episode==item.Episode))
             throw new InvalidOperationException("本集已由你移出上传队列，请先恢复后再投稿。");
         if(!SameScope(db,user,now)||!Includes(item)||!item.Enabled||item.Replacement||item.Review||item.HasReceipt||
+            item.Fresh?.Local?.HeldSplit is {} fresh&&(db.SeriesSplitFor(user,item)==null||
+                db.NativePosts(user).Any(p=>p.Collection==fresh.Hold.Collection&&p.Episode==item.Episode))||
+            Continuous&&item.Revision is {Split:not null,RestoredRemoval:false}&&!ReferenceEquals(editUnavailable,item)||
+            Continuous&&item.Revision is {} mode&&!db.CurrentRevisionMode(mode)||
+            item.Revision is {SingleSplit:not null} choice&&!HasCollection(choice.Collection)&&
+                (!db.SingleSplitAuthorized(user,choice)||!db.NativePosts(user).Any(p=>p.Aid==choice.Aid))||
             item.Upload!="pending"||item.Render!="done"||item.Throttled||item.RetryAt>now||
-            (category!=null?category!=selected:!selected.Animation)||
-            Interlocked.CompareExchange(ref claiming,item,null)!=null)throw Changed();
+           (category!=null?category!=selected:!selected.Animation))throw Changed();
+        lock(accepted){
+            if(!ValidAt(now)||parallelSeries is {} other&&(other.Committing||other.Conflicts(item))||
+               Interlocked.CompareExchange(ref claiming,item,null)!=null)throw Changed();
+        }
+        if(!ReferenceEquals(editUnavailable,item))editUnavailable=null;
         if(!Continuous)Cancel();
     }
     internal void Complete(Store db,NativePost post){
         if(!Continuous||!Active(db,post.Uid,DateTimeOffset.UtcNow)||claiming is not {} item||
             post.Aid<=0||post.Stage!="已受理"||post.Collection.ToString(CultureInfo.InvariantCulture)!=item.Collection||
             post.Title!=item.Title||post.Episode!=item.Episode||post.Sha256!=NativePartUpload.ReceiptDigest(item)||
-            !db.NativePosts(uid).Contains(post))throw new InvalidDataException("未核实本次受理凭据，停止接续。");
-        lock(accepted)if(!accepted.TryAdd(post.Aid,post))throw Changed();
-        claiming=null;
+            item.Fresh?.Local?.HeldSplit!=null||
+            !db.NativePosts(uid).Any(current=>SameReceiptOrMembership(post,current)))
+            throw new InvalidDataException("未核实本次受理凭据，停止接续。");
+        lock(accepted){
+            if(accepted.ContainsKey(post.Aid)||!ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,item),item))
+                throw Changed();
+            accepted.Add(post.Aid,post);
+            Interlocked.CompareExchange(ref editUnavailable,null,item);
+        }
     }
 }

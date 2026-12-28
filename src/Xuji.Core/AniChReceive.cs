@@ -24,7 +24,7 @@ public sealed partial class Store {
         string dest=plan.Output;
         progress?.Report($"正在下载 {title} 第 {episode} 话 · {line.Source} · {media.Host}");
         var source=await plan.Acquire(cache=>DirectMedia.DownloadAsync(media,cache,encoder,progress,token,guard,transport,programme:true),
-            guard,token,encoder).ConfigureAwait(false);
+            guard,token,encoder,p=>InspectManualPlayback(p,encoder,"AniCh",line.StableAdLine,title,(int)episode,token,progress)).ConfigureAwait(false);
         guard();
         var tails=Intakes().Where(x=>x.State=="ready").Select(x=>(x.Tail,x.TailHash)).Distinct().Take(2).ToArray();
         var chosen=await AutomaticTail.SelectAsync("",tails,encoder,token).ConfigureAwait(false);

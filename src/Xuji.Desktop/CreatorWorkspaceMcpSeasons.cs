@@ -67,6 +67,8 @@ public sealed partial class CreatorWorkspace
                 return Reply(false, "loginRequired", "请先登录并完整同步本人账号。");
             if (!string.Equals(DirectoryState(directory), "current", StringComparison.Ordinal))
                 return Reply(false, "stale", "本人账号目录不完整或已过期，请重新同步后再管理合集。");
+            if (!ReferenceEquals(activeClient.ObservedDirectory, directory))
+                return Reply(false, "stale", "已有更新的合集回读，定点同步完成后才能管理合集。");
 
             string currentVersion = DirectoryVersion(owner.Uid, directory);
             if (!string.Equals(expectedVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
@@ -83,7 +85,7 @@ public sealed partial class CreatorWorkspace
             await Run(async ct =>
             {
                 if (!ReferenceEquals(client, activeClient) || activeClient.Account?.Uid != owner.Uid ||
-                    !ReferenceEquals(activeClient.Directory, directory) ||
+                    !ReferenceEquals(activeClient.Directory, directory) || !ReferenceEquals(activeClient.ObservedDirectory, directory) ||
                     !string.Equals(DirectoryState(directory), "current", StringComparison.Ordinal) ||
                     !string.Equals(DirectoryVersion(owner.Uid, directory), expectedVersion, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("账号或目录在操作开始前已变化。");

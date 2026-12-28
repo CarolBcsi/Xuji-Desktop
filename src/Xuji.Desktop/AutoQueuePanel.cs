@@ -6,9 +6,37 @@ using Xuji.Core;
 
 namespace Xuji.Desktop;
 
-public sealed class AutoQueuePanel : UserControl {
+public sealed partial class AutoQueuePanel : UserControl {
+    internal static Window StandaloneWindow(){
+        var dialog=new Window{
+            Title="序集 · 自动排片",Width=615,Height=610,MinWidth=410,MinHeight=330,
+            Content=new ScrollViewer{
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                Content=new AutoQueuePanel{Margin=new Thickness(16)}
+            }
+        };
+        CreatorVisual.WindowStyle(dialog);
+        return dialog;
+    }
     public event Action<CreatorQueueItem?>? Picked;
     public CreatorQueueItem? Current { get; private set; }
+    CreatorQueueItem? claimedItem;
+    // A highlighted candidate remains editable while e.g. a quota hold is
+    // active. Pin it only while this submission owns it, including edit I/O
+    // before there is a transfer row in native_posts.
+    internal void SetClaimedItem(CreatorQueueItem item){
+        if(claimedItem!=null||!ReferenceEquals(Current,item))
+            throw new InvalidDataException("待投项目已变化，未领取。");
+        claimedItem=item;
+        try{UpdateQueueEditControls();PublishWorkflowSnapshot();}
+        catch{claimedItem=null;throw;}
+    }
+    internal void ReleaseClaimedItem(CreatorQueueItem item){
+        if(!ReferenceEquals(claimedItem,item))return;
+        claimedItem=null;
+        UpdateQueueEditControls();
+        PublishWorkflowSnapshot();
+    }
     NativeAutoSlot? scope;
     internal NativeAutoSlot? Scope {
         get=>scope;
@@ -48,15 +76,26 @@ public sealed class AutoQueuePanel : UserControl {
         }finally{bindingChoices=false;}
     }
     internal NativeQueuePlan? NativePlan {get;private set;}
+    internal Func<long,IReadOnlySet<long>>? DeferredEdits;
+    internal Func<NativeReview?>? TransmittingEdit;
+    internal static CreatorPick AvailableLane(CreatorPick pick,NativeReview? editing){
+        if(editing==null||pick.Next?.Revision==null)return pick;
+        var next=pick.Choices.FirstOrDefault(x=>x.Enabled&&x.Revision==null&&x.HistoricalCandidate==null&&
+            x.PartOrigins==null&&x.BatchGate==null&&x.ContinuousReview==null&&x.Collection!=editing.Collection.ToString());
+        if(next==null)return pick;
+        return pick with{Next=next,Kind=pick.KindsByIndex.GetValueOrDefault(next.Index,"新增"),
+            Basis="修订正在传输，先处理其他合集的普通稿。"};
+    }
+    NativeReview[] plannedEdits=[];
     internal LocalQueueEntry? NextLocal=>NativePlan?.Next(Priority,Ascending,Scope);
     internal readonly Button PrepareLocal=new(){Name="PrepareLocal",Visibility=Visibility.Collapsed,
         Content="仅出片，不投稿",Padding=new Thickness(10,5,10,5),HorizontalAlignment=HorizontalAlignment.Left};
     readonly TextBlock upcoming=Note("LocalNext"),list=Note("LocalQueueList");
     readonly Expander files=new(){Visibility=Visibility.Collapsed,Margin=new Thickness(0,6,0,4)};
-    readonly DataGrid uploadRows=new(){Name="AutomaticUploadOrder",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,
+    readonly DataGrid uploadRows=new(){Name="AutomaticUploadOrder",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,CanUserSortColumns=false,
         SelectionMode=DataGridSelectionMode.Single,SelectionUnit=DataGridSelectionUnit.FullRow,Height=185,Margin=new(0,5,0,3),
         HeadersVisibility=DataGridHeadersVisibility.Column,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal};
-    readonly DataGrid parkedRows=new(){Name="RemovedUploadOrder",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,
+    readonly DataGrid parkedRows=new(){Name="RemovedUploadOrder",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,CanUserSortColumns=false,
         SelectionMode=DataGridSelectionMode.Single,SelectionUnit=DataGridSelectionUnit.FullRow,Height=115,Margin=new(0,5,0,3),
         HeadersVisibility=DataGridHeadersVisibility.Column,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal};
     readonly DataGrid planRows=new(){Name="FullUploadPlan",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,
@@ -68,15 +107,46 @@ public sealed class AutoQueuePanel : UserControl {
         restoreToQueue=new(){Content="恢复到上传顺序",Padding=new(9,4,9,4)};
     readonly TextBlock queueEditHint=Note("UploadQueueEditHint");
     readonly StackPanel manualQueuePanel=new(){Visibility=Visibility.Collapsed};
-    sealed record QueueRow(CreatorQueueItem Item,string Show,int Episode,string BangumiCollection,string File);
+    sealed record QueueRow(CreatorQueueItem Item,string Show,int Episode,string BangumiCollection,string File,int Position=0){
+        internal string? SeriesAction{get;init;}
+        public string Action=>SeriesAction??(Item.Historical!=null?"编辑补档":Item.HistoricalRepost!=null?"另投补档":
+            Item.Revision!=null?"修订":Item.Replacement?"补档":Item.Parts is {Length:>1}?"分 P 投稿":
+            Item.Fresh?.Local?.Kind=="缺口"?"补缺集":"常规投稿");
+    }
     sealed record PlanRow(CreatorQueueItem Item,int Index,string Show,int Episode,string Collection,string Title,
         string State,string Stage,int? Sequence,int? RemovedSequence,string Reason,string PriorityReason,
-        string Source,string File,string Render,string Upload,bool Enabled,bool HasReceipt,bool Review,bool Active);
+        string Source,string File,string Render,string Upload,bool Enabled,bool HasReceipt,bool Review,bool Active){
+        public bool ScheduleOnly {get;init;}
+        public string DisplayEpisode=>Episode>0?Episode.ToString():"待定";
+        public string DisplayState=>Stage switch{
+            "已公开入集并核序"=>"已核序","已受理"=>"待审核","入集待核"=>"核对入集",
+            "等待排序"=>"待排序","排序待核"=>"核对排序","提交待核"=>"核对回执",
+            "本集暂缓" or "本集停投" or "稿件锁定" or "公开限流" or "审核中" or "传输中"=>Stage,
+            "核对编辑条件" or "编辑传输中" or "编辑待提交" or "编辑提交中" or "编辑已受理" or
+            "等待复查" or "等待播出" or "单集停投" or "整部停投" or "本次范围外" or
+            "来源暂停" or "来源待刷新" or "待补查来源" or "仅查集" or "原片已在库" or "下载待复查" or
+            "已公开入集" or "补档待下载" or "同集多稿" or "集号待核" or "合集待核" or "集数待核"=>Stage,
+            "已公开待入集"=>"公开待入集","编辑回执待核"=>"待核回执",
+            _=>LocalState(State)
+        };
+        public string DisplayDetail=>Stage is "已公开入集并核序" or "已受理"||Stage==CreatorQueueWorkflowStates.NotObserved||LocalState(Stage)==DisplayState?
+            DisplayState:DisplayState+"  ·  "+LocalState(Stage);
+    }
     PlanRow[] visiblePlanRows=[];
     QueueRow[] visibleQueueRows=[],visibleParkedRows=[];
+    WorkNames workNames=WorkNames.Empty;
     CreatorQueueIndex? workflowIndex;
     CreatorPick? workflowPick;
     NativePost[] workflowPosts=[];
+    // The local post stage is only a submission receipt. Keep the latest
+    // directory observation beside it so returned, locked and traffic-affected
+    // posts cannot be projected as ordinary "accepted" work.
+    Dictionary<long,(int State,string Reason)> workflowOnlineStates=[];
+    Dictionary<long,string> workflowReviewActions=[];
+    Dictionary<long,MissingReceiptDiagnostic> workflowMissing=[];
+    Dictionary<NativePost,DateTimeOffset> workflowRefusals=[];
+    HashSet<long> workflowRights=[];
+    Dictionary<(long Collection,int Episode),string> revisionReasons=[];
     CreatorQueueWorkflowItem? localActivity;
     CreatorQueueWorkflowSnapshot? recheckSnapshot;
     internal CreatorQueueWorkflowItem? LocalActivitySnapshot=>localActivity;
@@ -110,12 +180,16 @@ public sealed class AutoQueuePanel : UserControl {
     void ResetLocal(){
         recheckSnapshot=null;
         ClearChoices();
-        NativePlan=null;upcoming.Text=list.Text="";
+        NativePlan=null;plannedEdits=[];upcoming.Text=list.Text="";
+        seriesQueue=new();
         Current=null;CurrentKind="";RankingFailed=false;
         title.Text=meta.Text=basis.Text=excluded.Text="";
         PrepareLocal.Visibility=files.Visibility=Visibility.Collapsed;
+        workNames=WorkNames.Empty;
         visiblePlanRows=[];visibleQueueRows=[];visibleParkedRows=[];
-        workflowIndex=null;workflowPick=null;workflowPosts=[];localActivity=null;
+        workflowIndex=null;workflowPick=null;workflowPosts=[];workflowOnlineStates=[];workflowReviewActions=[];localActivity=null;
+        workflowMissing=[];workflowRefusals=[];workflowRights=[];
+        projectedPlan=[];findPlan.Clear();planScope.SelectedIndex=0;
         planRows.ItemsSource=uploadRows.ItemsSource=parkedRows.ItemsSource=null;
         planRows.Visibility=manualQueuePanel.Visibility=Visibility.Collapsed;
         PublishWorkflowSnapshot();
@@ -218,6 +292,17 @@ public sealed class AutoQueuePanel : UserControl {
         InvalidateDirectory();
         RetainPlanForRecheck(previous,previousRows,previousParked);
     }
+    // A completed submission only invalidates the rows that were just sent.
+    // Keep the verified account directory and rebuild the remaining plan so
+    // unrelated episodes can continue while the new receipt is checked.
+    internal Task BeginTargetedRecheck(){
+        if(closed||uid<=0||directory==null)return Task.CompletedTask;
+        requiresDirectory=false;
+        recheckSnapshot=null;
+        summary.Foreground=CreatorVisual.Muted;
+        summary.Text="正在定点核对新稿件回执，其余排片继续…";
+        return Reload();
+    }
     void RetainPlanForRecheck(CreatorQueueWorkflowSnapshot previous,PlanRow[] previousRows,QueueRow[] previousParked){
         if(closed||uid<=0||!previous.Available||previous.AccountUid!=uid)return;
         const string reason="账号目录待复核，保留上次计划；复核完成前不能执行或修改上传顺序。";
@@ -225,9 +310,9 @@ public sealed class AutoQueuePanel : UserControl {
             existing.Length==0?reason:existing+" · "+reason;
         var items=previous.Items.Select(item=>item with{
             ExecutionSequence=null,ControlKey=null,Active=false,Enabled=false,
-            State=item.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Transmitting
+            State=item.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Transmitting or CreatorQueueWorkflowStates.Editing
                 ?CreatorQueueWorkflowStates.Blocked:item.State,
-            Stage=item.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Transmitting
+            Stage=item.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Transmitting or CreatorQueueWorkflowStates.Editing
                 ?"accountRecheck":item.Stage,
             BlockingReason=AppendReason(item.BlockingReason)
         }).ToArray();
@@ -249,12 +334,13 @@ public sealed class AutoQueuePanel : UserControl {
             Reason=AppendReason(row.Reason)
         }).ToArray();
         visibleParkedRows=previousParked;
-        planRows.ItemsSource=visiblePlanRows;
+        SetPlanView(visiblePlanRows);
         planRows.Visibility=visiblePlanRows.Length==0?Visibility.Collapsed:Visibility.Visible;
         uploadRows.ItemsSource=visibleQueueRows;
         parkedRows.ItemsSource=visibleParkedRows;
         manualQueuePanel.Visibility=Visibility.Visible;
         queueEditHint.Text=summary.Text=reason;
+        ShowOrderView();
         UpdateQueueEditControls();
         PublishWorkflowSnapshot();
     }
@@ -267,6 +353,7 @@ public sealed class AutoQueuePanel : UserControl {
     }
     internal void EndSession(){
         closed=true;
+        edits.Clear();
         ranking?.Cancel();
         directory=null;Current=null;
         ResetLocal();Picked=null;
@@ -274,7 +361,9 @@ public sealed class AutoQueuePanel : UserControl {
     long uid;
     internal void SelectRevision(CreatorQueueItem item){
         ranking?.Cancel();
-        ResetLocal();
+        // Selecting a linked revision under the same continuous account does
+        // not invalidate the independently verified plan for other episodes.
+        if(Scope is not {Continuous:true}||uid!=item.Revision?.Uid||directory==null||workflowIndex==null)ResetLocal();
         Current=item;
         CurrentKind="补档";
         title.Text=item.Title;
@@ -325,31 +414,10 @@ public sealed class AutoQueuePanel : UserControl {
         priority.FontSize=episodeOrder.FontSize=13;
         breakdown.Content=excluded;
         files.Content=new ScrollViewer{MaxHeight=225,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=list};
-        UploadColumns(uploadRows);UploadColumns(parkedRows);
-        uploadRows.Columns[0].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-        parkedRows.Columns[0].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-        planRows.Columns.Add(new DataGridTextColumn{Header="作品",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Show)),Width=new DataGridLength(1,DataGridLengthUnitType.Star)});
-        planRows.Columns.Add(new DataGridTextColumn{Header="集",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Episode)),Width=48});
-        planRows.Columns.Add(new DataGridTextColumn{Header="投稿序号",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Sequence)),Width=68});
-        planRows.Columns.Add(new DataGridTextColumn{Header="移出序号",Binding=new System.Windows.Data.Binding(nameof(PlanRow.RemovedSequence)),Width=68});
-        planRows.Columns.Add(new DataGridTextColumn{Header="状态",Binding=new System.Windows.Data.Binding(nameof(PlanRow.State)),Width=105});
-        planRows.Columns.Add(new DataGridTextColumn{Header="阶段",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Stage)),Width=88});
-        planRows.Columns.Add(new DataGridTextColumn{Header="原因 / 下一步",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Reason)),Width=new DataGridLength(1.25,DataGridLengthUnitType.Star)});
-        planRows.Columns.Add(new DataGridTextColumn{Header="优先级依据",Binding=new System.Windows.Data.Binding(nameof(PlanRow.PriorityReason)),Width=150});
-        planRows.Columns.Add(new DataGridTextColumn{Header="原片",Binding=new System.Windows.Data.Binding(nameof(PlanRow.Source)),Width=175});
-        planRows.Columns.Add(new DataGridTextColumn{Header="成片",Binding=new System.Windows.Data.Binding(nameof(PlanRow.File)),Width=175});
-        planRows.IsReadOnly=true;
-        planRows.ToolTip="这是当前同步结果识别到的完整计划。只有状态为‘可上传’的项目进入下面的最终上传顺序；其余项目会在条件满足后自动转为可上传。";
-        manualQueuePanel.Children.Add(new TextBlock{Text="自动上传顺序 · 根据当前投稿名单、账号目录和本地成片核定。仅影响未开始项目；移出项目保留在下方，之后可恢复。",TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold});
-        manualQueuePanel.Children.Add(uploadRows);
-        manualQueuePanel.Children.Add(new WrapPanel{Children={moveUp,moveDown,removeFromQueue}});
-        manualQueuePanel.Children.Add(new TextBlock{Text="已移出（可恢复）",FontWeight=FontWeights.SemiBold,Margin=new(0,5,0,0)});
-        manualQueuePanel.Children.Add(parkedRows);
-        manualQueuePanel.Children.Add(restoreToQueue);
-        manualQueuePanel.Children.Add(queueEditHint);
+        BuildOrderView();
         Content=new StackPanel{Children={
             CreatorVisual.Heading("\uE8FD","排片与选集",refresh),
-            sorting,preferences,preferenceHint,choices,summary,planRows,manualQueuePanel,upcoming,PrepareLocal,files,title,meta,basis,Actions,breakdown
+            sorting,manualQueuePanel,preferences,preferenceHint,choices,summary,upcoming,PrepareLocal,files,title,meta,basis,Actions,breakdown
         }};
         Loaded+=async (_,_)=>{
             // WPF unloads a TabItem's content on every tab switch. Only a closed
@@ -402,9 +470,11 @@ public sealed class AutoQueuePanel : UserControl {
         Picked?.Invoke(null);
         try{
             var account=uid;
-            var (plan,total,pick,report,posts)=await Task.Run(async ()=>{
+            var deferred=DeferredEdits?.Invoke(account)??new HashSet<long>();
+            var (plan,total,pick,report,posts,causes,editing,names,series)=await Task.Run(async ()=>{
                 if(!File.Exists(RuntimePaths.Database))throw new InvalidDataException("未找到当前追番权限，暂停排片。");
                 using var db=new Store(RuntimePaths.Database);
+                var labels=WorkNames.Read(db,batch);
                 var receipts=account>0?db.NativePosts(account):[];
                 var rebuilt=NativeLibraryQueue.Build(db,batch,account,source.Token);
                 if(rebuilt.Pending.Length>0)
@@ -412,12 +482,14 @@ public sealed class AutoQueuePanel : UserControl {
                 var snapshot=rebuilt.Snapshot;
                 if(allowed!=null)snapshot=snapshot with{Queue=new(snapshot.Queue.Items.Select(x=>
                     allowed.Includes(x)?x:x with{Enabled=false}).ToArray())};
-                var aliases=NativeAlias.Index(db);
+                var aliases=NativeAlias.Index(db,batch);
                 var details=new List<string>();
                 var days=db.BangumiEntries().ToDictionary(x=>x.Id,x=>x.Weekday);
                 var owners=db.Shows().Where(x=>x.Season!="").ToLookup(x=>x.Season);
                 var controls=account>0?db.ManualUploadQueue(account):[];
                 var manualOrder=controls.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position,StringComparer.Ordinal);
+                foreach(var selectedSplit in snapshot.Queue.Items.Where(x=>x.Fresh?.Local?.HeldSplit!=null))
+                    manualOrder.TryAdd(selectedSplit.Collection+"/"+selectedSplit.Episode,int.MinValue);
                 var removed=controls.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(StringComparer.Ordinal);
                 var result=CreatorSelection.Pick(snapshot.Queue,snapshot.Titles.Plans,snapshot.Titles.History,
                     DateTimeOffset.Now,gaps,batch,source.Token,(item,plan)=>{
@@ -426,21 +498,59 @@ public sealed class AutoQueuePanel : UserControl {
                             var subject=db.BangumiFor(owners[item.Collection].Single().Id);
                             plan=CreatorDirectoryPlan.Evaluate(batch!,item,days.GetValueOrDefault(subject??0),aliases.GetValueOrDefault(item.Collection)??[]);
                         }
-                        details.Add($"#{item.Index} {item.Show} 第{item.Episode}集 · {plan.Action} {plan.Title}\n{plan.Message}");
+                        details.Add($"{labels.Resolve(item.Collection,item.Show,item.Title)} 第{item.Episode}集 · {plan.Action} {plan.Title}\n{plan.Message}");
                 },aliases,receipts,ascending,requested,manualOrder,removed,mode);
                 if(result.Next is {} candidate){
                     var latest=snapshot.ApplyLibrary(db).Queue.Items.Single(x=>x.Index==candidate.Index);
-                    if(!latest.Enabled||latest.Review)throw new InvalidDataException("排片期间权限发生变化，暂不选片。");
+                    bool scoped=!latest.Enabled&&allowed is {Continuous:true}&&candidate.Fresh?.Local is {} local&&
+                        allowed.CoversFresh(local)&&db.FreshSingleSplitAuthorized(account,local.Raw.Show,local.Subject,
+                            candidate.Collection,candidate.Episode);
+                    if(!latest.Enabled&&!scoped||latest.Review)throw new InvalidDataException("排片期间权限发生变化，暂不选片。");
                 }
-                return (rebuilt,snapshot.Queue,result,details,receipts);
+                var causes=new Dictionary<(long,int),string>();
+                var index=snapshot.Queue;
+                if(allowed is {Continuous:true}&&batch!=null){
+                    var revisions=db.ManagedRevisions(account,allowed,batch,causes);
+                    if(rebuilt.HistoricalEdits.Length!=0||rebuilt.HistoricalReposts.Length!=0){
+                        var occupied=revisions.Select(r=>(r.Collection,r.Episode)).ToHashSet();
+                        var history=rebuilt.HistoricalEdits.Concat(rebuilt.HistoricalReposts);
+                        revisions=[..revisions,..history.Where(r=>r.HistoricalCandidate!=null&&allowed.Includes(r)&&
+                            occupied.Add((r.Collection,r.Episode)))];
+                    }
+                    (index,result)=Store.MergeRevisions(index,result,revisions,mode,ascending,manualOrder,removed);
+                }
+                var editing=batch!=null&&allowed is {Continuous:true}?
+                    CreatorWorkspace.PlannedTrafficEdits(db,account,batch,allowed,deferred):[];
+                var splits=allowed is {Continuous:true}&&batch!=null?
+                    SeriesQueue.Build(db,account,allowed,ref result,source.Token,snapshot,manualOrder,requested==null):new SeriesQueue();
+                return (rebuilt,index,result,details,receipts,causes,editing,labels,splits);
             });
             if(closed||source.IsCancellationRequested)return;
+            if(allowed is {Continuous:true}&&requested==null){
+                series.ApplyResume(allowed);
+                var chosen=AvailableLane(ForegroundPick(series,series.Executable(pick),allowed),TransmittingEdit?.Invoke());
+                allowed.PreparedSeries.Retain(series.Ordered(pick.Choices));
+                pick=series.WithVisibleOrder(chosen,pick.Choices);
+            }
+            seriesQueue=series;
+            workNames=names;
             NativePlan=plan;
+            plannedEdits=editing;
             workflowPosts=posts;
+            revisionReasons=causes;
+            workflowOnlineStates=directory?.Videos
+                .GroupBy(x=>x.Aid).ToDictionary(x=>x.Key,x=>{var v=x.First();return (v.State,v.Reason);})??[];
+            using(var reviewDb=new Store(RuntimePaths.Database))
+                ObserveReceiptDetails(reviewDb,account,reviewDb.NativeReviews(account));
             ShowFullPlan(total,pick);
+            // The durable receipt is recorded before the caller increments
+            // this run's counter. Show it even while the next row is selected.
+            var accepted=posts.Count(p=>p.Stage=="已受理"&&p.Aid>0&&!workflowOnlineStates.ContainsKey(p.Aid)&&
+                !workflowMissing.ContainsKey(p.Aid));
             summary.Text=batch==null?"请在投稿工作台同步账号，按当前名单和下载目录重建队列。":
+                (accepted>0?$"已受理待回查 {accepted} 条  ·  ":"")+
                 $"按 {batch.Captured.ToLocalTime():HH:mm} 账号目录重排  ·  本地 {plan.Files} 集  ·  已有或在途 {plan.Occupied} 集\n"+
-                $"待出片 {plan.Pending.Length} 集  ·  需复核 {plan.Held} 集  ·  计划项目 {total.Items.Length} 集  ·  可投 {pick.Eligible} 集";
+                $"待出片 {plan.Pending.Length} 集  ·  需复核 {plan.Held} 集  ·  计划项目 {visiblePlanRows.Length} 集  ·  可投 {pick.Eligible} 集";
             if(NextLocal is {} local){
                 upcoming.Text="下一个本地任务  ·  "+local.Detail;
                 PrepareLocal.Visibility=Visibility.Visible;
@@ -495,13 +605,10 @@ public sealed class AutoQueuePanel : UserControl {
         if(Current!=null&&!closed)Picked?.Invoke(Current);
     }
 
-    static void UploadColumns(DataGrid grid){
-        foreach(var (header,path,width) in new[]{("作品",nameof(QueueRow.Show),2.2),("集",nameof(QueueRow.Episode),.45),
-                ("合集",nameof(QueueRow.BangumiCollection),.8),("本地素材",nameof(QueueRow.File),1.3)})
-            grid.Columns.Add(new DataGridTextColumn{Header=header,Binding=new System.Windows.Data.Binding(path),
-                Width=new DataGridLength(width,DataGridLengthUnitType.Star)});
-    }
-    QueueRow Display(CreatorQueueItem item)=>new(item,item.Show,item.Episode,item.Collection,Path.GetFileName(item.File));
+    string DisplayShow(string collection,string fallback,string title="")=>workNames.Resolve(collection,fallback,title);
+    QueueRow Display(CreatorQueueItem item)=>new(item,DisplayShow(item.Collection,item.Show,item.Title),item.Episode,item.Collection,Path.GetFileName(item.File)){
+        SeriesAction=seriesQueue.Waiting(item)?"待分 P":seriesQueue.Request(item)!=null?"分 P 投稿":null
+    };
     static string QueueKey(string collection,int episode)=>collection+"/"+episode;
     static string Leaf(string? path){
         if(string.IsNullOrWhiteSpace(path))return "";
@@ -532,17 +639,113 @@ public sealed class AutoQueuePanel : UserControl {
         "已公开入集并核序"=>(CreatorQueueWorkflowStates.Completed,"membershipVerified"),
         _=>(CreatorQueueWorkflowStates.Unknown,CreatorQueueWorkflowStates.NotObserved)
     };
+    void ObserveReceiptDetails(Store db,long account,IEnumerable<NativeReview> reviews){
+        workflowReviewActions=[];
+        workflowRights=[];
+        foreach(var row in reviews){
+            if(!workflowReviewActions.TryAdd(row.Aid,row.Action))continue;
+            if(row.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(row.Reason))
+                workflowRights.Add(row.Aid);
+        }
+        workflowRefusals=[];
+        workflowMissing=[];
+        if(account<=0||directory is not {} snapshot)return;
+        foreach(var post in workflowPosts)
+            if(post.Uid==account&&post is {Stage:"未提交，待复核",Aid:0,Bvid:""}&&
+                db.PartRefusalUntil(post) is {} due)workflowRefusals[post]=due;
+        if(!NativeRepairPlan.Complete(snapshot))return;
+        var missing=db.MissingReceiptDiagnostics(account).ToDictionary(r=>r.Aid);
+        if(missing.Count==0)return;
+        var bvids=snapshot.Videos.Select(v=>v.Bvid).ToHashSet(StringComparer.Ordinal);
+        var members=snapshot.Seasons.SelectMany(s=>s.Members).ToHashSet();
+        foreach(var post in workflowPosts){
+            if(post.Uid!=account||post.Aid<=0||post.Bvid.Length==0||post.Stage is "传输中" or "提交待核" or "未提交，待复核"||
+               workflowOnlineStates.ContainsKey(post.Aid)||bvids.Contains(post.Bvid)||members.Contains(post.Aid)||
+               !missing.TryGetValue(post.Aid,out var record)||record.Collection!=post.Collection||record.Episode!=post.Episode||
+               record.Checked is not {} at||at<post.Updated||record.Result is "Unseen" or "Present")continue;
+            workflowMissing[post.Aid]=record;
+        }
+    }
+    (string State,string Stage,string Reason) ObservedPostWorkflowState(NativePost post){
+        var baseState=PostWorkflowState(post);
+        if(!workflowOnlineStates.TryGetValue(post.Aid,out var online)){
+            if(workflowRefusals.TryGetValue(post,out var due))
+                return (baseState.State,post.Stage,$"申请上传地址时收到 HTTP 406，本集未提交。{due.ToLocalTime():MM-dd HH:mm:ss} 后复核本集，不能直接重投。其他集继续。");
+            if(post.Uid==uid&&workflowMissing.TryGetValue(post.Aid,out var missing)&&
+               missing.Collection==post.Collection&&missing.Episode==post.Episode&&missing.Checked>=post.Updated){
+                bool deleted=missing.Evidence is {Deleted:true,ArchiveState:-100};
+                bool hold=missing.Result=="Protected";
+                return (CreatorQueueWorkflowStates.Blocked,
+                    deleted?hold?"已删除·保留保护":"已删除·待复核":hold?"原稿受保护":"原稿待复核",
+                    missing.Message+(hold?"。本集暂不重投。":"。核对同集及回执后再排片。"));
+            }
+            return (baseState.State,post.Stage,PostProgress(post.Stage));
+        }
+        string action=workflowReviewActions.GetValueOrDefault(post.Aid,"");
+        if(online.State is -2 or -4&&action!=NativeReview.SexualHold&&workflowRights.Contains(post.Aid))
+            return (CreatorQueueWorkflowStates.Blocked,"权利限制","原稿详情确认版权限制或权利投诉，本集暂不重投。");
+        if(online.State is -2 or -4&&revisionReasons.TryGetValue((post.Collection,post.Episode),out var why)){
+            bool pending=why.StartsWith("待出片",StringComparison.Ordinal);
+            return (pending?CreatorQueueWorkflowStates.WaitingRender:CreatorQueueWorkflowStates.Blocked,
+                pending?("待出片 · "+action):"本集暂缓",why);
+        }
+        if(online.State is -2 or -4&&action is NativeReview.SexualHold or NativeReview.Stop||online.State==-2){
+            string stage=action switch{
+                NativeReview.SexualHold=>"停投·涉色情",
+                NativeReview.Stop=>"本集停投",
+                NativeReview.Repair=>"退回·补档",
+                NativeReview.First or NativeReview.Second or NativeReview.Final=>"退回·修订",
+                _=>"退回待复核"
+            };
+            string reason=stage switch{
+                "停投·涉色情"=>"平台退回且审核记录标记涉色情；本集保持停投，等待替换素材。",
+                "本集停投"=>"本集已达到退回停止条件，进入停投名单。",
+                "退回·补档"=>"公开稿件被退回，进入补档/修订流程。",
+                "退回·修订"=>"稿件被退回，按当前审核档位进入加长修订流程。",
+                _=>"平台已退回稿件，等待审核记录与补档策略核对。"
+            };
+            return (CreatorQueueWorkflowStates.Blocked,stage,reason);
+        }
+        if(online.State==-4)
+            return (CreatorQueueWorkflowStates.Blocked,"稿件锁定",action switch{
+                NativeReview.Repair=>"曾经公开，按短版补档核对原稿与素材。",
+                NativeReview.First or NativeReview.Second=>$"初审未通过，按{action}核对素材。",
+                _=>"等待平台返回与原稿一致的身份及状态。"
+            });
+        if(NativeReview.TrafficAffected(online.State,online.Reason))
+            return (CreatorQueueWorkflowStates.Blocked,"公开限流","公开稿件流量受影响，进入换源或修订核对。" );
+        if(online.State is -30 or -1 or -60 or -6)
+            return (CreatorQueueWorkflowStates.AwaitingReceipt,"审核中","平台仍在审核或转码，等待本集回执。" );
+        return (baseState.State,post.Stage,PostProgress(post.Stage));
+    }
+    static string PostProgress(string stage)=>stage switch{
+        "已公开入集并核序"=>"已公开，已加入合集并核对顺序。",
+        "已公开入集"=>"已加入合集，等待核对顺序。",
+        "入集待核"=>"正在确认本集是否已加入合集。",
+        "等待排序"=>"已加入合集，等待按集号排序。",
+        "排序待核"=>"正在核对合集中的集数顺序。",
+        "传输中"=>"正在上传视频。",
+        "已受理"=>"平台已受理，等待审核结果。",
+        "提交待核"=>"已发送投稿请求，正在核对平台回执。",
+        "未提交，待复核"=>UncertainPostReason,
+        _=>""
+    };
     static bool NeedsWorkflowReview(CreatorQueueWorkflowItem item)=>
-        item.Review||item.State is CreatorQueueWorkflowStates.Blocked or CreatorQueueWorkflowStates.Membership;
+        item.Review||item.State==CreatorQueueWorkflowStates.Membership||
+        item.State==CreatorQueueWorkflowStates.Blocked&&item.Stage is not ("整部停投" or "单集停投" or "本次范围外");
     const string UncertainPostReason="投稿结果尚未确认，需先复核；不能直接重投。";
     static bool IsObservedPostStage(string stage)=>stage is "传输中" or "提交待核" or "已受理" or
-        "入集待核" or "等待排序" or "排序待核" or "已公开入集并核序" or "未提交，待复核";
+        "入集待核" or "等待排序" or "排序待核" or "已公开入集并核序" or "未提交，待复核" or
+        "退回·补档" or "退回·修订" or "退回待复核" or "停投·涉色情" or "本集停投" or
+        "锁定待核" or "公开限流" or "审核中";
     void ShowFullPlan(CreatorQueueIndex index,CreatorPick pick){
         workflowIndex=index;workflowPick=pick;
-        var ready=pick.Choices.Select((x,n)=>(Key:QueueKey(x.Collection,x.Episode),Sequence:n+1))
+        var ready=pick.Choices.Where(x=>!seriesQueue.Waiting(x)).Select((x,n)=>(Key:QueueKey(x.Collection,x.Episode),Sequence:n+1))
             .ToDictionary(x=>x.Key,x=>x.Sequence,StringComparer.Ordinal);
         var parked=pick.ParkedChoices.Select((x,n)=>(Key:QueueKey(x.Collection,x.Episode),Sequence:n+1))
             .ToDictionary(x=>x.Key,x=>x.Sequence,StringComparer.Ordinal);
+        var revisionKeys=pick.Choices.Concat(pick.ParkedChoices).Where(x=>x.Revision!=null)
+            .Select(i=>QueueKey(i.Collection,i.Episode)).ToHashSet(StringComparer.Ordinal);
         var posts=workflowPosts.GroupBy(x=>QueueKey(x.Collection.ToString(),x.Episode),StringComparer.Ordinal)
             .ToDictionary(x=>x.Key,x=>x.OrderByDescending(p=>p.Updated).First(),StringComparer.Ordinal);
         visiblePlanRows=index.Items.Select(item=>{
@@ -551,32 +754,37 @@ public sealed class AutoQueuePanel : UserControl {
             var removedSequence=parked.GetValueOrDefault(key);
             var post=posts.GetValueOrDefault(key);
             string state,stage,reason=pick.ExcludedByIndex.GetValueOrDefault(item.Index,"");
-            if(post!=null){
-                var workflow=PostWorkflowState(post);state=workflow.State;stage=post.Stage;
-                reason=post.Stage is "入集待核" or "等待排序" or "排序待核"?"等待合集成员或集数顺序核验":
+            if(post!=null&&item.Revision==null){
+                var workflow=ObservedPostWorkflowState(post);state=workflow.State;stage=workflow.Stage;
+                reason=workflow.Reason.Length>0?workflow.Reason:post.Stage is "入集待核" or "等待排序" or "排序待核"?"等待合集成员或集数顺序核验":
                     post.Stage=="传输中"?"稿件正在传输":post.Stage=="提交待核"?"等待提交回执核对":
                     post.Stage=="未提交，待复核"?UncertainPostReason:reason;
             }
+            else if(removedSequence==0&&seriesQueue.Waiting(item)){
+                state="待分 P";stage=SeriesStage;reason=SeriesWait;
+            }
+            else if(sequence>0&&item.Fresh?.Local?.HeldSplit is {} single){
+                state="待分 P";stage="单集分 P";reason=EpisodeSplitEditor.Describe(single.Recipe).Trim()+" · 切分后合为一稿";
+            }
             else if(sequence>0){state="可上传";stage="就绪";reason="已进入最终上传顺序，可上移、下移或移出";}
-            else if(removedSequence>0){state="已移出";stage="暂停";reason="已移出最终上传顺序，可在下方恢复";}
+            else if(removedSequence>0){state="已移出";stage="暂停";reason="可在「已移出」中恢复到上传顺序";}
             else if(item.HasReceipt||item.Upload is "submitted" or "done" or "uploading")
-            {state="已有回执";stage=CreatorQueueWorkflowStates.NotObserved;reason="账号记录已有投稿或回执；具体平台状态未观察";}
+            {state="已有回执";stage=CreatorQueueWorkflowStates.NotObserved;reason="已有投稿记录，等待平台确认最新状态。";}
             else if(item.Review||item.Render=="blocked")
             {state="待复核";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"需要先完成复核或解除暂停":reason;}
             else if(!item.Enabled)
             {state="未纳入";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"追踪、下载、投稿开关或唯一映射未满足":reason;}
             else if(item.Render!="done"&&string.IsNullOrWhiteSpace(item.File))
-            {state="等待原片";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"本地原片未找到；下载是否已排入或正在执行未观察":reason;}
+            {state="等待原片";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"尚未找到本集原片，等待检查可用来源。":reason;}
             else if(item.Render!="done")
-            {state="待出片";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"成片尚未就绪；当前是否正在渲染未观察":reason;}
+            {state="待出片";stage=CreatorQueueWorkflowStates.NotObserved;reason=reason.Length==0?"尚未生成成片，等待出片。":reason;}
             else if(reason.Length>0){state="待处理";stage=CreatorQueueWorkflowStates.NotObserved;}
             else{state="待核对";stage=CreatorQueueWorkflowStates.NotObserved;reason="当前项目未进入可执行顺序，未找到具体阶段记录";}
-            return new PlanRow(item,item.Index,item.Show,item.Episode,item.Collection,item.Title,state,stage,
+            return new PlanRow(item,item.Index,DisplayShow(item.Collection,item.Show,item.Title),item.Episode,item.Collection,item.Title,state,stage,
                 sequence>0?sequence:null,removedSequence>0?removedSequence:null,reason,
                 pick.PriorityReasonsByIndex.GetValueOrDefault(item.Index,""),
-                Leaf(item.Fresh?.Local?.Raw.Path),Leaf(item.File),item.Render,item.Upload,item.Enabled,
-                item.HasReceipt,item.Review||post?.Stage=="未提交，待复核",post?.Stage=="传输中"||Scope!=null&&Current is {} active&&
-                    active.Collection==item.Collection&&active.Episode==item.Episode);
+                Leaf(item.Revision?.Input?.File??item.Fresh?.Local?.Raw.Path),Leaf(item.File),item.Render,item.Upload,item.Enabled,
+                item.HasReceipt,item.Review||post?.Stage=="未提交，待复核",post?.Stage=="传输中");
         }).ToArray();
         // The account index contains identified inventory and virtual schedule rows.
         // Local work that has not rendered yet, quality/permission holds, and a
@@ -584,21 +792,52 @@ public sealed class AutoQueuePanel : UserControl {
         // in this same table. Replace an index row for the same identity when a
         // concrete hold gives a more specific observed reason.
         var extras=new List<PlanRow>();
+        // Episode numbers repeat across collections. Keep all presentation
+        // rows in a separate range from executable revisions (900 million).
+        var used=index.Items.Select(i=>i.Index).ToHashSet();
+        int nextExtra=800_000_000;
+        int ExtraIndex(){while(!used.Add(nextExtra))nextExtra++;return nextExtra++;}
         var replace=new HashSet<string>(StringComparer.Ordinal);
         if(NativePlan is {} native){
+            var occupied=index.Items.Select(i=>QueueKey(i.Collection,i.Episode)).Concat(posts.Keys)
+                .Concat(native.Pending.Select(p=>QueueKey(p.Collection.ToString(),p.Raw.Episode)))
+                .Concat(native.Holds.Select(h=>QueueKey(h.Collection,h.Episode))).ToHashSet(StringComparer.Ordinal);
+            foreach(var row in native.Schedule){
+                if(!occupied.Add(QueueKey(row.Collection,row.Episode)))continue;
+                var plan=row.State==CreatorQueueWorkflowStates.WaitingDownload&&Scope!=null&&!Scope.CoversPlan(row)
+                    ?row with{State=CreatorQueueWorkflowStates.Blocked,Stage="本次范围外",Reason="该番剧未列入本次自动投稿名单。"}
+                    :row;
+                // This placeholder only backs the display grid. It is omitted
+                // from workflowIndex, all executable choices and reorder controls.
+                var upload=plan.State switch{
+                    CreatorQueueWorkflowStates.Completed=>"done",
+                    CreatorQueueWorkflowStates.Membership or CreatorQueueWorkflowStates.AwaitingReceipt=>"submitted",
+                    CreatorQueueWorkflowStates.Blocked=>"blocked",
+                    _=>"pending"
+                };
+                var render=upload is "done" or "submitted"?CreatorQueueWorkflowStates.NotObserved:"pending";
+                var synthetic=new CreatorQueueItem(ExtraIndex(),plan.Collection,plan.Show,plan.Episode,plan.Title,
+                    "",render,upload,false,plan.Review,false,false,null,false);
+                extras.Add(new PlanRow(synthetic,synthetic.Index,DisplayShow(plan.Collection,plan.Show,plan.Title),plan.Episode,
+                    plan.Collection,plan.Title,plan.State,plan.Stage,null,null,plan.Reason,"","","",
+                    render,upload,false,false,plan.Review,false){ScheduleOnly=true});
+            }
             foreach(var pending in native.Pending){
                 var key=QueueKey(pending.Collection.ToString(),pending.Raw.Episode);
+                if(revisionKeys.Contains(key))continue;
                 replace.Add(key);
-                var synthetic=new CreatorQueueItem(900000000+pending.Raw.Episode,pending.Collection.ToString(),pending.Name,
+                var synthetic=new CreatorQueueItem(ExtraIndex(),pending.Collection.ToString(),pending.Name,
                     pending.Raw.Episode,pending.Title,pending.Output,"pending","pending",false,false,false,false,null,true,[]);
                 extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,synthetic.Title,
-                    "待出片","本地原片",null,null,"成片尚未就绪；当前是否正在渲染未观察",
+                    "待出片","已排片待出片",null,null,"已找到原片，成片尚未就绪。",
                     pending.Kind=="缺口"?"缺口优先依据":"常规顺序 · 待出片",Leaf(pending.Raw.Path),Leaf(pending.Output),
                     "pending","pending",true,false,false,false));
             }
             foreach(var hold in native.Holds){
-                var key=QueueKey(hold.Collection,hold.Episode);replace.Add(key);
-                var synthetic=new CreatorQueueItem(800000000+hold.Episode,hold.Collection,hold.Show,hold.Episode,
+                var key=QueueKey(hold.Collection,hold.Episode);
+                if(revisionKeys.Contains(key))continue;
+                replace.Add(key);
+                var synthetic=new CreatorQueueItem(ExtraIndex(),hold.Collection,hold.Show,hold.Episode,
                     hold.Show+(hold.Episode>0?$" 第{hold.Episode}集":""),"","pending","pending",false,true,false,false,null,true,[]);
                 extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,synthetic.Title,
                     "待复核",hold.Stage,null,null,hold.Reason,"",hold.SourceFileName,"","pending","pending",
@@ -606,7 +845,7 @@ public sealed class AutoQueuePanel : UserControl {
             }
             foreach(var notice in native.Notices){
                 var key=QueueKey(notice.Collection,0);replace.Add(key);
-                var synthetic=new CreatorQueueItem(700000000+extras.Count,notice.Collection,notice.Show,0,notice.Show,
+                var synthetic=new CreatorQueueItem(ExtraIndex(),notice.Collection,notice.Show,0,notice.Show,
                     "","pending","pending",false,true,false,false,null,true,[]);
                 extras.Add(new(synthetic,synthetic.Index,synthetic.Show,0,synthetic.Collection,synthetic.Title,
                     "等待元数据",notice.Stage,null,null,notice.Reason,"","","","unknown","pending",
@@ -616,51 +855,56 @@ public sealed class AutoQueuePanel : UserControl {
         foreach(var post in workflowPosts){
             var collection=post.Collection.ToString();
             var key=QueueKey(collection,post.Episode);
+            if(revisionKeys.Contains(key)&&index.Items.Any(i=>MatchesPredecessor(i.Revision,post)))continue;
             replace.Add(key);
-            var mapped=PostWorkflowState(post);
-            var show=index.Items.FirstOrDefault(x=>x.Collection==collection)?.Show??collection;
-            var synthetic=new CreatorQueueItem(600000000+post.Episode,collection,show,post.Episode,
-                post.Title,"",post.Stage,post.Stage,false,false,false,false,null,true,[]);
-            var reason=post.Stage is "入集待核" or "等待排序" or "排序待核"
+            var mapped=ObservedPostWorkflowState(post);
+            var show=DisplayShow(collection,index.Items.FirstOrDefault(x=>x.Collection==collection)?.Show??"",post.Title);
+            var synthetic=new CreatorQueueItem(ExtraIndex(),collection,show,post.Episode,
+                post.Title,"",mapped.Stage,mapped.Stage,false,false,false,false,null,true,[]);
+            var reason=mapped.Reason.Length>0?mapped.Reason:post.Stage is "入集待核" or "等待排序" or "排序待核"
                 ?"等待合集成员或集数顺序核验":post.Stage=="传输中"?"稿件正在传输":
                 post.Stage=="提交待核"?"等待提交回执核对":post.Stage=="未提交，待复核"?UncertainPostReason:
-                "账号记录已有投稿或回执";
+                "已有投稿记录，等待平台更新状态。";
             extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,
-                synthetic.Title,mapped.State,post.Stage,null,null,reason,"","","",post.Stage,post.Stage,
-                false,true,post.Stage=="未提交，待复核",post.Stage=="传输中"));
+                synthetic.Title,mapped.State,mapped.Stage,null,null,reason,"","","",mapped.Stage,mapped.Stage,
+                false,true,mapped.State==CreatorQueueWorkflowStates.Blocked||post.Stage=="未提交，待复核",post.Stage=="传输中"));
         }
         visiblePlanRows=visiblePlanRows.Where(x=>!replace.Contains(QueueKey(x.Collection,x.Episode)))
-            .Concat(extras).OrderBy(x=>x.Show,StringComparer.Ordinal).ThenBy(x=>x.Episode).ToArray();
+            .Concat(extras)
+            .Select(x=>x with{Show=DisplayShow(x.Collection,x.Show,x.Title)})
+            .OrderBy(x=>x.Show,StringComparer.CurrentCulture).ThenBy(x=>x.Episode).ToArray();
         RefreshPlanRows();
     }
     void RefreshPlanRows(){
-        var ready=visibleQueueRows.Select((row,n)=>(Key:QueueKey(row.Item.Collection,row.Item.Episode),Sequence:n+1))
+        var ready=visibleQueueRows.Where(row=>!seriesQueue.Waiting(row.Item)).Select((row,n)=>(Key:QueueKey(row.Item.Collection,row.Item.Episode),Sequence:n+1))
             .ToDictionary(x=>x.Key,x=>x.Sequence,StringComparer.Ordinal);
         var parked=visibleParkedRows.Select((row,n)=>(Key:QueueKey(row.Item.Collection,row.Item.Episode),Sequence:n+1))
             .ToDictionary(x=>x.Key,x=>x.Sequence,StringComparer.Ordinal);
         visiblePlanRows=visiblePlanRows.Select(row=>{
             var key=QueueKey(row.Collection,row.Episode);
-            if(IsObservedPostStage(row.Stage))return row with{Sequence=null,RemovedSequence=null};
+            if(row.ScheduleOnly||IsObservedPostStage(row.Stage))return row with{Sequence=null,RemovedSequence=null};
             if(ready.TryGetValue(key,out int sequence))return row with{State="可上传",Stage="就绪",Sequence=sequence,
                 RemovedSequence=null,Reason="已进入最终上传顺序，可上移、下移或移出"};
             if(parked.TryGetValue(key,out int removed))return row with{State="已移出",Stage="暂停",Sequence=null,
-                RemovedSequence=removed,Reason="已移出最终上传顺序，可在下方恢复"};
+                RemovedSequence=removed,Reason="可在「已移出」中恢复到上传顺序"};
+            if(seriesQueue.Waiting(row.Item))return row with{State="待分 P",Stage=SeriesStage,Sequence=null,RemovedSequence=null,Reason=SeriesWait};
             return row with{Sequence=ready.GetValueOrDefault(key)>0?ready.GetValueOrDefault(key):null,
                 RemovedSequence=parked.GetValueOrDefault(key)>0?parked.GetValueOrDefault(key):null};
         }).ToArray();
-        planRows.ItemsSource=visiblePlanRows;
+        SetPlanView(visiblePlanRows);
         planRows.Visibility=visiblePlanRows.Length==0?Visibility.Collapsed:Visibility.Visible;
+        ShowOrderView();
     }
 
     void ShowManualQueue(CreatorPick pick){
         manualQueuePanel.Visibility=Visibility.Visible;
-        visibleQueueRows=pick.Choices.Select(Display).ToArray();
-        visibleParkedRows=pick.ParkedChoices.Select(Display).ToArray();
+        visibleQueueRows=Numbered(pick.Choices.Select(Display));
+        visibleParkedRows=Numbered(pick.ParkedChoices.Select(Display));
         uploadRows.ItemsSource=visibleQueueRows;
         parkedRows.ItemsSource=visibleParkedRows;
         queueEditHint.Text=pick.Choices.Length==0&&pick.ParkedChoices.Length==0
             ?"目前没有符合当前名单和本机成片条件的待上传项目。已停投、未绑定或已投稿项目不会出现在这里。"
-            :$"待上传 {pick.Choices.Length} 项 · 已移出 {pick.ParkedChoices.Length} 项。自动选择将遵循此顺序；新加入名单的本地项目排在已保存顺序之后。";
+            :"尚未开始的项目可调序，已移出的项目可恢复。新增项目排在已保存顺序之后。";
         RefreshPlanRows();
         UpdateQueueEditControls();
     }
@@ -693,10 +937,16 @@ public sealed class AutoQueuePanel : UserControl {
                 rows.Count(x=>x.State==CreatorQueueWorkflowStates.MetadataWait));
         }).ToArray();
     }
-    void PublishWorkflowSnapshot(){
+    static bool MatchesPredecessor(NativeReview? revision,NativePost post)=>
+        revision is {CanSubmitRevision:true}&&MatchesReviewIdentity(revision,post);
+    static bool MatchesReviewIdentity(NativeReview revision,NativePost post)=>
+        post.Aid>0&&post.Aid==revision.Aid&&post.Bvid==revision.Bvid&&
+        post.Uid==revision.Uid&&post.Collection==revision.Collection&&post.Episode==revision.Episode&&
+        post.Title==revision.Title&&post.Stage is "已受理" or "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核";
+    internal void PublishWorkflowSnapshot(){
         var now=DateTimeOffset.UtcNow;
         if(recheckSnapshot is {} retained&&!closed){
-            Volatile.Write(ref workflowSnapshot,retained with{CapturedAt=now,IsRanking=ranking!=null,
+            Volatile.Write(ref workflowSnapshot,DuringRefresh(retained) with{CapturedAt=now,IsRanking=ranking!=null,
                 RankingFailed=RankingFailed,State=RankingFailed?"排片失败，已保留上次完整计划":retained.State,
                 CurrentReason=RankingFailed?summary.Text:retained.CurrentReason});
             return;
@@ -714,11 +964,38 @@ public sealed class AutoQueuePanel : UserControl {
         };
         if(!available){Volatile.Write(ref workflowSnapshot,empty);return;}
 
+        // Refresh the small status maps from the current in-memory directory
+        // before projecting posts. This keeps the monitor consistent after a
+        // targeted receipt read without rebuilding the whole upload plan.
+        workflowOnlineStates=directory?.Videos
+            .GroupBy(x=>x.Aid).ToDictionary(x=>x.Key,x=>{var v=x.First();return (v.State,v.Reason);})??[];
+        Dictionary<long,NativeReview> reviews=[];
+        if(uid>0){
+            try{
+                using var reviewDb=new Store(RuntimePaths.Database);
+                reviews=reviewDb.NativeReviews(uid).ToDictionary(x=>x.Aid);
+                ObserveReceiptDetails(reviewDb,uid,reviews.Values);
+            }catch(Exception error)when(error is IOException or UnauthorizedAccessException or InvalidDataException or
+                Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException or FormatException){
+                // The journal error path itself publishes a snapshot while
+                // disarming. Never let projection failure interrupt shutdown
+                // or expose controls based on a previous receipt.
+                workflowReviewActions=[];
+                workflowMissing=[];workflowRights=[];workflowRefusals=[];
+                Volatile.Write(ref workflowSnapshot,empty with{
+                    AccountSynchronized=false,RankingFailed=true,State="本机回执暂不可读",
+                    CurrentKind="",CurrentEpisode=null,CurrentCollection=null,CurrentReason="回执未核实，暂停执行和名单修改。"});
+                return;
+            }
+        }
+        var candidates=workflowIndex!.Items.Where(i=>i.Revision!=null).ToDictionary(i=>i.Index,i=>i.Revision!);
+
         var rows=new Dictionary<(string Collection,int Episode),CreatorQueueWorkflowItem>();
         foreach(var row in visiblePlanRows){
             var item=row.Item;
             string state,stage;
-            if(row.Stage=="未提交，待复核"){state=CreatorQueueWorkflowStates.Unknown;stage=row.Stage;}
+            if(row.ScheduleOnly){state=row.State;stage=row.Stage;}
+            else if(row.Stage=="未提交，待复核"){state=CreatorQueueWorkflowStates.Unknown;stage=row.Stage;}
             else if(row.Stage=="传输中"){state=CreatorQueueWorkflowStates.Transmitting;stage="upload";}
             else if(row.Stage=="提交待核"){state=CreatorQueueWorkflowStates.AwaitingReceipt;stage="receipt";}
             else if(row.Stage=="已受理"){state=CreatorQueueWorkflowStates.AwaitingReceipt;stage="review";}
@@ -726,6 +1003,11 @@ public sealed class AutoQueuePanel : UserControl {
             {state=CreatorQueueWorkflowStates.Membership;stage=row.Stage;}
             else if(row.Stage=="已公开入集并核序")
             {state=CreatorQueueWorkflowStates.Completed;stage="membershipVerified";}
+            else if(row.Stage==SeriesStage){
+                bool active=RenderingSeries is {} job&&job.Item.Collection==row.Collection&&job.Item.Episode==row.Episode;
+                state=active?CreatorQueueWorkflowStates.Rendering:CreatorQueueWorkflowStates.WaitingRender;
+                stage=active?"gpuRender":SeriesStage;
+            }
             else if(row.Sequence is >0){state=CreatorQueueWorkflowStates.Ready;stage="ready";}
             else if(row.RemovedSequence is >0){state=CreatorQueueWorkflowStates.Parked;stage="removedFromQueue";}
             else if(row.Item.Upload=="uploading"){state=CreatorQueueWorkflowStates.Transmitting;stage=CreatorQueueWorkflowStates.NotObserved;}
@@ -741,20 +1023,20 @@ public sealed class AutoQueuePanel : UserControl {
             {state=CreatorQueueWorkflowStates.Blocked;stage=CreatorQueueWorkflowStates.NotObserved;}
             else{state=CreatorQueueWorkflowStates.Unknown;stage=CreatorQueueWorkflowStates.NotObserved;}
             var reason=row.Stage=="未提交，待复核"?UncertainPostReason:
-                state is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked?"":row.Reason;
+                state is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked or CreatorQueueWorkflowStates.Completed?"":row.Reason;
             var source=string.IsNullOrWhiteSpace(row.Source)?Leaf(item.Fresh?.Local?.Raw.Path):row.Source;
-            rows[(row.Collection,row.Episode)]=new(item.Index,row.Show,row.Episode,row.Collection,row.Title,state,stage,
+            rows[(row.Collection,row.Episode)]=new(item.Index,DisplayShow(row.Collection,row.Show),row.Episode,row.Collection,row.Title,state,stage,
                 row.Sequence,row.RemovedSequence,row.PriorityReason,reason,source,Leaf(row.File),row.Render,row.Upload,
-                row.Enabled,row.HasReceipt,row.Review||row.Stage=="未提交，待复核",row.Active);
+                row.Enabled,row.HasReceipt,row.Review||row.Stage=="未提交，待复核",row.Active||IsCurrentTask(item));
         }
         foreach(var pending in NativePlan!.Pending){
             var key=(pending.Collection.ToString(),pending.Raw.Episode);
             if(rows.TryGetValue(key,out var current)&&current.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked)continue;
-            var item=current??new CreatorQueueWorkflowItem(0,pending.Name,pending.Raw.Episode,key.Item1,pending.Title,
-                CreatorQueueWorkflowStates.WaitingRender,CreatorQueueWorkflowStates.NotObserved,null,null,"",
+            var item=current??new CreatorQueueWorkflowItem(0,DisplayShow(key.Item1,pending.Name),pending.Raw.Episode,key.Item1,pending.Title,
+                CreatorQueueWorkflowStates.WaitingRender,"已排片待出片",null,null,"",
                 "",Leaf(pending.Raw.Path),Leaf(pending.Output),"pending","pending",true,false,false,false);
-            rows[key]=item with{State=CreatorQueueWorkflowStates.WaitingRender,Stage=CreatorQueueWorkflowStates.NotObserved,
-                BlockingReason="原片已找到，成片尚未就绪；当前是否正在渲染未观察。",
+            rows[key]=item with{State=CreatorQueueWorkflowStates.WaitingRender,Stage="已排片待出片",
+                BlockingReason="已找到原片，成片尚未就绪。",
                 SourceFileName=Leaf(pending.Raw.Path),OutputFileName=Leaf(pending.Output),RenderState="pending",
                 UploadState="pending"};
         }
@@ -770,7 +1052,7 @@ public sealed class AutoQueuePanel : UserControl {
         foreach(var hold in NativePlan.Holds){
             var key=(hold.Collection,hold.Episode);
             if(rows.TryGetValue(key,out var current)&&current.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked)continue;
-            var item=current??new CreatorQueueWorkflowItem(0,hold.Show,hold.Episode,hold.Collection,
+            var item=current??new CreatorQueueWorkflowItem(0,DisplayShow(hold.Collection,hold.Show),hold.Episode,hold.Collection,
                 hold.Show+" 第"+hold.Episode+"集",CreatorQueueWorkflowStates.Blocked,hold.Stage,null,null,"",
                 hold.Reason,hold.SourceFileName,"","","pending",false,false,true,false);
             rows[key]=item with{State=CreatorQueueWorkflowStates.Blocked,Stage=hold.Stage,BlockingReason=hold.Reason,
@@ -778,23 +1060,27 @@ public sealed class AutoQueuePanel : UserControl {
         }
         foreach(var notice in NativePlan.Notices){
             var key=(notice.Collection,0);
-            rows[key]=new(0,notice.Show,0,notice.Collection,notice.Show,CreatorQueueWorkflowStates.MetadataWait,
+            rows[key]=new(rows.GetValueOrDefault(key)?.Index??0,DisplayShow(notice.Collection,notice.Show),0,notice.Collection,notice.Show,CreatorQueueWorkflowStates.MetadataWait,
                 "metadata",null,null,"",notice.Reason,"","","unknown","pending",false,false,true,false);
         }
         foreach(var post in workflowPosts){
             var key=(post.Collection.ToString(),post.Episode);
-            var mapped=PostWorkflowState(post);
-            bool uncertain=post.Stage=="未提交，待复核",observed=IsObservedPostStage(post.Stage);
+            var mapped=ObservedPostWorkflowState(post);
+            bool uncertain=post.Stage=="未提交，待复核";
             rows.TryGetValue(key,out var current);
-            rows[key]=current is null?new(0,key.Item1,post.Episode,key.Item1,post.Title,mapped.State,post.Stage,
-                null,null,"",uncertain?UncertainPostReason:"","","",CreatorQueueWorkflowStates.NotObserved,post.Stage,false,true,uncertain,
+            if(current is {State:CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked}&&
+               candidates.TryGetValue(current.Index,out var draft)&&MatchesPredecessor(draft,post)&&
+               reviews.GetValueOrDefault(post.Aid)==draft)continue;
+            rows[key]=current is null?new(0,DisplayShow(key.Item1,"",post.Title),post.Episode,key.Item1,post.Title,mapped.State,mapped.Stage,
+                null,null,"",mapped.Reason.Length>0?mapped.Reason:uncertain?UncertainPostReason:"","","",CreatorQueueWorkflowStates.NotObserved,mapped.Stage,false,true,uncertain||mapped.State==CreatorQueueWorkflowStates.Blocked,
                 post.Stage=="传输中"):
-                current with{Title=post.Title,State=mapped.State,Stage=post.Stage,UploadState=post.Stage,
-                    ExecutionSequence=observed?null:current.ExecutionSequence,
-                    RemovedSequence=observed?null:current.RemovedSequence,Enabled=uncertain?false:current.Enabled,
-                    Review=uncertain||current.Review,BlockingReason=uncertain?UncertainPostReason:current.BlockingReason,
+                current with{Title=post.Title,State=mapped.State,Stage=mapped.Stage,UploadState=mapped.Stage,
+                    ExecutionSequence=null,RemovedSequence=null,Enabled=false,
+                    Review=uncertain||mapped.State==CreatorQueueWorkflowStates.Blocked||current.Review,
+                    BlockingReason=mapped.State==CreatorQueueWorkflowStates.Completed?"":mapped.Reason.Length>0?mapped.Reason:uncertain?UncertainPostReason:current.BlockingReason,
                     Active=post.Stage=="传输中"||current.Active};
         }
+        ProjectEdits(rows,reviews);
         var items=rows.Values.OrderBy(x=>x.Show,StringComparer.Ordinal).ThenBy(x=>x.Episode)
             .ThenBy(x=>x.Collection,StringComparer.Ordinal).ToArray();
         var groups=BuildWorkflowGroups(items);
@@ -833,19 +1119,26 @@ public sealed class AutoQueuePanel : UserControl {
     void UpdateQueueEditControls(){
         var selected=(uploadRows.SelectedItem as QueueRow)?.Item;
         string block=QueueEditBlock();
-        bool active=Scope!=null&&selected!=null&&Current is {} current&&
-            selected.Collection==current.Collection&&selected.Episode==current.Episode;
-        moveUp.IsEnabled=removeFromQueue.IsEnabled=block.Length==0&&selected!=null&&!active;
-        moveDown.IsEnabled=block.Length==0&&selected!=null&&!active;
-        restoreToQueue.IsEnabled=block.Length==0&&parkedRows.SelectedItem is QueueRow;
-        if(active)queueEditHint.Text="当前领取或传输中的集固定不动；其他待上传项目可以调整。";
+        int at=uploadRows.SelectedIndex;
+        bool enabled=block.Length==0&&selected!=null&&!IsCurrentTask(selected);
+        bool Movable(int n)=>enabled&&n>=0&&n<uploadRows.Items.Count&&
+            uploadRows.Items[n] is QueueRow row&&!IsCurrentTask(row.Item);
+        removeFromQueue.IsEnabled=enabled;
+        moveUp.IsEnabled=Movable(at-1);
+        moveDown.IsEnabled=Movable(at+1);
+        restoreToQueue.IsEnabled=block.Length==0&&parkedRows.SelectedItem is QueueRow parked&&!IsCurrentTask(parked.Item);
+        if(selected!=null&&IsCurrentTask(selected))queueEditHint.Text="当前领取或传输中的集固定不动；其他待上传项目可以调整。";
     }
     async Task ReorderSelected(int delta){
         if(QueueEditBlock().Length>0||uploadRows.SelectedItem is not QueueRow selected)return;
         var rows=uploadRows.Items.Cast<QueueRow>().ToList();int at=rows.FindIndex(x=>x.Item.Collection==selected.Item.Collection&&x.Item.Episode==selected.Item.Episode);
         int next=at+delta;if(at<0||next<0||next>=rows.Count)return;
-        await MoveQueueItemAsync(CreatorQueueControlKey.For(selected.Item.Collection,selected.Item.Episode),
+        var result=await MoveQueueItemAsync(CreatorQueueControlKey.For(selected.Item.Collection,selected.Item.Episode),
             CreatorQueueControlKey.For(rows[next].Item.Collection,rows[next].Item.Episode),delta);
+        if(result.Ok&&next<visibleQueueRows.Length&&ReferenceEquals(visibleQueueRows[next].Item,selected.Item)){
+            uploadRows.SelectedIndex=next;
+            uploadRows.ScrollIntoView(visibleQueueRows[next]);
+        }
     }
     async Task ChangeQueueState(bool restore){
         var row=(restore?parkedRows.SelectedItem:uploadRows.SelectedItem) as QueueRow;
@@ -882,19 +1175,18 @@ public sealed class AutoQueuePanel : UserControl {
             var pending=uploadRows.Items.Cast<QueueRow>().Where(x=>x!=row).ToList();
             if(restore)pending.Add(row);
             db.SaveManualUploadQueueState(uid,pending.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),
-                row.Item.Collection,row.Item.Episode,!restore);
+                row.Item.Collection,row.Item.Episode,!restore,row.Item,Scope,directory);
             var parked=parkedRows.Items.Cast<QueueRow>().Where(x=>x!=row).ToList();
             if(!restore)parked.Add(row);
-            visibleQueueRows=pending.ToArray();visibleParkedRows=parked.ToArray();
+            visibleQueueRows=Numbered(pending);visibleParkedRows=Numbered(parked);
             uploadRows.ItemsSource=visibleQueueRows;parkedRows.ItemsSource=visibleParkedRows;
-            RefreshPlanRows();
-            queueEditHint.Text="已保存，下次领取任务时生效；当前任务保持不变。";
-            PublishWorkflowSnapshot();
+            ApplyQueueEdit();
+            queueEditHint.Text=$"已保存 · 待上传 {pending.Count} 项 · 已移出 {parked.Count} 项。已领取的任务保持不变。";
             return Task.FromResult(new CreatorQueueControlResult(true,restore?"restored":"parked",queueEditHint.Text));
         }catch(Exception ex)when(ex is InvalidOperationException or InvalidDataException or IOException){
             queueEditHint.Foreground=CreatorVisual.Danger;queueEditHint.Text="名单未更改："+ex.Message;
             return Task.FromResult(new CreatorQueueControlResult(false,"rejected",queueEditHint.Text));
-        }finally{queueEditBusy=false;UpdateQueueEditControls();}
+        }finally{queueEditBusy=false;UpdateQueueEditControls();PublishWorkflowSnapshot();}
     }
     internal CreatorQueueControlResult SetPriorityFromCommand(PriorityMode mode){
         if(!Enum.IsDefined(mode))return new(false,"invalid","投稿优先级无效。");
@@ -924,22 +1216,46 @@ public sealed class AutoQueuePanel : UserControl {
             return new(false,"failed","优先级未更改；本机资料库无法保存设置。");
         }
     }
-    bool IsCurrentTask(CreatorQueueItem item)=>Scope!=null&&Current is {} current&&
-        item.Collection==current.Collection&&item.Episode==current.Episode;
+    bool IsCurrentTask(CreatorQueueItem item)=>claimedItem is {} current&&
+        item.Collection==current.Collection&&item.Episode==current.Episode||
+        long.TryParse(item.Collection,out long collection)&&Scope?.IsClaiming(collection,item.Episode)==true;
+    void ApplyQueueEdit(){
+        seriesQueue.ManualOrderChanged();
+        RefreshPlanRows();
+        if(workflowPick is not {} old)return;
+        var pending=visibleQueueRows.Select(x=>x.Item).ToArray();
+        var next=claimedItem??(manualSelection&&Current!=null&&pending.Contains(Current)?Current:pending.FirstOrDefault(i=>!seriesQueue.Waiting(i)));
+        var kind=next==null?"":next.Revision!=null?"补档":old.KindsByIndex.GetValueOrDefault(next.Index,"新增");
+        var pick=old with{Choices=pending,ParkedChoices=visibleParkedRows.Select(x=>x.Item).ToArray(),
+            Eligible=pending.Count(i=>!seriesQueue.Waiting(i)),Next=next,Kind=kind};
+        workflowPick=pick;
+        Scope?.PreparedSeries.Retain(seriesQueue.Ordered(pending));
+        if(claimedItem!=null)return;
+        bool manual=manualSelection&&next!=null;
+        ClearChoices();
+        manualSelection=manual;
+        ShowChoices(pick,manual);
+        title.Text=choices.Visibility==Visibility.Visible?"":next?.Title??"";
+        if(ReferenceEquals(Current,next))return;
+        Current=next;
+        CurrentKind=kind;
+        meta.Text=next==null?"":$"第 {next.Episode} 集  ·  {kind}"+(next.Fresh?.Caption is {Length:>0} caption?$"  ·  {caption}":"");
+        basis.Text=next==null?"当前没有待投项目。":pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
+        Picked?.Invoke(next);
+    }
     Task<CreatorQueueControlResult> SaveQueueOrder(List<QueueRow> rows){
         queueEditBusy=true;UpdateQueueEditControls();
         PublishWorkflowSnapshot();
         try{
             using var db=new Store(RuntimePaths.Database);
-            var previous=uploadRows.Items.Cast<QueueRow>().Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray();
-            db.ReorderManualUploadQueue(uid,rows.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),previous);
-            visibleQueueRows=rows.ToArray();uploadRows.ItemsSource=visibleQueueRows;
-            RefreshPlanRows();queueEditHint.Text="顺序已保存，下次领取任务时生效；当前任务保持不变。";
-            PublishWorkflowSnapshot();
+            var previous=uploadRows.Items.Cast<QueueRow>().Select(x=>x.Item).ToArray();
+            db.ReorderManualUploadQueue(uid,rows.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),previous,Scope,directory);
+            visibleQueueRows=Numbered(rows);uploadRows.ItemsSource=visibleQueueRows;
+            ApplyQueueEdit();queueEditHint.Text="顺序已保存，下次领取任务时生效；当前任务保持不变。";
             return Task.FromResult(new CreatorQueueControlResult(true,"moved",queueEditHint.Text));
         }catch(Exception ex)when(ex is InvalidOperationException or InvalidDataException or IOException){
             queueEditHint.Foreground=CreatorVisual.Danger;queueEditHint.Text="顺序未更改："+ex.Message;
             return Task.FromResult(new CreatorQueueControlResult(false,"rejected",queueEditHint.Text));
-        }finally{queueEditBusy=false;UpdateQueueEditControls();}
+        }finally{queueEditBusy=false;UpdateQueueEditControls();PublishWorkflowSnapshot();}
     }
 }

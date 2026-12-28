@@ -94,6 +94,14 @@ static partial class Program {
         Console.WriteLine($"PASS {mode} edits={fake.Writes} {message}");
     }
     static async Task Main(string[] args){
+        if(args is ["--part-report",var name]){
+            ReplayPartOutlines(name);
+            return;
+        }
+        if(args is ["--part-outlines"]){
+            await RunPartOutlineTests();
+            return;
+        }
         if(args is ["--duplicates"]){
             await RunDuplicateTests();
             return;

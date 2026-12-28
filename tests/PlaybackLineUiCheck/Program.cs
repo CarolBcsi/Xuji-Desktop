@@ -109,6 +109,15 @@ static class Program {
         Check(db.SourceDownloadAllowed(mx)&&db.SourceDownloadAllowed("AniCh"),"运行时禁止切换双源");
         db.Stop();
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!db.SourceDownloadAllowed(primary[1])&&!db.SourceProviders().Single(p=>p.Id==primary[1]).Enabled,
+            "双源按钮不恢复人工关闭的稀饭");
+        screen.Close();
+        db.EnableSource(primary[1],true);
+        db.SetSourceDownload(primary[1],true);
+        screen=new MultiSourceWindow(false,true);
+        button=Find<Button>(screen,"OnlyPrimaryDownloads");
+        banner=Find<TextBlock>(screen,"ActiveDownloads");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var after=db.SourceProviders();
         Check(after.Where(p=>p.Enabled&&p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(primary)&&
             after.Take(2).Select(p=>p.Id).SequenceEqual(primary)&&after.All(p=>p.DownloadAllowed==primary.Contains(p.Id))&&
@@ -119,7 +128,7 @@ static class Program {
         using(var verify=new Store(RuntimePaths.Database))
             Check(verify.SourceProviders().SequenceEqual(after)&&!verify.SourceDownloadAllowed("AniCh"),"重开只允许两站");
         CaptureOrder(screen,dir,1030,650);
-        CaptureOrder(screen,dir,740,480);
+        CaptureOrder(screen,dir,760,520);
         screen.Close();
         db.EnableSource("AniCh",false);
         screen=new MultiSourceWindow(false,true);
@@ -135,13 +144,20 @@ static class Program {
         Check(db.SourceDownloadAllowed(mx)&&!db.SourceDownloadAllowed("AniCh"),"运行中不切换到三源");
         db.Stop();
         three.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!db.SourceDownloadAllowed("AniCh")&&!db.SourceProviders().Single(p=>p.Id=="AniCh").Enabled,
+            "三源按钮不恢复人工关闭的 AniCh");
+        screen.Close();
+        db.EnableSource("AniCh",true);
+        screen=new MultiSourceWindow(false,true);
+        three=Find<Button>(screen,"PrimaryAndAniChDownloads");
+        three.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         string[] triple=[..primary,"AniCh"];
         var configured=db.SourceProviders();
         Check(configured.Take(3).Select(p=>p.Id).SequenceEqual(triple)&&
             configured.Where(p=>p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(triple)&&
             triple.All(db.SourceDownloadAllowed)&&PlaybackLineBlocklist.Read().SequenceEqual(snapshot),
             "三源按钮启用并仅授权番薯、稀饭和 AniCh，保留黑名单");
-        Check(Find<TextBlock>(screen,"SourceStatus").Text.Contains("简中"),"应用三源时说明 AniCh 简中限制");
+        Check(Find<TextBlock>(screen,"SourceStatus").Text.Contains("简中"),"应用三源时说明 AniCh 简中优先");
         screen.Close();
         screen=new MultiSourceWindow(false,true);
         var active=Find<TextBlock>(screen,"ActiveDownloads").Text;
@@ -149,28 +165,46 @@ static class Program {
             ((SourceProvider[])Find<DataGrid>(screen,"SourceOrder").ItemsSource).SequenceEqual(configured),
             "重开后从保存设置回显三源顺序和授权");
         CaptureOrder(screen,dir,1030,650,"triple");
-        CaptureOrder(screen,dir,740,480,"triple");
+        CaptureOrder(screen,dir,760,520,"triple");
         Find<Button>(screen,"OnlyPrimaryDownloads").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(db.SourceProviders().Where(p=>p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(primary)&&
             !Find<TextBlock>(screen,"ActiveDownloads").Text.Contains("AniCh"),"可从三源一键切回原双源");
+        var all=Find<Button>(screen,"UseAllAdaptedSources");
+        Check(all.IsVisible&&all.Content is "启用全部适配来源（简中优先）","在来源顺序页直接选择全部适配来源");
+        all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(db.SourcePoolActive()&&Find<TextBlock>(screen,"ActiveDownloads").Text.Contains("全源")&&
+            db.SourceProviders().Where(p=>p.Enabled&&p.DownloadAllowed).Take(3).Select(x=>x.Id).SequenceEqual(triple)&&
+            PlaybackLineBlocklist.Read().SequenceEqual(snapshot),"全源开关优先三站并保留用户的黑名单");
+        CaptureOrder(screen,dir,760,520,"all");
+        Check(Find<Button>(screen,"InspectPlaybackLines") is {IsVisible:true,Content:"线路检测…"}&&
+            Find<Button>(screen,"EditPlaybackLines").IsVisible,"窄窗保留线路检测和黑名单入口");
+        var savedPool=db.SourceProviders();
+        all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!db.SourcePoolActive()&&db.SourceProviders().SequenceEqual(savedPool),"停止自动扩展不撤授权");
+        all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Find<Button>(screen,"OnlyPrimaryDownloads").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!db.SourcePoolActive()&&db.SourceProviders().Where(p=>p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(primary),
+            "双源按钮关闭全源模式");
         screen.Close();
         app.Shutdown();
     }
     static void CaptureOrder(Window window,string dir,int width,int height,string prefix="sources"){
+        if(RuntimePaths.TestDirectory==null)throw new InvalidOperationException("缺少隔离资料目录");
+        window.Width=width;window.Height=height;
+        if(!window.IsVisible){
+            window.Opacity=0;window.ShowActivated=false;window.ShowInTaskbar=false;window.Show();
+        }
         var root=(FrameworkElement)window.Content;
-        var rect=new Rect(0,0,width,height);
-        root.Measure(rect.Size);root.Arrange(rect);root.UpdateLayout();
+        root.UpdateLayout();
         root.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         root.UpdateLayout();
         var grid=Find<DataGrid>(root,"SourceOrder");
-        Console.WriteLine($"来源表格 {width}×{height} 高度 {grid.ActualHeight}");
-        var view=new DrawingVisual();
-        using(var drawing=view.RenderOpen()){
-            drawing.DrawRectangle(Brushes.White,null,rect);
-            drawing.DrawRectangle(new VisualBrush(root),null,rect);
-        }
-        var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
-        image.Render(view);
+        Check(grid.IsVisible&&grid.ActualHeight>=90&&grid.ActualHeight<height&&root.ActualWidth<=width+1,
+            $"来源表格 {width}×{height} 在实际窗口内显示，高度 {grid.ActualHeight:F0}");
+        // Render at the measured size. Scaling a VisualBrush to the requested
+        // rectangle can hide overflowing controls and distort text.
+        var image=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);
+        image.Render(root);
         var png=new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(image));
         using var output=File.Create(Path.Combine(dir,$"{prefix}-{width}.png"));

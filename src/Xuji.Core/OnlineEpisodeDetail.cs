@@ -229,13 +229,14 @@ public sealed partial class Store {
                 Exec("INSERT OR REPLACE INTO online_caption_map VALUES($0,$1,$2)",CurrentPack(hit).Revision,hit.Source,hit.Link);
             }
             token.ThrowIfCancellationRequested();
-            return saved;
+            var heading=ProgrammeHeading(html,hit.Title,offset);
+            return saved with{ProgrammeTotal=heading.Total,ProgrammeComplete=heading.Complete};
         });
     }
 
     EpisodeLine ChooseWatchLine(SourceCandidate hit,EpisodePack pack,EditionRule rule){
         var eligible=PlaybackLineBlocklist.Filter(pack).Lines.Select(line=>(line,mark:PlaybackMark(hit,line.Name)))
-            .Where(x=>rule.Accepts(x.mark)&&CanWatch(x.mark)).GroupBy(x=>WatchRank(x.mark))
+            .Where(x=>rule.Accepts(x.mark)&&CanStageLine(hit.Source,x.mark)).GroupBy(x=>InspectionRank(x.mark))
             .OrderBy(g=>g.Key).FirstOrDefault();
         // Overlapping releases need not publish on the same day. The per-episode
         // selection below reconciles their exact numbers, so no full set is required.

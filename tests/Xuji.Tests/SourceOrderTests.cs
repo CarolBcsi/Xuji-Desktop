@@ -1,6 +1,41 @@
+using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
 public static class SourceOrderTests {
+    static void LegacyOrder(string temp,Action<bool,string> test){
+        string path=Path.Combine(temp,Guid.NewGuid().ToString("N")+".db");
+        using(var seed=new Store(path))seed.EnableSource("AniCh",false);
+        using(var sql=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString())){
+            sql.Open();
+            using var command=sql.CreateCommand();
+            command.CommandText="""
+                UPDATE source_list SET rank=CASE WHEN id='FSDM' THEN 1 WHEN name='xfdmnext' THEN 2
+                    WHEN family='AnimeFlow' THEN rank+2 WHEN id='AniCh' THEN 6 ELSE 7 END;
+                INSERT INTO events(at,kind,detail) VALUES($now,'SOURCE_ORDER','旧默认顺序迁移 · 番薯动漫 → 稀饭动漫（xfdmnext）→ 其余 AnimeFlow → AniCh');
+                """;
+            command.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        }
+        using(var db=new Store(path)){
+            var preview=db.SourceProviders();
+            test(preview[2] is {Id:"AniCh",Enabled:false,DownloadAllowed:false}&&
+                db.MigrateSourcePriority()&&db.SourceProviders().SequenceEqual(preview)&&!db.MigrateSourcePriority(),
+                "上一版自动迁移的出厂顺序可更新，AniCh 手动停用保持不变");
+            for(int i=0;i<3;i++)db.MoveSource("AniCh",1);
+        }
+        using var reopened=new Store(path);
+        test(!reopened.MigrateSourcePriority()&&reopened.SourceProviders()[5] is {Id:"AniCh",Enabled:false},
+            "用户手排与旧出厂顺序完全一致也不可自动重排");
+        test(reopened.ApplyPreferredSourceOrder()&&reopened.SourceProviders()[2] is {Id:"AniCh",Enabled:false,DownloadAllowed:false}&&
+            !reopened.ApplyPreferredSourceOrder(),"手动恢复顺序不解除停用或增授下载权限");
+        reopened.UseAllAdaptedSources();
+        reopened.MoveSource("FSDM",1);
+        var grants=reopened.SourceProviders().ToDictionary(x=>x.Id,x=>(x.Enabled,x.DownloadAllowed));
+        test(reopened.SourcePoolActive()&&reopened.ApplyPreferredSourceOrder()&&
+            reopened.SourceProviders() is [{Id:"FSDM"},{Name:"xfdmnext"},{Id:"AniCh",Enabled:false},..]&&
+            reopened.SourceProviders().All(x=>grants[x.Id]==(x.Enabled,x.DownloadAllowed))&&!reopened.ApplyPreferredSourceOrder(),
+            "全源模式恢复按钮沿用相同前三位，保留原有授权与停用");
+    }
     public static void Examples(string directory,Action<bool,string> check){
         string Read(string file)=>File.ReadAllText(Path.Combine(directory,file));
         var work=Directory.CreateTempSubdirectory("xuji-examples-").FullName;
@@ -22,15 +57,20 @@ public static class SourceOrderTests {
         check(db.FeedObservations().Count==7&&db.SourceCandidates(show,1).Count(x=>x.Verdict=="冲突")==1,"多源样例 · 7 条观察及 1 条错季");
         var chosen=db.SourceRoutes(show,1);
         check(chosen.Select(x=>(x.Episode,x.Source,x.Alternatives)).SequenceEqual([(1,first,0),(2,"FSDM",2),(3,"FSDM",1),(4,"AniCh",0)]),
-            "多源样例 · 番薯动漫优先，原站缺集回退 AnimeFlow、AniCh");
+            "多源样例 · 番薯优先，首集由样例源、第 4 集由 AniCh 补齐");
+        check(db.SourceOptions(show,1).Where(r=>r.Episode==2).Select(r=>r.Source).SequenceEqual(["FSDM","AniCh",first]),
+            "多源样例 · 无稀饭候选时 AniCh 排在其他 AnimeFlow 之前");
         db.PinSource(show,1,"FSDM");
         check(db.SourceRoutes(show,1).Select(x=>x.Episode).SequenceEqual([2,3]),"多源样例 · 固定来源不跨源补集");
         db.PinSource(show,1,"");
         int flowPosition=Array.FindIndex(db.SourceProviders(),p=>p.Id==first);
         for(int i=0;i<flowPosition;i++)db.MoveSource("FSDM",1);
-        check(db.SourceRoutes(show,1)[1].Source==first,"多源样例 · 用户排序即时生效");
+        check(db.SourceRoutes(show,1)[1].Source=="AniCh","多源样例 · 番薯后移，AniCh 接替同集");
+        for(int i=Array.FindIndex(db.SourceProviders(),p=>p.Id==first);i>0;i--)db.MoveSource(first,-1);
+        check(db.SourceRoutes(show,1)[1].Source==first,"多源样例 · 用户将样例源置顶时即时生效");
         check(db.ApplyPreferredSourceOrder()&&db.SourceRoutes(show,1)[1].Source=="FSDM"&&
-            !db.ApplyPreferredSourceOrder(),"多源样例 · 一键恢复番薯优先，重复应用无变化");
+            db.SourceOptions(show,1).Where(r=>r.Episode==2).Select(r=>r.Source).SequenceEqual(["FSDM","AniCh",first])&&
+            !db.ApplyPreferredSourceOrder(),"多源样例 · 一键恢复番薯及 AniCh 顺序，重复应用无变化");
         db.EnableSource("AniCh",false);
         check(db.SourceRoutes(show,1).Length==3&&db.Intakes().Count==0&&db.Submissions().Count==0&&db.Control().Intent=="stopped",
             "多源样例 · 停用后无第 4 集且无下载投稿");
@@ -62,15 +102,23 @@ public static class SourceOrderTests {
             try{action();return false;}catch(InvalidOperationException){return true;}
         }
         void Test(bool ok,string name)=>check(ok,"多源追番 · "+name);
+        LegacyOrder(temp,Test);
         var path=Path.Combine(temp,Guid.NewGuid().ToString("N")+".db");
         var rss=Rss("星云","one",1,2);
         using(var db=new Store(path)){
             db.UpsertLibraryShow(show,"星云","星云",["星群"],"");
             var sources=db.SourceProviders();
-            Test(sources[0].Id==original&&sources[1].Name=="xfdmnext"&&sources[^1].Id==spare&&
-                sources[1..^1].Where(x=>x.Name!="xfdmnext").Select(x=>x.Name)
-                    .SequenceEqual(AnimeFlowProfiles.KnownNames.Where(n=>n!="xfdmnext")),
-                "默认顺序为番薯动漫、稀饭动漫、其余 AnimeFlow、AniCh");
+            var media=sources.Where(x=>x.SupportsDownload).ToArray();
+            Test(media[0].Id==original&&media[1].Name=="xfdmnext"&&media[2].Id==spare&&
+                media[3..].All(x=>x.Family=="AnimeFlow")&&media[3..].Select(x=>x.Name)
+                    .SequenceEqual(AnimeFlowProfiles.KnownNames.Where(n=>n!="xfdmnext"))&&
+                sources.Select(x=>x.Rank).SequenceEqual(Enumerable.Range(1,sources.Length)),
+                "默认顺序为番薯动漫、稀饭动漫、AniCh、其余 AnimeFlow");
+            Test(sources.Where(x=>!x.SupportsDownload).Select(x=>x.Id).SequenceEqual(["Mikan"])&&
+                sources.Where(x=>x.DownloadAllowed).Select(x=>x.Id).SequenceEqual([original,media[1].Id]),
+                "蜜柑仅查集，来源顺序不授予 AniCh 或其他站点下载权限");
+            Test(db.MigrateSourcePriority()&&!db.MigrateSourcePriority()&&db.SourceProviders().SequenceEqual(sources)&&
+                !db.ApplyPreferredSourceOrder(),"旧出厂顺序读写一致，迁移与排序按钮可重复应用");
             string[] samples=[
                 """<div class="video anim"><a href="/view/1"></a><div></div><div>星云</div></div>""",
                 """<div id="cata_video_list"><div><div><div><div></div><div><h5><a href="/view/1">星云</a></h5></div></div></div></div></div>""",
@@ -79,7 +127,7 @@ public static class SourceOrderTests {
             ];
             var layouts=new Dictionary<string,string>{
                 ["七色动漫"]=samples[0],["AGE动漫"]=samples[1],["girigiri愛動漫"]=samples[2],["xfdmnext"]=samples[3]};
-            foreach(var p in sources[1..^1]){
+            foreach(var p in sources.Where(p=>p.Family=="AnimeFlow")){
                 db.ImportSourcePage(p.Id,show,3,layouts[p.Name]);
                 Test(db.SourceCandidates(show,3).Single(x=>x.Source==p.Id).Verdict=="待确认","内置响应解析："+p.Name);
             }
@@ -133,7 +181,12 @@ public static class SourceOrderTests {
             var chosen=db.SourceCandidates(show,1).Single(x=>x.Source==flow.Id);
             db.ImportSourceEpisodes(chosen,Rss("星群","three",2),true);
             db.ImportAnimeProfiles(rule);
-            Test(db.SourceRoutes(show,1)[1] is {Alternatives:2,Provider:"样例源"},"相同规则重导保留已核准分集且优先于备选");
+            Test(db.SourceOptions(show,1).Where(r=>r.Episode==2).Select(r=>r.Source).SequenceEqual([spare,flow.Id,original]),
+                "重导保留已核准分集，新增规则不越过 AniCh 和已保存的手排");
+            for(int i=flow.Rank;i>1;i--)db.MoveSource(flow.Id,-1);
+            db.ImportAnimeProfiles(rule);
+            Test(db.SourceRoutes(show,1)[1] is {Alternatives:2,Provider:"样例源"}&&!db.MigrateSourcePriority(),
+                "用户置顶规则后重导保留手排、已核准分集和其余两项候选");
             db.StartDrill();
             Test(Denied(()=>db.MoveSource(spare,1))&&Denied(()=>db.EnableSource(original,false))&&
                 Denied(()=>db.PinSource(show,1,spare))&&Denied(()=>db.BindSource(chosen,false))&&

@@ -8,6 +8,7 @@ namespace Xuji.Core;
 internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0) {
     internal string Where=>Stage+(Subject>0?$" · Bangumi {Subject}":"")+(Episode>0?$" · 第 {Episode} 集":"");
     internal string Code(Exception error)=>error switch{
+        _ when NativeCreator.VerificationRequired(error)=>"verificationWait",
         NativeTransferException transfer=>transfer.DiagnosticCode,
         SqliteException db=>$"SQLite {db.SqliteErrorCode}/{db.SqliteExtendedErrorCode}",
         System.Net.Sockets.SocketException socket=>$"Socket {socket.SocketErrorCode} ({socket.NativeErrorCode})",
@@ -17,6 +18,8 @@ internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0
         _=>error.GetType().Name
     };
     internal string Explain(Exception error){
+        if(NativeCreator.VerificationRequired(error))return $"平台验证或限流（{NativeCreator.ResponseCode(error)}），稍后自动核对";
+        if(MemberTitleIssue.Explain(error) is {} reason)return reason;
         if(error is NativeTransferException transfer)return transfer.SafeReason;
         if(NativeCreator.ResponseCode(error) is {} response)return $"平台返回 {response}";
         if(error is ArchiveRefreshRequiredException {Explanation.Length:>0} changed)return changed.Explanation;
@@ -67,8 +70,14 @@ internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0
 }
 public sealed partial class Store {
     internal void NoteFocusedFallback(string reason)=>Event("NATIVE_FOCUSED_REFRESH",reason);
-    internal void NoteFocusedRead(int checkedPosts,int pending,int groups,int uploading)=>
-        Event("NATIVE_FOCUSED_READ",$"{(uploading>0?$"上传 E{uploading} 时":"排片时")}核对稿件 {checkedPosts} · 待显示 {pending} · 合集 {groups}");
+    internal void NoteDirectoryChanges(string summary)=>Event("NATIVE_DIRECTORY_CHANGES",summary);
+    internal void NoteFocusedRead(int checkedPosts,int pending,int groups,int uploading,
+        IReadOnlyDictionary<long,PendingReadReason>? reasons=null){
+        var suffix=reasons is {Count:>0}?" · "+string.Join(" · ",reasons.Take(8).Select(x=>$"AID {x.Key} {x.Value}")):"";
+        Event("NATIVE_FOCUSED_READ",$"{(uploading>0?$"上传 E{uploading} 时":"排片时")}核对稿件 {checkedPosts} · 待显示 {pending} · 合集 {groups}"+suffix);
+    }
+    internal void NoteRenderOrigin(LocalQueueEntry task,string reason)=>
+        Event("NATIVE_ORIGIN_DEFERRED",$"Bangumi {task.Subject} · {task.Collection} E{task.Raw.Episode} · {reason}");
     internal void NoteReviewPreparation(NativeReview row,string state){
         string identity=$"{row.Collection} E{row.Episode} · AID {row.Aid} · {row.Action} · ";
         string detail=identity+state;

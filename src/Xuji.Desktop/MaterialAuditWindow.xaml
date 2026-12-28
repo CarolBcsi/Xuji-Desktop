@@ -14,8 +14,8 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*" MinHeight="88"/>
-            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*" MinHeight="88"/>
+            <RowDefinition Height="*" MinHeight="68" MaxHeight="130"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel>
@@ -27,9 +27,11 @@
         <Border Grid.Row="1" Background="#F5F7FB" CornerRadius="10" Padding="12,8" Margin="0,8,0,6">
             <StackPanel>
                 <TextBlock x:Name="Summary" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock x:Name="Notice" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="13" Foreground="#586982"
-                           AutomationProperties.LiveSetting="Polite" MaxHeight="64"
-                           ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                <ScrollViewer Margin="0,4,0,0" MaxHeight="42" HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="Notice" TextWrapping="Wrap" FontSize="13" Foreground="#586982"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </ScrollViewer>
             </StackPanel>
         </Border>
         <WrapPanel Grid.Row="2" Margin="0,2,0,6">
@@ -59,7 +61,7 @@
             </DataGrid.Columns>
         </DataGrid>
         <TextBox Grid.Row="4" x:Name="Evidence" Margin="0,8,0,6" Padding="10,5" FontSize="13" Background="#F5F7FB"
-                 MinHeight="82" MaxHeight="116" TextWrapping="Wrap" IsReadOnly="True"
+                 MinHeight="54" MaxHeight="116" TextWrapping="Wrap" IsReadOnly="True"
                  AutomationProperties.Name="所选素材证据及建议" VerticalScrollBarVisibility="Auto"/>
         <Grid Grid.Row="5">
             <WrapPanel x:Name="Actions">
@@ -70,11 +72,15 @@
             </WrapPanel>
             <Border x:Name="Confirmation" Background="#FFF2DB" Padding="10,6" CornerRadius="6" Visibility="Collapsed">
                 <DockPanel>
-                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="8,0,0,0">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center">
                         <Button x:Name="Back" Content="取消关闭" Click="AbortPause"/>
                         <Button Content="确认关闭三项权限" Click="ConfirmPause" Foreground="#8A360A"/>
                     </StackPanel>
-                    <TextBlock x:Name="Question" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#783707"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="仅关闭本番的追踪、下载和投稿？保留所有文件。" TextWrapping="Wrap" Foreground="#783707"/>
+                        <TextBlock x:Name="Question" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Foreground="#783707"
+                                   ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                    </StackPanel>
                 </DockPanel>
             </Border>
         </Grid>

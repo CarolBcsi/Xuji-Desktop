@@ -14,6 +14,8 @@ public sealed class CreatorRowsWindow : Window {
     CaptureSession session;
     CapturePage? pageDraft;
     CaptureCollection? setDraft;
+    WorkNames? works;
+    string NameFor(string number,string fileId)=>CreatorLabels.Work(works??WorkNames.Empty,number,fileId);
     readonly TextBox page=Box("Page"),pages=Box("Pages"),total=Box("Total"),
         collection=Box("Collection",145),site=Box("Site",180),season=Box("Season"),
         observed=Box("Observed",230);
@@ -33,16 +35,7 @@ public sealed class CreatorRowsWindow : Window {
 
     static Button Action(string id,string text)=>new(){Name="CreatorRows"+id,Content=text,Padding=new Thickness(13,5,13,5)};
     static TextBox Box(string id,double width=78)=>new(){Name="CreatorRows"+id,Width=width,Padding=new Thickness(4,3,4,3),IsUndoEnabled=false};
-    static WrapPanel Line(params object[] items){
-        var bar=new WrapPanel();
-        foreach(var part in items){
-            var control=part as FrameworkElement??new TextBlock{Text=(string)part};
-            control.VerticalAlignment=VerticalAlignment.Center;
-            control.Margin=new Thickness(0,0,9,6);
-            bar.Children.Add(control);
-        }
-        return bar;
-    }
+    static WrapPanel Line(params object[] items)=>CreatorVisual.FieldLine(new Thickness(0,0,9,6),items);
     const string ClockFormat="yyyy-MM-dd HH:mm:ss zzz";
     public CreatorRowsWindow(CaptureSession session,bool collections){
         CreatorVisual.WindowStyle(this);
@@ -66,6 +59,7 @@ public sealed class CreatorRowsWindow : Window {
         editor.Children.Add(new TextBlock{Text=members?
             "位置　AID　｜　位置从 1 开始，请包含全部成员。已确认的空合集填 0，明细留空。":
             "AID　BVID　旧档案编号　季　集　合集 ID　状态　｜　按页粘贴；未归属的合集 ID 留空或填 —，仅暂存。",TextWrapping=TextWrapping.Wrap});
+        input.Margin=new Thickness(0,4,0,8);
         editor.Children.Add(input);
         var lower=new StackPanel();
         lower.Children.Add(status);
@@ -73,11 +67,19 @@ public sealed class CreatorRowsWindow : Window {
         DockPanel.SetDock(lower,Dock.Bottom);layout.Children.Add(lower);
         layout.Children.Add(grid);
         void Column(string title,string prop,double weight)=>grid.Columns.Add(new DataGridTextColumn{
-            Header=title,Binding=new Binding(prop),Width=new DataGridLength(weight,DataGridLengthUnitType.Star)});
+            Header=title,Binding=new Binding(prop),ElementStyle=MediaSurface.Cell(prop),
+            MinWidth=prop switch{"Aid"=>137,"Bvid"=>129,"SiteId"=>99,"Collection"=>90,_=>44},
+            Width=new DataGridLength(weight,DataGridLengthUnitType.Star)});
         if(members){Column("位置","Position",1);Column("AID","Aid",2);}
         else{
+            grid.Columns.Add(CreatorLabels.Column<CaptureVideo>("作品",180,v=>NameFor(v.Collection,v.SiteId)));
+            Column("季","Season",.5);Column("集","Episode",.6);
+            grid.Columns.Add(CreatorLabels.Column<CaptureVideo>("状态",92,v=>CreatorLabels.State(v.State),
+                v=>$"{CreatorLabels.State(v.State)} · 原始状态 {v.State}"));
             Column("AID","Aid",1.4);Column("BVID","Bvid",1.4);Column("旧档案编号","SiteId",1.7);
-            Column("季","Season",.5);Column("集","Episode",.6);Column("合集 ID","Collection",1.4);Column("状态","State",.9);
+            Column("合集编号","Collection",1.4);
+            grid.Columns[0].MinWidth=124;
+            grid.Columns[3].MinWidth=86;
         }
         foreach(var field in members?new[]{collection,site,season,total,observed,input}:new[]{page,pages,total,observed,input}){
             RegisterName(field.Name,field);
@@ -134,6 +136,7 @@ public sealed class CreatorRowsWindow : Window {
                 throw new InvalidDataException("请核对采集时间，格式如 2026-12-16 09:00:00 +08:00，不能过期或晚于当前。");
             var text=input.Text;
             int count=Number(total,"总数");
+            works??=await Task.Run(CreatorLabels.OfflineNames);
             bool exists;
             string detail;
             if(members){
@@ -141,7 +144,8 @@ public sealed class CreatorRowsWindow : Window {
                 int s=Number(season,"季号");
                 var draft=await Task.Run(()=>CreatorRows.Members(session.Account,time,id,key,s,count,text));
                 exists=session.Collections.Any(x=>x.Collection==draft.Collection);
-                detail=$"合集 {draft.Collection} · {draft.SiteId} 第 {draft.Season} 季 · {(draft.Count==0?"空合集":draft.Count+" 个成员，已按位置排列")}";
+                detail=$"{NameFor(draft.Collection,draft.SiteId)} · 第 {draft.Season} 季 · "+
+                    (draft.Count==0?"空合集":draft.Count+" 个成员，已按位置排列")+$" · 合集 {draft.Collection} · 旧档案编号 {draft.SiteId}";
                 grid.ItemsSource=draft.Members.Select((aid,i)=>new{Position=i+1,Aid=aid}).ToArray();
                 setDraft=draft;
             }else{
@@ -171,7 +175,7 @@ public sealed class CreatorRowsWindow : Window {
             });
             Next();
             var more=members?session.MissingCollectionCount>0:session.MissingPages.Length>0;
-            InvalidateDraft($"已保存{(members?"合集 "+c!.Collection:"第 "+p!.Page+" 页")}。"+
+            InvalidateDraft($"已保存{(members?NameFor(c!.Collection,c.SiteId)+"（合集 "+c.Collection+"）":"第 "+p!.Page+" 页")}。"+
                 (more?"可继续录入下一份明细。":"本类明细已录齐，请关闭并返回核对整轮结果。"));
         }catch(InvalidOperationException ex){InvalidateDraft(ex.Message);}
         catch(Exception){InvalidateDraft("保存结果未确认。请关闭窗口并重新载入本轮，不要重复覆盖。");}

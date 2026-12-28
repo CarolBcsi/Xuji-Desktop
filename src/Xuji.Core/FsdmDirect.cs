@@ -11,7 +11,7 @@ public sealed partial class Store {
     // Verification pages, conflicting links and connection errors are not a miss.
     static readonly object FsdmNoDirect=new();
     const string FsdmOrigin="https://www.fsdm03.com";
-    const string FsdmHoldNotice="番薯自动追踪已暂停。暂停满一小时后，停止队列，在 Bangumi 的「暂停站点」中选中本站，核实后点「复核后恢复」。";
+    const string FsdmHoldNotice="番薯自动追踪已暂停。满一小时后，在追番页「暂停站点」选中本站，点「复核后恢复」核实公开周表。";
     const string FsdmInterrupted="番薯页面传输中断，已保留原记录。请在连接恢复后重查，无需更改来源。";
     const string FsdmHeading="番薯详情页缺少唯一的作品标题，可能是页面不完整或版式变化。已保留原记录，无需更改来源。";
     static async Task<string> ReadFsdmLookupAsync(HttpClient client,Uri page,CancellationToken token){
@@ -150,7 +150,7 @@ public sealed partial class Store {
             return new(episode,line,slot,mp4);
         }catch(InvalidDataException ex)when(transport==null&&(ex.Message.Contains("需要验证")||
             ex.Message.StartsWith("站点要求验证",StringComparison.Ordinal)||ex.Message.StartsWith("站点要求滑块验证",StringComparison.Ordinal))){
-            PauseWatchHost(url.IdnHost);
+            PauseWatchHost(url.IdnHost,ex);
             throw;
         }catch(OperationCanceledException)when(!token.IsCancellationRequested){
             throw new TimeoutException("原站详情或播放页超时，未生成附件。");

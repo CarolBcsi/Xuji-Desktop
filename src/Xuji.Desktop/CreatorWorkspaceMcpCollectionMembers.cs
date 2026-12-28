@@ -20,7 +20,7 @@ public sealed partial class CreatorWorkspace
             int offset = RequiredInteger(request.Arguments, "offset", 0, int.MaxValue);
             int limit = RequiredInteger(request.Arguments, "limit", 1, 50);
             var owner = client?.Account;
-            var directory = client?.Directory;
+            var directory = client?.ObservedDirectory;
             if (owner is null || directory is null)
                 return Reply(false, owner is null ? "loginRequired" : "notSynced",
                     owner is null ? "请先登录投稿账号。" : "账号目录尚未同步，不能将未知成员当作空合集。",
@@ -53,7 +53,9 @@ public sealed partial class CreatorWorkspace
             int parsed = video is null ? 0 : ExistingOrder.Episode(video.Title);
             bool conflict = recorded.Length > 1 || recorded.Length == 1 && parsed > 0 && recorded[0] != parsed;
             int? episode = conflict || video is null ? null : recorded.Length == 1 ? recorded[0] : parsed > 0 ? parsed : null;
-            return new { aid, position = index + 1, video, episode,
+            var memberTitle=NativeMemberTitles.Read(directory,group,video,uid);
+            return new { aid, position = index + 1, video, episode, memberTitle,
+                memberTitleState=memberTitle==null?"unknown":memberTitle==video?.Title?"match":"mismatch",
                 identity = conflict || found.Length > 1 ? "ambiguous" : video is null ? "missing_video" :
                     episode is null ? "unknown_episode" : "identified",
                 episodeSource = episode is null ? null : recorded.Length == 1 ? "local_receipt" : "title" };
@@ -64,15 +66,20 @@ public sealed partial class CreatorWorkspace
         string directoryState = DirectoryState(directory);
         bool complete = group.Complete && group.Count == members.Length && directoryState == "current";
         var episodes = members.Where(x => x.episode.HasValue).Select(x => x.episode!.Value).ToArray();
+        var partEvidence=ExistingPartOutline.For(directory,uid,group);
+        string? partState=complete&&duplicateIds.Count==0&&members.All(x=>x.identity=="identified")?
+            ExistingPartOutline.GroupState(directory,uid,group):null;
         string order = !complete || members.Any(x => x.identity != "identified") || duplicateIds.Count > 0 ? "unverified" :
-            duplicateEpisodes.Count > 0 ? "duplicate_episodes" : episodes.Length == 0 ? "empty" :
+            partState!=null?partState:duplicateEpisodes.Count > 0 ? "duplicate_episodes" : episodes.Length == 0 ? "empty" :
             episodes.SequenceEqual(episodes.Order()) ? "ascending" : "out_of_order";
         int start = Math.Min(offset, members.Length);
         var page = members.Skip(start).Take(limit).Select(x => new
         {
             aid = x.aid, observedPosition = x.position, episode = x.episode, episodeSource = x.episodeSource,
             identityState = x.identity, duplicateMember = duplicateIds.Contains(x.aid),
-            duplicateEpisode = x.episode.HasValue && duplicateEpisodes.Contains(x.episode.Value),
+            duplicateEpisode = partState==null && x.episode.HasValue && duplicateEpisodes.Contains(x.episode.Value),
+            partObservation=partEvidence.GetValueOrDefault(x.aid),
+            memberTitle=x.memberTitle==null?null:SafeLabel(x.memberTitle,1024), x.memberTitleState,
             title = SafeLabel(x.video?.Title, 1024), bvid = x.video?.Bvid,
             observedState = x.video?.State
         }).ToArray();
@@ -82,7 +89,11 @@ public sealed partial class CreatorWorkspace
             directory = DirectorySummary(uid, directory), expected_version = DirectoryVersion(uid, directory),
             collection = new { id = group.Id, title = SafeLabel(group.Title, 1024),
                 reportedCount = group.Count, observedMemberCount = members.Length, complete },
-            orderState = order, duplicateEpisodeCount = duplicateEpisodes.Count,
+            orderState = order, duplicateEpisodeCount = partState==null?duplicateEpisodes.Count:0,
+            memberTitleMismatchCount=members.Count(x=>x.memberTitleState=="mismatch"),
+            memberTitleUnknownCount=members.Count(x=>x.memberTitleState=="unknown"),
+            partCoverage=partState, overlappingTitleCount=partState==null?0:duplicateEpisodes.Count,
+            matchedFirstPartCount=partEvidence.Values.Count(p=>p.Count>1&&p.State=="first_cid_match"),
             duplicateMemberCount = duplicateIds.Count, unknownIdentityCount = members.Count(x => x.identity != "identified"),
             total = members.Length, offset = start, limit, has_more = start + page.Length < members.Length, items = page
         };

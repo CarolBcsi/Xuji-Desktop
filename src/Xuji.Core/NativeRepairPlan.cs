@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Xuji.Core;
@@ -9,8 +10,21 @@ namespace Xuji.Core;
 internal sealed record NativeRepairItem(long Uid,string ShowId,int Subject,int Season,long Collection,
     int Episode,DirectoryVideo Original,long OriginalCollection,string Evidence,string Reason,string Blocked){
     public bool LocalOnly=>true;
-    public bool Ready=>Blocked.Length==0&&Evidence.Length>0&&Uid>0&&ShowId.Length>0&&Subject>0&&Season>0&&
-        Collection>0&&OriginalCollection>0&&Episode>0&&Original.State is -2 or -4;
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool MemberProbe {get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal HistoricalTrafficProof? Traffic {get;init;}
+    internal bool CanInspect=>Blocked.Length==0&&Evidence.Length>0&&Uid>0&&ShowId.Length>0&&Subject>0&&Season>0&&
+        Collection>0&&OriginalCollection>0&&Episode>0&&(Original.State is -2 or -4||
+        (MemberProbe||Traffic!=null)&&Original.State==0&&NativeTrafficEdit.Allowed(Original));
+    internal (NativePost Post, NativeReview Review) InspectionKeys(){
+        if(!CanInspect)throw new InvalidDataException("历史原稿未核实。");
+        var post=new NativePost(Uid,Collection,Episode,Original.Title,"",Original.Aid,Original.Bvid,"历史目录核对",default);
+        var review=new NativeReview(Uid,Collection,Episode,Original.Aid,Original.Bvid,Original.Title,0,true,
+            Original.State==0?NativeReview.First:NativeReview.Repair,Original.Reason);
+        return (post,review);
+    }
+    public bool Ready=>CanInspect&&!MemberProbe&&(Original.State==0?Traffic?.Matches(this)==true:Traffic==null);
 }
 
 internal static class NativeRepairPlan {
@@ -21,11 +35,32 @@ internal static class NativeRepairPlan {
     // The creator directory joins status and platform details with a middle dot.
     // Unknown details, including new kinds of restrictions, always require review.
     static readonly Regex MaterialIssue=new(
-        @"\A(?:标题|简介|描述|封面|标签|分区|字幕|音画|音轨|画质|画面|音量)(?:不符|不一致|不准确|不规范|不清晰|需修改|需调整|需补充|错误|缺失|空白|模糊|不同步|黑屏|无声|错别字|过长|过短|过低|过高)\z",
+        // Missing local media is a recoverable source/download issue. It must
+        // enter the repair queue for this episode, never become a whole-series
+        // stop just because one episode's file is absent.
+        @"\A(?:素材|标题|简介|描述|封面|标签|分区|字幕|音画|音轨|画质|画面|音量)(?:不符|不一致|不准确|不规范|不清晰|需修改|需调整|需补充|错误|缺失|空白|模糊|不同步|黑屏|无声|错别字|过长|过短|过低|过高)\z",
         RegexOptions.NonBacktracking);
+    static bool PermitClause(string text)=>text is "允许重新投稿" or "可以重新投稿" or "可重新投稿" or "请重新投稿";
+    // This classification alone never grants a write. The owner must also
+    // explicitly report that this exact single part cannot be edited.
+    internal static bool HistoricalRepostReason(DirectoryVideo video){
+        if(video.State is not (-2 or -4)||!KnownReason(video)||NativeReview.SubmissionForbidden(video.Reason)||
+           NativeReview.SexualReason(video.Reason,true))return false;
+        var parts=video.Reason.Split('·',StringSplitOptions.TrimEntries).Select(p=>p.TrimEnd('。')).ToArray();
+        var status=parts[0];
+        if(parts.Length<2||video.State==-2&&status is not ("退回" or "已退回" or "被退回" or "已被退回" or
+            "稿件退回" or "稿件已退回" or "审核退回" or "审核未通过")||
+           video.State==-4&&status is not ("锁定" or "已锁定" or "被锁定" or "已被锁定" or "稿件锁定" or "稿件已锁定" or "稿件被锁定"))
+            return false;
+        var technical=parts.Skip(1).Where(p=>!PermitClause(p)).ToArray();
+        return technical.All(p=>MaterialIssue.IsMatch(p)&&
+            new[]{"音量","音画","音轨","画质","画面","字幕"}.Any(x=>p.StartsWith(x,StringComparison.Ordinal)))&&
+            (video.State==-2?technical.Length>0:parts.Any(PermitClause));
+    }
     internal static bool KnownReason(DirectoryVideo video){
         foreach(var part in video.Reason.Split('·',StringSplitOptions.TrimEntries)){
             var reason=part.TrimEnd('。');
+            if(PermitClause(reason)&&video.Reason.Contains('·'))continue;
             // The creator directory sometimes supplies only its generic problem
             // text. It permits preparing a local copy, never a submission.
             if(video.State==-4&&reason=="稿件中发现问题"&&video.Reason.StartsWith("已锁定 · ",StringComparison.Ordinal))continue;
@@ -96,10 +131,10 @@ internal static class NativeRepairPlan {
     internal static NativeRepairItem[] Build(Store db,long uid,CreatorDirectory current,CancellationToken ct=default){
         ct.ThrowIfCancellationRequested();
         if(uid<=0)return [];
-        var wanted=current.Videos.Where(v=>v?.State is -2 or -4).ToArray();
+        var wanted=current.Videos.Where(v=>v?.State is -2 or -4||v?.State==0&&NativeTrafficEdit.Allowed(v)).ToArray();
         if(wanted.Length==0)return [];
         if(!Complete(current))return wanted.Select(v=>new NativeRepairItem(uid,"",0,0,0,0,v,0,"",
-            v.State==-4?"锁定":"退回","账号目录缺页、过期、身份重复或成员归属不完整")).ToArray();
+            v.State==-4?"锁定":v.State==0?"限流":"退回","账号目录缺页、过期、身份重复或成员归属不完整")).ToArray();
         var history=History(uid,current.Captured,wanted,ct);
         NativeRepairItem[] result=[];
         // Several existing Store readers initialize tables lazily. ReadHome rolls that back too.
@@ -122,7 +157,8 @@ internal static class NativeRepairPlan {
         var videos=data.Videos.Select(Parse).ToArray();
         var byEpisode=videos.ToLookup(x=>x.Episode);
         var result=new List<NativeRepairItem>();
-        foreach(var old in videos.Where(v=>v.Video.State is -2 or -4)){
+        var memberNames=new NativeLibraryQueue.ScheduleIndex(data,[]);
+        foreach(var old in videos.Where(v=>v.Video.State is -2 or -4||v.Video.State==0&&NativeTrafficEdit.Allowed(v.Video))){
             ct.ThrowIfCancellationRequested();
             var v=old.Video;
             int ep=old.Episode;
@@ -134,18 +170,24 @@ internal static class NativeRepairPlan {
             int season=0;
             long collection=owner?.Collection??0,original=0;
             string evidence="";
-            string status=v.State==-4?"锁定":"退回";
+            string status=v.State==-4?"锁定":v.State==0?"限流":"退回";
+            bool probe=false;
             string Check(){
-                if(ep<=0||owner==null||exact.Length!=1)return "标题、季号、集号或本机名单归属不唯一";
+                if(ep<=0||owner==null||exact.Length>1)return "标题、季号、集号或本机名单归属不唯一";
                 var names=owner.Names;
+                var target=data.Seasons.SingleOrDefault(g=>g.Id==collection);
+                bool generic=v.State==-2&&v.Reason.TrimEnd('。') is "退回仅自见 · 稿件中发现问题" or "退回仅自见";
+                probe=generic||v.State==0||exact.Length==0||target!=null&&!names.Exact(target.Title);
                 if(!allowed.Contains((show,subject,owner.Row.Season))||!calendar.TryGetValue(subject,out var entry)||
                     subjects.Count(x=>x.Value==subject)!=1||!names.Exact(entry.Name)&&!names.Exact(entry.Chinese))
                     return "Bangumi 身份、名单开关或暂停状态待核";
                 season=db.WatchSeasonForReturn(owner.Row,entry);
                 if(season<=0||!db.ReceptionRule(show,season).Includes(ep)||db.IsReviewBlocked(show,season,ep))
                     return "季号、接收范围或人工复核状态不符";
-                var target=data.Seasons.SingleOrDefault(g=>g.Id==collection);
-                if(target==null||target.State!=0||!names.Exact(target.Title)||membership!=0&&membership!=collection||
+                if(probe&&(target==null||membership!=collection||owners.Count(o=>o.Collection==collection)!=1||
+                   !memberNames.MatchesHistory(db,owner.Row,target,names,v,ep)))
+                    return "历史稿与当前唯一同集成员不符";
+                if(target==null||target.State!=0||!probe&&!names.Exact(target.Title)||membership!=0&&membership!=collection||
                     data.Seasons.Any(g=>g.Id!=collection&&(names.Exact(g.Title)||names.Hint(g.Title)>=.82)))
                     return "当前合集缺失、异常、同名或原稿归属冲突";
 
@@ -165,7 +207,8 @@ internal static class NativeRepairPlan {
                 if(chain.Any(id=>removed.Contains((id,v.Aid))))return "已手动移出或正在核对移出结果";
                 var priorViews=history.Where(h=>h.Aid==v.Aid||h.Bvid==v.Bvid).ToArray();
                 if(priorViews.Any(h=>h.Aid!=v.Aid||h.Bvid!=v.Bvid||h.Title!=v.Title||
-                    h.Collection!=0&&(!chain.Contains(h.Collection)||!names.Exact(h.Name))))
+                    h.Collection!=0&&(!chain.Contains(h.Collection)||!names.Exact(h.Name)&&
+                        !(probe&&h.Collection==collection&&h.Name==target.Title))))
                     return "历史目录中的原稿身份、标题或归属冲突";
                 var current=receipts.Where(p=>p.Aid==v.Aid||p.Bvid==v.Bvid).ToArray();
                 if(current.Length>1||current.Any(p=>p.Uid!=uid||p.Aid!=v.Aid||p.Bvid!=v.Bvid||p.Title!=v.Title||
@@ -189,12 +232,15 @@ internal static class NativeRepairPlan {
                 if(others.Any(x=>names.Hint(x.Name)>=.82)||byEpisode[0].Any(x=>Same(x)||names.Hint(x.Name)>=.82))
                     return "另有相近标题或集号不明的稿件";
                 if(string.IsNullOrWhiteSpace(v.Reason))return "平台未提供处理原因";
-                if(!KnownReason(v))return "平台限制、权利问题或原因不明，须人工核对";
+                if(!generic&&v.State!=0&&!KnownReason(v))return "平台限制、权利问题或原因不明，须人工核对";
+                if(probe&&(current.Length!=0||!priorViews.Any(h=>h.State==0&&h.Collection==collection&&h.Name==target.Title)))
+                    return "缺少当前同合集、同原稿历史公开证据或已存在本机回执";
                 return evidence==""?"缺少同账号、同稿件、同合集曾公开的证据":"";
             }
             string blocked=Check();
-            result.Add(new(uid,show,subject,season,collection,ep,v,original,evidence,
-                (evidence.Length>0?"曾公开后":"")+status+(membership==0?" · 未入集":" · 仍在集内"),blocked));
+            result.Add(new NativeRepairItem(uid,show,subject,season,collection,ep,v,original,evidence,
+                (evidence.Length>0?"曾公开后":"")+status+(membership==0?" · 未入集":" · 仍在集内"),blocked)
+                {MemberProbe=probe&&blocked==""});
         }
         return result.ToArray();
     }

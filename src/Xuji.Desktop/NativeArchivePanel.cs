@@ -10,6 +10,23 @@ namespace Xuji.Desktop;
 
 public sealed class NativeArchivePanel:UserControl {
     internal event Action<NativeArchiveItem[]>? DeleteRequested;
+    internal Func<long,int,long?,CancellationToken,Task<ProcessingReport>>? ReadProcessing{get;set;}
+    readonly DockPanel listing;
+    readonly Button processing=new(){Content="处理进度",Name="InspectCreatorProcessing",Margin=new(5,0,0,0),
+        Padding=new(9,4,9,4),ToolTip="选择一条稿件，查看各分 P、清晰度转码及审核状态"};
+    void CloseProcessing(){
+        if(Content is not CreatorProcessingPanel pane)return;
+        pane.Cancel();
+        Content=listing;
+    }
+    internal async Task ShowProcessing(){
+        if(!processing.IsEnabled||ReadProcessing is not {} read||Content!=listing)return;
+        var aid=tabs.SelectedIndex==1?(members.SelectedItem as NativeArchiveMember)?.Aid:(videos.SelectedItem as NativeArchiveItem)?.Aid;
+        if(aid is not >0||data.Videos.Where(x=>x.Aid==aid).Take(2).ToArray() is not [var target])return;
+        var pane=new CreatorProcessingPanel(aid.Value,target.Bvid,target.Title,read,CreatorWorkspace.ProcessingError,CloseProcessing);
+        Content=pane;
+        await pane.Load(1,null);
+    }
     readonly Button remove=new(){Name="DeleteSelectedSubmissions",Content="删除所选稿件…",Padding=new Thickness(10,4,10,4),Margin=new Thickness(8,0,0,0)};
     readonly Button all,clear,copyAid,copyBvid;
     readonly Button review;
@@ -23,16 +40,16 @@ public sealed class NativeArchivePanel:UserControl {
     readonly ComboBox filter=new(){Name="CreatorArchiveFilter",Width=128,
         ItemsSource=new[]{"全部状态","锁定","退回","审核中","仅自见","处理中","公开","公开限流","有原因","疑似漏集","归属待核","需复核","未入集公开"},SelectedIndex=0};
     readonly ComboBox groupFilter=new(){Name="CreatorGroupFilter",Width=128,Visibility=Visibility.Collapsed,
-        ItemsSource=new[]{"全部合集","成员待核","空合集","含需复核稿件","已核对"},SelectedIndex=0};
+        ItemsSource=new[]{"全部合集","成员待核","空合集","含需复核稿件","已核对","名称不一致","展示名未知"},SelectedIndex=0};
     readonly TextBlock stateLabel=Text("稿件筛选");
     bool updating;
     string counts="";
     HashSet<long> reviewIds=[],assigned=[];
     internal static bool NeedsReview(int? state,string reason)=>state is -4 or -2||state==0&&NativeReview.TrafficAffected(0,reason);
-    readonly DataGrid videos=Table(("稿件标题","Title",278),("状态","Label",140),("合集归属","Membership",211),
+    readonly DataGrid videos=Table(("稿件标题","Title",278),("状态","Status",140),("合集归属","Membership",211),
         ("AID","Aid",118),("BVID","Bvid",132),("原因","Reason",255),("资源编号","ResourceId",150));
-    readonly DataGrid seasons=Table(("合集标题","Title",298),("合集编号","Id",130),("成员 / 声明","Size",120),("核对","Check",88),("状态码","State",90));
-    readonly DataGrid members=Table(("顺序","Position",60),("成员","Title",290),("状态","Status",108),("AID","Aid",130),("BVID","Bvid",133));
+    readonly DataGrid seasons=Table(("合集标题","Title",298),("合集编号","Id",130),("成员数","Size",120),("核对","Check",88),("状态码","State",90));
+    readonly DataGrid members=Table(("顺序","Position",60),("合集展示名","DisplayLabel",290),("状态","Status",108),("AID","Aid",130),("BVID","Bvid",133));
     readonly TextBox detail=new(){IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
         MinHeight=42,MaxHeight=108,Margin=new Thickness(0,4,0,4),Padding=new Thickness(6),BorderThickness=new Thickness(0)};
     readonly TabControl tabs=new();
@@ -60,6 +77,7 @@ public sealed class NativeArchivePanel:UserControl {
 
     public NativeArchivePanel():this(false){}
     internal void Browse(bool group,string state="全部状态",string text=""){
+        CloseProcessing();
         updating=true;
         try{
             tabs.SelectedIndex=group&&data.Groups.Length>0?1:0;
@@ -74,8 +92,20 @@ public sealed class NativeArchivePanel:UserControl {
         var rows=videos.Items.OfType<NativeArchiveItem>().Where(x=>id.Length>0&&(x.Bvid==id||x.Aid?.ToString()==id)).Take(2).ToArray();
         if(rows.Length==1){videos.SelectedItem=rows[0];videos.ScrollIntoView(rows[0]);}
     }
+    internal bool LocateOriginal(CreatorEpisodeTarget target){
+        var post=target.Post;
+        if(!live||post.Aid<=0||post.Bvid.Length!=12||target.Video.State!=0||
+            target.Video.Aid!=post.Aid||target.Video.Bvid!=post.Bvid||target.Video.Title!=post.Title||
+            data.Videos.Where(v=>v.Aid==post.Aid||v.Bvid==post.Bvid).Take(2).ToArray() is not [var exact]||
+            exact.Aid!=post.Aid||exact.Bvid!=post.Bvid||exact.Title!=post.Title||exact.State!=0)return false;
+        Locate(post.Bvid);
+        if(videos.SelectedItems.Count!=1||!ReferenceEquals(videos.SelectedItem,exact))return false;
+        detail.Text=$"已定位原稿 av{post.Aid} · {post.Bvid}。可查看公开状态和合集归属，平台简介未更改。\n"+detail.Text;
+        return true;
+    }
     NativeArchivePanel(bool history){
         var root=new DockPanel{Margin=new Thickness(8)};
+        listing=root;
         var reset=Act("重置",()=>Browse(tabs.SelectedIndex==1));
         reset.Name="ResetArchiveFilter";
         reset.ToolTip="重置本页筛选并取消稿件选择";
@@ -98,6 +128,8 @@ public sealed class NativeArchivePanel:UserControl {
             videos.SelectionMode=DataGridSelectionMode.Extended;
             videos.ToolTip="按住 Ctrl 多选，按住 Shift 连选。更改筛选后重新选择。";
             tools.Children.Add(old);tools.Children.Add(all);tools.Children.Add(clear);
+            tools.Children.Add(processing);
+            processing.Click+=async(_,_)=>await ShowProcessing();
             System.Windows.Automation.AutomationProperties.SetName(all,"全选筛选结果");
             System.Windows.Automation.AutomationProperties.SetName(clear,"清空选择");
             remove.Click+=(_,_)=>{
@@ -105,7 +137,7 @@ public sealed class NativeArchivePanel:UserControl {
                     DeleteRequested?.Invoke(videos.SelectedItems.Cast<NativeArchiveItem>().ToArray());
             };
         }
-        else source.Foreground=Brushes.DarkOrange;
+        else source.Foreground=CreatorVisual.Danger;
         var header=new StackPanel{Children={source,tools,summary}};
         DockPanel.SetDock(header,Dock.Top);root.Children.Add(header);
         var copies=new WrapPanel{Children={copyAid,copyBvid,status},VerticalAlignment=VerticalAlignment.Center};
@@ -123,18 +155,24 @@ public sealed class NativeArchivePanel:UserControl {
         pair.ColumnDefinitions.Add(new(){Width=new(2,GridUnitType.Star)});pair.ColumnDefinitions.Add(new(){Width=new(3,GridUnitType.Star)});
         var memberTable=CreatorVisual.Table(members,"选择有成员的合集后显示稿件");
         Grid.SetColumn(memberTable,1);memberTable.Margin=new Thickness(8,0,0,0);
-        seasons.Columns[0].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-        seasons.Columns[0].MinWidth=130;
-        members.Columns[1].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-        members.Columns[1].MinWidth=152;
-        seasons.Columns[2].Width=87;
-        members.Columns[0].Width=56;
+        ((DataGridTextColumn)videos.Columns[2]).Binding=CreatorLabels.Display<NativeArchiveItem>(r=>CreatorTableLayout.WithoutId(r.Membership));
+        videos.Columns[2].SortMemberPath="Membership";
+        CreatorTableLayout.Fit<NativeArchiveItem>(videos,
+            [(-4,0),(116,0),(-3,0),(144,1140),(142,970),(-2,820),(152,1540)],
+            (i,r)=>i switch{3=>r.Aid>0,4=>!string.IsNullOrWhiteSpace(r.Bvid),5=>CreatorTableLayout.Meaningful(r.Reason),
+                6=>CreatorTableLayout.Meaningful(r.ResourceId)&&r.ResourceId!=r.Aid?.ToString(),_=>true});
+        CreatorTableLayout.Fit<NativeArchiveGroup>(seasons,[(-1,0),(118,500),(78,0),(84,392),(80,720)]);
+        CreatorTableLayout.Fit<NativeArchiveMember>(members,[(56,0),(-1,0),(92,0),(142,720),(136,536)]);
         pair.Children.Add(CreatorVisual.Table(seasons,"暂无可显示的合集"));pair.Children.Add(memberTable);
         remove.IsEnabledChanged+=(_,_)=>CreatorVisual.SetAction(remove,remove.IsEnabled,true);
         tabs.Items.Add(new TabItem{Header="全部稿件",Content=CreatorVisual.Table(videos,"暂无符合条件的稿件")});
         tabs.Items.Add(new TabItem{Header="合集与成员",Content=pair});
         root.Children.Add(tabs);Content=root;
         PreviewKeyDown+=(_,e)=>{
+            if(Content is CreatorProcessingPanel){
+                if(e.Key==Key.Escape){CloseProcessing();e.Handled=true;}
+                return;
+            }
             if(e.Key==Key.F&&Keyboard.Modifiers==ModifierKeys.Control){
                 query.Focus();query.SelectAll();e.Handled=true;
             }else if(e.Key==Key.Escape&&clear.IsEnabled&&!filter.IsDropDownOpen&&
@@ -150,12 +188,9 @@ public sealed class NativeArchivePanel:UserControl {
             bool small=e.NewSize.Width<950||e.NewSize.Height<440;
             root.Margin=small?new(3):new(8);
             stateLabel.Visibility=small?Visibility.Collapsed:Visibility.Visible;
-            query.Width=small?Math.Clamp(e.NewSize.Width-451,135,228):240;filter.Width=groupFilter.Width=small?116:140;
-            foreach(int column in new[]{1,3,4})seasons.Columns[column].Visibility=small?Visibility.Collapsed:Visibility.Visible;
-            foreach(int column in new[]{3,4})members.Columns[column].Visibility=small?Visibility.Collapsed:Visibility.Visible;
-            videos.Columns[0].Width=small?220:284;
-            videos.Columns[1].Width=small?112:132;
-            videos.Columns[2].Width=small?185:226;
+            query.Width=small?Math.Clamp(e.NewSize.Width-505,112,226):240;
+            filter.Width=groupFilter.Width=small?108:140;
+            processing.Content=e.NewSize.Width<550?"进度":"处理进度";
             old.Content=small?"历史":"查看本机历史";
             all.Content=small?"全选":"全选筛选结果";all.ToolTip="全选当前筛选结果";
             clear.Content=small?"清空":"清空选择";
@@ -177,7 +212,7 @@ public sealed class NativeArchivePanel:UserControl {
         members.SelectionChanged+=(_,_)=>Details();
         seasons.SelectionChanged+=(_,_)=>{
             members.ItemsSource=(seasons.SelectedItem as NativeArchiveGroup)?.Members;
-            if(members.Items.Count>0)members.SelectedIndex=0;
+            if(members.Items.Count>0)SelectMember();
             Details();
         };
         tabs.SelectionChanged+=(_,e)=>{if(e.OriginalSource==tabs)Filter();};
@@ -193,6 +228,7 @@ public sealed class NativeArchivePanel:UserControl {
     public void SetVideos(DirectoryVideo[] rows)=>Show(NativeArchive.List(rows),"已同步账号可见稿件，未返回合集关系。");
     public void SetOpenVideos(CreatorOpenVideo[] rows)=>Show(NativeArchive.Open(rows),"开放平台 · 只显示账号可见稿件，未返回合集关系；编号缺失仍保留该行。");
     void Show(NativeArchive next,string caption,bool full=false){
+        if(Content is CreatorProcessingPanel pane&&(!full||!next.Videos.Any(x=>x.Aid==pane.Aid&&x.Bvid==pane.Bvid)))CloseProcessing();
         live=full;
         source.Text=caption;data=next;
         reviewIds=data.Videos.Where(x=>x.Aid>0&&NeedsReview(x.State,x.Reason)).Select(x=>x.Aid!.Value).ToHashSet();
@@ -211,6 +247,17 @@ public sealed class NativeArchivePanel:UserControl {
         }finally{updating=false;}
         Filter();
     }
+    void SelectMember(){
+        var rows=members.Items.Cast<NativeArchiveMember>();
+        var words=CreatorVisual.Terms(query.Text);
+        var match=rows.FirstOrDefault(m=>words.Any(w=>w.Equals(m.Bvid,StringComparison.OrdinalIgnoreCase)||
+            w.Equals("av"+m.Aid,StringComparison.OrdinalIgnoreCase)))??
+            rows.FirstOrDefault(m=>words.Any(w=>m.MemberTitle?.Contains(w,StringComparison.OrdinalIgnoreCase)==true||
+                m.Title.Contains(w,StringComparison.OrdinalIgnoreCase)))??
+            rows.FirstOrDefault(m=>groupFilter.SelectedIndex==5&&m.TitleMismatch||groupFilter.SelectedIndex==6&&m.MemberTitle==null);
+        if(match!=null){members.SelectedItem=match;members.ScrollIntoView(match);}
+        else if(members.Items.Count>0)members.SelectedIndex=0;
+    }
     void Filter(){
         if(updating)return;
         bool groupsPage=tabs.SelectedIndex==1;
@@ -224,7 +271,7 @@ public sealed class NativeArchivePanel:UserControl {
         };
         bool GroupMatches(NativeArchiveGroup g)=>groupFilter.SelectedIndex switch{
             1=>!g.Complete,2=>g.Complete&&g.Members.Length==0,3=>g.Members.Any(m=>reviewIds.Contains(m.Aid)),
-            4=>g.Complete,_=>true
+            4=>g.Complete,5=>g.Members.Any(m=>m.TitleMismatch),6=>g.Members.Any(m=>m.MemberTitle==null),_=>true
         };
         stateLabel.Text=groupsPage?"合集筛选":"稿件筛选";
         review.Visibility=groupsPage?Visibility.Collapsed:Visibility.Visible;
@@ -242,13 +289,11 @@ public sealed class NativeArchivePanel:UserControl {
                 seasons.SelectedIndex=0;
                 if(seasons.SelectedItem is NativeArchiveGroup first){
                     members.ItemsSource=first.Members;
-                    var match=first.Members.FirstOrDefault(m=>words.Any(w=>w.Equals(m.Bvid,StringComparison.OrdinalIgnoreCase)||
-                        w.Equals("av"+m.Aid,StringComparison.OrdinalIgnoreCase)));
-                    if(match!=null){members.SelectedItem=match;members.ScrollIntoView(match);}
-                    else if(first.Members.Length>0)members.SelectedIndex=0;
+                    SelectMember();
                 }
             }
-            summary.Text=$"合集 {groups.Length}/{data.Groups.Length}   已核对 {groups.Count(x=>x.Complete)}   成员待核 {groups.Count(x=>!x.Complete)}";
+            summary.Text=$"合集 {groups.Length}/{data.Groups.Length}   已核对 {groups.Count(x=>x.Complete)}   成员待核 {groups.Count(x=>!x.Complete)}"+
+                $"   名称不一致 {groups.Sum(g=>g.Members.Count(m=>m.TitleMismatch))} 条   展示名未知 {groups.Sum(g=>g.Members.Count(m=>m.MemberTitle==null))} 条";
         }else{
             var results=data.Videos.Where(v=>Matches(v)&&words.All(word=>v.Matches("",word))).ToArray();
             videos.ItemsSource=results;
@@ -264,6 +309,8 @@ public sealed class NativeArchivePanel:UserControl {
         all.IsEnabled=canSelect&&count!=videos.Items.Count;
         clear.IsEnabled=canSelect&&count>0;
         remove.IsEnabled=allowRemoval&&canSelect&&count>0;
+        processing.IsEnabled=live&&ReadProcessing!=null&&(tabs.SelectedIndex==1?
+            members.SelectedItem is NativeArchiveMember{Aid:>0}:count==1&&videos.SelectedItem is NativeArchiveItem{Aid:>0});
         var selected=videos.SelectedItems.Cast<NativeArchiveItem>();
         copyAid.IsEnabled=tabs.SelectedIndex==1?members.SelectedItem is NativeArchiveMember{Aid:>0}:count>0&&selected.All(x=>x.Aid>0);
         copyBvid.IsEnabled=tabs.SelectedIndex==1?members.SelectedItem is NativeArchiveMember m0&&m0.Bvid.Length>0:
@@ -273,8 +320,10 @@ public sealed class NativeArchivePanel:UserControl {
         status.Text="";
         detail.Foreground=CreatorVisual.Ink;
         if(tabs.SelectedIndex==1){
-            detail.Text=members.SelectedItem is NativeArchiveMember m?$"合集 {(seasons.SelectedItem as NativeArchiveGroup)?.Id} · 第 {m.Position} 项 · {m.Status} · {m.Title}\nAID {m.Aid}  {m.Bvid}":
-                seasons.SelectedItem is NativeArchiveGroup group?$"{group.Title} · {group.Check} · 成员 {group.Size}":"没有匹配的合集。";
+            var chosen=seasons.SelectedItem as NativeArchiveGroup;
+            detail.Text=members.SelectedItem is NativeArchiveMember m?$"{chosen?.Title} · 第 {m.Position} 项 · {m.Status} · {m.TitleCheck}\n"+
+                $"合集展示名　{m.MemberTitle??"未核实"}\n稿件标题　{m.Title}\n合集 {chosen?.Id} · av{m.Aid} · {m.Bvid}":
+                chosen is {} group?$"{group.Title} · {group.Check} · 成员 {group.Size} · 合集 {group.Id}":"没有匹配的合集。";
             return;
         }
         if(count>1){
@@ -288,7 +337,9 @@ public sealed class NativeArchivePanel:UserControl {
         if(videos.SelectedItem is NativeArchiveItem selectedItem&&live&&selectedItem.State==0)
             detail.Foreground=CreatorVisual.Danger;
         detail.Text=videos.SelectedItem is NativeArchiveItem v?$"{(live&&v.State==0?"删除将移除公开稿件 · ":"")}{v.Label} · {v.Membership} · {v.Title}\n"+
-            (string.IsNullOrWhiteSpace(v.Reason)?"平台未返回具体原因。":"平台说明："+v.Reason):
+            (string.IsNullOrWhiteSpace(v.Reason)?"":"平台说明："+v.Reason+" · ")+
+            string.Join(" · ",new[]{v.Aid>0?$"av{v.Aid}":"",v.Bvid,
+                CreatorTableLayout.Meaningful(v.ResourceId)&&v.ResourceId!=v.Aid?.ToString()?"资源 "+v.ResourceId:""}.Where(CreatorTableLayout.Meaningful)):
             videos.Items.Count>0?"选择稿件查看详情。Ctrl 多选，Shift 连选，Esc 清空选择。":
             data.Videos.Length==0?"暂无可显示的稿件。":"没有匹配的稿件，请调整筛选。";
     }
@@ -304,7 +355,8 @@ public sealed class NativeArchivePanel:UserControl {
     }
 
     // Open read-only history separately; a local file never replaces the live data.
-    void History(){
+    void History()=>BuildHistoryWindow(NativeArchiveHistory.Reports,NativeArchiveHistory.Load).ShowDialog();
+    internal Window BuildHistoryWindow(Func<string[]> reports,Func<string,NativeArchiveHistory> load){
         var panel=new NativeArchivePanel(true);
         var box=new ComboBox{MinWidth=270,Margin=new Thickness(12,4,12,0)};
         var layout=new DockPanel();DockPanel.SetDock(box,Dock.Top);
@@ -317,7 +369,7 @@ public sealed class NativeArchivePanel:UserControl {
         window.Loaded+=async (_,_)=>{
             panel.source.Text="正在查找本机历史目录…";
             try{
-                var names=await Task.Run(NativeArchiveHistory.Reports);
+                var names=await Task.Run(reports);
                 if(!window.IsVisible)return;
                 box.ItemsSource=names;
                 if(names.Length!=0)box.SelectedIndex=0;
@@ -329,11 +381,11 @@ public sealed class NativeArchivePanel:UserControl {
             int current=++request;
             panel.Show(new([],[]),"正在核对历史报告…");
             try{
-                var report=await Task.Run(()=>NativeArchiveHistory.Load(name));
+                var report=await Task.Run(()=>load(name));
                 if(current!=request)return;
                 panel.Show(report.View,$"本机历史 · 非实时 · UID {report.Uid} · {report.Captured.ToLocalTime():yyyy-MM-dd HH:mm} · 不参与自动排片");
             }catch(Exception){if(current==request)panel.source.Text="报告不可读或未通过校验，未载入。";}
         };
-        window.ShowDialog();
+        return window;
     }
 }

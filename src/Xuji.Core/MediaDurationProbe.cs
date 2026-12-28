@@ -10,8 +10,11 @@ public static class MediaDurationProbe {
     const int ManifestLimit=4*1024*1024,Window=64*1024;
     const string Verification="媒体地址需要验证或拒绝访问，已停止探测。";
 
-    public static async Task<double?> GetAsync(PlayMedia media,CancellationToken token=default,
-        Func<HttpMessageHandler>? transport=null){
+    public static Task<double?> GetAsync(PlayMedia media,CancellationToken token=default,
+        Func<HttpMessageHandler>? transport=null)=>ReadAsync(media,token,transport,null);
+    internal enum Failure{Timeout,Read,NotFound}
+    internal static async Task<double?> ReadAsync(PlayMedia media,CancellationToken token,
+        Func<HttpMessageHandler>? transport,Action<Failure>? failed){
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(media);
         PlaybackLineBlocklist.Check(media.Page);
@@ -40,6 +43,11 @@ public static class MediaDurationProbe {
                 try{
                     if(response.StatusCode==HttpStatusCode.TooManyRequests)
                         throw PlayRateLimitedException.FromHeader(429,response.Headers.RetryAfter?.ToString(),DateTimeOffset.UtcNow);
+                    if(response.StatusCode==HttpStatusCode.NotFound){
+                        if(response.Headers.Contains("Retry-After"))
+                            throw PlayRateLimitedException.FromHeader(404,response.Headers.RetryAfter?.ToString(),DateTimeOffset.UtcNow);
+                        throw new HttpRequestException("HTTP 404",null,HttpStatusCode.NotFound);
+                    }
                     if((int)response.StatusCode is 401 or 403 or 407 or 412 or 451 or 456||
                         response.Content.Headers.ContentType?.MediaType?.Equals("text/html",StringComparison.OrdinalIgnoreCase)==true)
                         throw new InvalidDataException(Verification+$" HTTP {(int)response.StatusCode}。");
@@ -74,7 +82,10 @@ public static class MediaDurationProbe {
                         var bytes=await Chunk(tail,next,total.Value,ct).ConfigureAwait(false);
                         return Movie(bytes,next,total.Value,out _);
                     }
-                    if(response.StatusCode!=HttpStatusCode.OK||response.Content.Headers.ContentRange!=null)return null;
+                    if(response.StatusCode!=HttpStatusCode.OK||response.Content.Headers.ContentRange!=null){
+                        if(!response.IsSuccessStatusCode)failed?.Invoke(Failure.Read);
+                        return null;
+                    }
                     var type=response.Content.Headers.ContentType?.MediaType??"";
                     // A server ignoring the MP4 Range request is not permission to fetch the file.
                     if((mp4||type.StartsWith("video/",StringComparison.OrdinalIgnoreCase))&&
@@ -101,6 +112,9 @@ public static class MediaDurationProbe {
         catch(Exception e)when(e is IOException or InvalidDataException or HttpRequestException or TimeoutException or
             OperationCanceledException or FormatException or ArgumentException or OverflowException){
             token.ThrowIfCancellationRequested();
+            if(e is HttpRequestException {StatusCode:HttpStatusCode.NotFound})failed?.Invoke(Failure.NotFound);
+            else if(e is TimeoutException or OperationCanceledException)failed?.Invoke(Failure.Timeout);
+            else if(e is IOException or HttpRequestException)failed?.Invoke(Failure.Read);
             return null;
         }finally{client?.Dispose();}
     }

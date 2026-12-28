@@ -9,6 +9,8 @@ public sealed record MediaInfo(double Duration,int Width,int Height,bool Audio,s
  public string VideoCodec {get;init;}="";
  internal int VideoBitRate {get;init;}
  public string AudioCodec {get;init;}="";
+ internal string AudioLayout {get;init;}="";
+ internal string AudioProfile {get;init;}="";
  public int Channels {get;init;}
  public string AudioRate {get;init;}="";
  internal double VideoLength {get;init;}
@@ -32,6 +34,7 @@ internal sealed class AmbiguousSourceException(Exception inner)
 public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
  internal string? RenderWorkspace {get;init;}
  internal (RunTailBuffer Buffer,string Root)? TailReuse {get;init;}
+ internal FileStream? ScheduledTail {get;init;}
  internal IProgress<string>? RenderProgress {get;init;}
  internal IResolveRenderAdapter? ResolveAdapter {get;init;}
  internal Func<string[],CancellationToken,Task>? VulkanExecutor {get;init;}
@@ -135,11 +138,13 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
           &&Math.Abs(Number(Field(video,"start_time")))<=.10&&Math.Abs(Number(Field(audio,"start_time")))<=.10,
       DisplayOk=Field(video,"sample_aspect_ratio") is "1:1" or "N/A" or ""&&
           !(video.TryGetProperty("side_data_list",out var sides)&&sides.EnumerateArray().Any(item=>item.TryGetProperty("rotation",out var r)&&r.ToString()!="0")),
-      VideoCodec=codec,AudioCodec=sound,FrameRate=fps,NominalFrameRate=nominal,TimeScale=scale,CanCopy=copy,AudioRate=rate,Channels=channels};
+      VideoCodec=codec,AudioCodec=sound,FrameRate=fps,NominalFrameRate=nominal,TimeScale=scale,CanCopy=copy,AudioRate=rate,Channels=channels,
+      AudioLayout=Field(audio,"channel_layout"),AudioProfile=Field(audio,"profile")};
  }
  public static string Hash(string file){using var stream=File.OpenRead(file);return Convert.ToHexString(SHA256.HashData(stream));}
  internal static void RejectLinks(string path){for(var p=Path.GetFullPath(path);!string.IsNullOrEmpty(p);p=Path.GetDirectoryName(p)){if((File.Exists(p)||Directory.Exists(p))&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("路径包含链接或重解析点，需人工核实");}}
- public static void ValidateOutput(string source,string tail,string output){
+ public static void ValidateOutput(string source,string tail,string output)=>CheckOutput(source,tail,output,false);
+ static void CheckOutput(string source,string tail,string output,bool localTail){
   foreach(var p in new[]{source,tail,output}){
    var full=Path.GetFullPath(p);
    if(full.StartsWith(@"\\")||full.AsSpan(2).Contains(':')||
@@ -153,7 +158,8 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
    if(!File.Exists(input))throw new FileNotFoundException("缺少输入",input);
    var directory=Path.GetDirectoryName(Path.GetFullPath(input))!;
    if(!Path.EndsInDirectorySeparator(directory))directory+=Path.DirectorySeparatorChar;
-   if(target.StartsWith(directory,StringComparison.OrdinalIgnoreCase))throw new IOException("输出不能位于源目录或其子目录");
+   if(target.StartsWith(directory,StringComparison.OrdinalIgnoreCase)&&
+      (!localTail||input==source))throw new IOException("输出不能位于源目录或其子目录");
   }
  }
  // The generic renderer also serves small diagnostic clips. Programme jobs validate
@@ -177,7 +183,9 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
       throw new IOException("独立配方不能与输入文件同名。");
   if(settings.Factor is <1 or >51)throw new ArgumentOutOfRangeException(nameof(settings));
   source=Path.GetFullPath(source);tail=Path.GetFullPath(tail);output=Path.GetFullPath(output);
-  ValidateOutput(source,tail,output);cancel.ThrowIfCancellationRequested();
+  void CheckTarget()=>CheckOutput(source,tail,output,programme&&
+      LocalEpisodeRender.PinnedTailAllowed(ScheduledTail,tail,RenderWorkspace,output));
+  CheckTarget();cancel.ThrowIfCancellationRequested();
   await CheckSourceIdentity(source,cancel);
   // Keep immutable handles from probing through final publication.
   using var holdSource=File.Open(source,FileMode.Open,FileAccess.Read,FileShare.Read);
@@ -188,6 +196,7 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
   if(!left.Audio||!right.Audio)throw new MediaIntegrityException("输入缺少音轨，需明确选择补静音配方。");
   string factor=settings.Factor.ToString(CultureInfo.InvariantCulture);
   var a=Convert.ToHexString(await SHA256.HashDataAsync(holdSource,cancel));
+  if(programme)await ProgrammeAdGuard.RequirePinned(holdSource,ffmpeg,left,a,cancel,RenderProgress).ConfigureAwait(false);
   var b=Convert.ToHexString(await SHA256.HashDataAsync(holdTail,cancel));
   var folder=RenderWorkspace??Path.GetDirectoryName(output)!;
   RejectLinks(folder);
@@ -271,10 +280,10 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
    var manifest=stem+".ffconcat";
    var fast=stem+".copy.mp4";
    var reuse=gpu?TailReuse:null;
-   var key=reuse==null?null:RunTailBuffer.Identify(b,ffmpeg,left,settings.Speed,tailCq);
+   using var cached=reuse is {} session?await session.Buffer.AcquireAsync(b,ffmpeg,left,settings.Speed,tailCq,session.Root,cancel):null;
    bool reused=false;
    try{
-    reused=reuse is {} session&&await session.Buffer.TryReadAsync(key,adapted,cancel);
+    reused=cached?.TryReuse(adapted)==true;
     RenderProgress?.Report(reused?"正片保留原码流，已复用本轮核验过的相同片尾。":"正片保留原码流，正在适配片尾…");
     if(gpu&&!reused)await GpuEncode(adapted,resident=>["-nostdin","-v","error","-n",..NvencPipeline.Device,
          ..NvencPipeline.Decode(right,resident),"-i",tail,"-map","0:v:0","-map","0:a:0",
@@ -287,6 +296,7 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
          "-map","0:v:0","-map","0:a:0","-vf",Fit()+",fps="+left.NominalFrameRate,
          "-c:v","libx264","-threads:v","2","-pix_fmt","yuv420p","-crf",factor,"-preset","fast","-video_track_timescale",left.TimeScale.ToString(CultureInfo.InvariantCulture),
          "-c:a","aac","-ar",left.AudioRate,"-ac",left.Channels.ToString(CultureInfo.InvariantCulture),adapted],cancel);
+    if(!reused)cached?.PinNew(adapted);
     static string Item(string file){
         if(file.IndexOfAny(['\n','\r'])>=0)throw new InvalidDataException("路径含换行");
         return "file 'file:"+file.Replace('\\','/').Replace("'","'\\''")+"'\n";
@@ -297,20 +307,22 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
     RenderProgress?.Report("正在拼接正片与片尾，整理视频索引…");
     await Run(ffmpeg,["-nostdin","-v","error","-n","-protocol_whitelist","file","-f","concat","-safe","0",
          "-i",manifest,"-map","0:v:0","-map","0:a:0","-c","copy","-movflags","+faststart",fast],cancel);
+    if(reused)cached!.ReleaseInput();
     RenderProgress?.Report("拼接已完成，正在检查整片画面、音轨和时长…");
     var candidate=await Verify(fast);
     if(candidate.Channels!=left.Channels||candidate.AudioRate!=left.AudioRate)throw new InvalidDataException("快速拼接音轨不符");
     info=candidate;temporary=fast;recipe=NvencPipeline.CopyRecipe;detail=gpu?$"正片流拷贝，尾段 NVIDIA NVDEC 硬解 · H.264 NVENC {settings.Speed.Label()} · CQ {tailCq}":"FFmpeg 正片流拷贝，仅重编尾段";
     if(reused)detail+=" · 复用本轮片尾";
-    else if(reuse is {} keep)keep.Buffer.Remember(key,adapted,keep.Root);
+    else cached?.Remember();
    }catch(Exception e) when(e is not GpuRenderException&&e is IOException or InvalidDataException or JsonException or FormatException){
     cancel.ThrowIfCancellationRequested();
-    if(reused)reuse?.Buffer.Dispose();
+    if(reused)cached?.Forget();
     if(gpu){detail="快速拼接未通过校验，整片改用 "+gpuDetail;RenderProgress?.Report(detail);}
     else{recipe="快速校验未通过，回退标准化软编";detail="快速模式校验失败，回退 FFmpeg 软解 · x264";}
    }
    if(info!=null){
     // Only our own transient intermediates. Failure remnants stay for diagnosis.
+    cached?.ReleaseInput();
     File.Delete(manifest);File.Delete(adapted);
    }
   }
@@ -324,13 +336,13 @@ public sealed partial class MediaEngine(string ffmpeg,string ffprobe) {
    info=await Verify(temporary);
   }
   if(programme)ProgrammeQuality.Require(info.Width,info.Height);
-  ValidateOutput(source,tail,output);
+  CheckTarget();
   var digest=Convert.ToHexString(await SHA256.HashDataAsync(verified!,cancel));
   cancel.ThrowIfCancellationRequested();
   if(allowPublish!=null&&!allowPublish())throw new OperationCanceledException("发布前任务已停止");
   await CheckSourceIdentity(source,cancel);
   cancel.ThrowIfCancellationRequested();
-  ValidateOutput(source,tail,output);
+  CheckTarget();
   cancel.ThrowIfCancellationRequested();
   verified!.Dispose();
   File.Move(temporary,output,false);

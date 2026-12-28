@@ -89,28 +89,30 @@ try{
     $tools=@($r.result.tools)
     $toolNames=@($tools | ForEach-Object {$_.name} | Sort-Object)
     $requiredToolNames=@('move_queue_item','park_queue_item','queue_snapshot','recent_events','restore_queue_item','set_priority','workflow_status','start_full_workflow','stop_full_workflow',
-        'get_creator_account','list_creator_collections','list_creator_receipts','list_unbound_creator_seasons','manage_creator_season','create_creator_season','desktop_operation_status' | Sort-Object)
+        'get_creator_account','list_creator_collections','list_creator_receipts','list_membership_audit','list_edit_receipts','inspect_creator_receipt','inspect_creator_processing','list_unbound_creator_seasons','manage_creator_season','create_creator_season','desktop_operation_status' | Sort-Object)
     Check ($r.id -eq 4 -and @($requiredToolNames | Where-Object {$_ -notin $toolNames}).Count -eq 0 -and
         @($toolNames | Group-Object | Where-Object Count -gt 1).Count -eq 0) 'notification silence and required monitor/queue tool discovery'
     Check (($toolNames -join "`n") -ceq ($modernNames -join "`n")) 'modern and legacy protocols discover the same tools'
-    $creatorTools=@($tools | Where-Object {$_.name -in @('get_creator_account','list_creator_collections','list_creator_receipts','list_unbound_creator_seasons','manage_creator_season','create_creator_season')})
+    $creatorTools=@($tools | Where-Object {$_.name -in @('get_creator_account','list_creator_collections','list_creator_receipts','list_membership_audit','list_edit_receipts','inspect_creator_receipt','inspect_creator_processing','list_unbound_creator_seasons','manage_creator_season','create_creator_season')})
     $seasonTool=$creatorTools | Where-Object {$_.name -eq 'manage_creator_season'}
-    Check ($creatorTools.Count -eq 6 -and ($creatorTools | Where-Object {$_.inputSchema.additionalProperties -ne $false}).Count -eq 0 -and
-        ($creatorTools | Where-Object {$_.name -in @('get_creator_account','list_creator_collections','list_creator_receipts','list_unbound_creator_seasons') -and $_.annotations.readOnlyHint -ne $true}).Count -eq 0 -and
+    Check ($creatorTools.Count -eq 10 -and ($creatorTools | Where-Object {$_.inputSchema.additionalProperties -ne $false}).Count -eq 0 -and
+        ($creatorTools | Where-Object {$_.name -in @('get_creator_account','list_creator_collections','list_creator_receipts','list_membership_audit','list_edit_receipts','inspect_creator_receipt','inspect_creator_processing','list_unbound_creator_seasons') -and $_.annotations.readOnlyHint -ne $true}).Count -eq 0 -and
         $seasonTool.annotations.readOnlyHint -eq $false -and $seasonTool.annotations.destructiveHint -eq $true -and
         @($seasonTool.inputSchema.properties.action.enum).Count -eq 3) 'creator account/collection/receipt reads and guarded collection operation expose strict schemas and accurate annotations'
     $desktopEnvelope=$tools | Where-Object {$_.name -eq 'desktop_control'}
-    $expectedNativeNames=@('list_sources','set_source_download','set_source_enabled','move_source','pin_source','list_blocked_lines','replace_blocked_lines',
-        'get_render_preferences','set_render_preferences','get_auto_tail_recipes','set_auto_tail_recipes','list_watchlist','set_watch_permission',
-        'list_render_tasks','cancel_render_task','retry_render_task','get_creator_account','list_creator_collections','list_creator_receipts',
+    $expectedNativeNames=@('use_all_adapted_sources','list_source_lines','list_replacement_cleanup','set_replacement_cleanup','list_sources','refresh_animeflow_sources','set_source_network','set_download_parallelism','refresh_animeko_sources','inspect_animeko_catalog','review_source_hold','set_source_download','set_source_enabled','move_source','pin_source','list_blocked_lines','replace_blocked_lines',
+        'get_render_preferences','set_render_preferences','get_auto_tail_recipes','set_auto_tail_recipes','list_watchlist','track_bangumi_subject','set_watch_permission',
+        'list_scope_pauses','set_scope_pause','set_creator_pause',
+        'list_render_tasks','cancel_render_task','retry_render_task','get_creator_account','list_creator_collections','list_creator_receipts','inspect_creator_receipt','inspect_creator_processing',
         'list_unbound_creator_seasons','manage_creator_season','create_creator_season',
-        'get_media_paths','set_media_paths','list_creator_collection_members',
+        'get_media_paths','set_media_paths','list_creator_collection_members','list_membership_audit','list_edit_receipts',
+        'list_posting_holds','check_posting_source','resume_posting_hold',
         'list_desktop_pages','navigate_desktop_page','get_desktop_preferences','set_desktop_preferences',
         'get_desktop_info','stop_all_work','shutdown_desktop')
     $declaredNativeNames=@($desktopEnvelope.inputSchema.properties.operation.enum)
     $directNativeNames=@($toolNames | Where-Object {$_ -cin $expectedNativeNames})
-    Check ($declaredNativeNames.Count -eq 32 -and (SameNames $declaredNativeNames $expectedNativeNames) -and
-        (SameNames $directNativeNames $expectedNativeNames)) 'direct creator operations match the exact 32-operation native-control allowlist'
+    Check ($declaredNativeNames.Count -eq $expectedNativeNames.Count -and (SameNames $declaredNativeNames $expectedNativeNames) -and
+        (SameNames $directNativeNames $expectedNativeNames)) 'direct creator operations match the exact native-control allowlist'
     $infoTool=$tools | Where-Object name -CEQ 'get_desktop_info'
     $stopTool=$tools | Where-Object name -CEQ 'stop_all_work'
     $shutdownTool=$tools | Where-Object name -CEQ 'shutdown_desktop'

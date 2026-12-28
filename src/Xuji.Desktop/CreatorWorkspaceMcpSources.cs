@@ -9,10 +9,75 @@ public sealed partial class CreatorWorkspace
 {
     static readonly JsonSerializerOptions McpSourceJson = new(JsonSerializerDefaults.Web);
 
+    internal async Task<CreatorReply> RefreshAnimeFlowSources(CreatorControlRequest request,System.Net.Http.HttpMessageHandler? transport=null)
+    {
+        CreatorReply Reply(bool ok,string state,string message,object? snapshot=null)=>
+            new(ok,state,message,client?.Account!=null,slot!=null,running!=null||controlling,
+                submit.IsEnabled,queue.Current?.Episode??0,receiptCount,snapshot){Workflow=CaptureWorkflowRuntime()};
+        if(closed||waitingForFlow)return Reply(false,"blocked","工作台正在切换。");
+        try{
+            RequireArguments(request.Arguments);
+            var result=await AnimeFlowUpstreamSync.RunAsync(true,CancellationToken.None,transport);
+            return Reply(result.Ok,result.Ok?"ok":result.State,result.Message,result);
+        }catch(ArgumentException){return Reply(false,"invalid","此操作不接受自定义参数。");}
+        catch(Exception error)when(error is not OutOfMemoryException){
+            return Reply(false,"unavailable","上游更新未确认，请用 list_sources 核对本机状态。");
+        }
+    }
+
+    internal async Task<CreatorReply> AnimekoSourceCommand(CreatorControlRequest request,System.Net.Http.HttpMessageHandler? transport=null)
+    {
+        CreatorReply Reply(bool ok,string state,string message,object? snapshot=null)=>
+            new(ok,state,message,client?.Account!=null,slot!=null,running!=null||controlling,
+                submit.IsEnabled,queue.Current?.Episode??0,receiptCount,snapshot){Workflow=CaptureWorkflowRuntime()};
+        if(closed||waitingForFlow)return Reply(false,"blocked","工作台正在切换。");
+        try{
+            if(request.Operation=="refresh_animeko_sources"){
+                RequireArguments(request.Arguments);
+                var status=await AnimekoUpstreamSync.RunAsync(true,CancellationToken.None,transport);
+                return Reply(status.Ok,status.Ok?"ok":status.State,status.Message,status);
+            }
+            RequireArguments(request.Arguments,"show","season","source_id");
+            string show=RequiredString(request.Arguments,"show",64);
+            int season=RequiredInteger(request.Arguments,"season",1,9999);
+            string sourceId=RequiredString(request.Arguments,"source_id",64);
+            var result=await Task.Run(async()=>{
+                using var db=new Store(RuntimePaths.Database);
+                return await db.ProbeAnimekoAsync(show,season,sourceId,CancellationToken.None,transport).ConfigureAwait(false);
+            });
+            return Reply(true,"ok",result.Status,result);
+        }catch(ArgumentException){return Reply(false,"invalid","请使用 list_sources 和追番库中的本地编号。");}
+        catch(InvalidOperationException error){return Reply(false,"blocked",error.Message);}
+        catch(Exception error)when(error is not OutOfMemoryException){
+            return Reply(false,"unavailable","Animeko 查集或订阅未更新，保留已有记录。");
+        }
+    }
+
+    internal async Task<CreatorReply> ReviewSourceHold(CreatorControlRequest request,System.Net.Http.HttpMessageHandler? transport=null)
+    {
+        CreatorReply Reply(bool ok,string state,string message,object? snapshot=null)=>
+            new(ok,state,message,client?.Account!=null,slot!=null,running!=null||controlling,
+                submit.IsEnabled,queue.Current?.Episode??0,receiptCount,snapshot){Workflow=CaptureWorkflowRuntime()};
+        if(closed||waitingForFlow)return Reply(false,"blocked","工作台正在切换，保留暂停。");
+        try{
+            RequireArguments(request.Arguments,"source_id","host","expected_held_since");
+            string id=RequiredString(request.Arguments,"source_id",64);
+            string host=RequiredString(request.Arguments,"host",253);
+            long since=RequiredLong(request.Arguments,"expected_held_since",1,253402300799);
+            using var db=new Store(RuntimePaths.Database);
+            var result=await db.ReviewSourceHoldAsync(id,host,since,CancellationToken.None,transport);
+            return Reply(result.Resumed,result.Resumed?"ok":"blocked",result.Message,result);
+        }catch(ArgumentException){return Reply(false,"invalid","请使用 list_sources 中同一来源的编号、主机和暂停时间。");}
+        catch(InvalidOperationException error){return Reply(false,"blocked",error.Message);}
+        catch(Exception error)when(error is not OutOfMemoryException){
+            return Reply(false,"unavailable","目录复核未确认，请从 list_sources 重新读取当前状态。");
+        }
+    }
+
     internal CreatorReply? HandleMcpSourceControl(CreatorControlRequest request)
     {
-        if (request.Operation is not ("list_sources" or "set_source_download" or "set_source_enabled" or
-            "move_source" or "pin_source" or "list_blocked_lines" or "replace_blocked_lines"))
+        if (request.Operation is not ("list_sources" or "list_source_lines" or "use_all_adapted_sources" or "set_source_download" or "set_source_enabled" or
+            "move_source" or "pin_source" or "list_blocked_lines" or "replace_blocked_lines" or "set_source_network" or "set_download_parallelism"))
             return null;
 
         CreatorReply Reply(bool ok, string state, string message, object? snapshot = null) =>
@@ -24,24 +89,90 @@ public sealed partial class CreatorWorkspace
         {
             switch (request.Operation)
             {
+                case "list_source_lines": return InspectSourceLines(request);
+                case "use_all_adapted_sources":
+                {
+                    RequireArguments(request.Arguments,"enabled");
+                    bool enabled=RequiredBoolean(request.Arguments,"enabled");
+                    if(closed||waitingForFlow||running!=null||controlling)
+                        return Reply(false,"blocked","工作台正在切换或执行任务，请全部停止后再调整来源。");
+                    using var db=new Store(RuntimePaths.Database);
+                    var displayed=db.SourceProviders();
+                    var active=db.SourcePoolActive();
+                    bool changed=db.UseAllAdaptedSources(enabled,displayed,active);
+                    var configured=db.SourceProviders();
+                    return Reply(true,"ok",enabled?"已启用全部适配来源，保留单站关闭与暂停。":
+                        "已停止自动纳入新来源，保留各站当前设置。",new{
+                        source="live_desktop_memory",current=true,observedAt=DateTimeOffset.UtcNow,
+                        changed,sourcePoolActive=db.SourcePoolActive(),
+                        granted=configured.Count(x=>x.Enabled&&x.DownloadAllowed&&Store.WatchSupported(x.Id)),
+                        catalogs=configured.Count(x=>!x.SupportsDownload&&x.Enabled&&x.CanLookup),
+                        sources=SourceSnapshot(configured)
+                    });
+                }
                 case "list_sources":
                 {
                     RequireArguments(request.Arguments);
                     using var db = new Store(RuntimePaths.Database);
                     var providers = db.SourceProviders();
+                    var adapted=db.SourcePoolCandidates(providers);
+                    var hostStatuses = db.WatchHostStatuses();
+                    var peers=db.PeerDirectory(providers,hostStatuses.Where(h=>h.Held).Select(h=>h.Host).ToArray());
+                    var matching = providers.ToDictionary(p => p.Id,
+                        p => Store.WatchCatalogHost(p) is {} catalog
+                            ? hostStatuses.Where(h => Store.WatchHostPaused([h.Host],catalog)).ToArray()
+                            : Array.Empty<WatchHostStatus>());
                     return Reply(true, "ok", "已读取本地来源设置。", new
                     {
                         source = "live_desktop_memory",
                         current = true,
                         observedAt = DateTimeOffset.UtcNow,
+                        sourceNetwork = SourceNetwork.Mode,
+                        parallelSegments = SourceNetwork.SegmentParallelism,
+                        sourcePoolActive = db.SourcePoolActive(),
+                        sourcePoolEligible = adapted.Count,
+                        mikanCatalog = db.MikanStatus(),
+                        animekoSyncRunning = AnimekoUpstreamSync.IsRunning,
+                        animekoSync = db.AnimekoSyncStatus(),
+                        aniChCatalog = db.AniChCatalogStatus(),
+                        aniChLatest = db.AniChLastUpdate(),
+                        animeFlowSyncRunning = AnimeFlowUpstreamSync.IsRunning,
+                        animeFlowSync = db.AnimeFlowSyncStatus(),
+                        animeFlowCoverage = AnimeFlowCoverage.Read(providers),
+                        // A media CDN is not necessarily the catalogue server.
+                        // Keep its hold visible without inventing an owner.
+                        otherHostHolds = hostStatuses.Where(h => h.Held &&
+                            !matching.Values.Any(hosts => hosts.Contains(h))).ToArray(),
                         sources = providers.Select(p => new
                         {
                             id = p.Id, name = p.Name, family = p.Family, rank = p.Rank,
                             enabled = p.Enabled, downloadAllowed = p.DownloadAllowed,
+                            poolEligible = adapted.Contains(p.Id), peer = peers.GetValueOrDefault(p.Id),
+                            watchSupported = Store.WatchSupported(p.Id),
+                            catalogHeld = matching[p.Id].Any(h => h.Held),
+                            catalogDiagnostics = matching[p.Id],
                             profileConfigured = p.Profile is not null, format = p.Format,
-                            upstreamVersion = p.UpstreamVersion, hasUpstreamApi = p.UpstreamApi.Length > 0
+                            metadataOnly = !p.SupportsDownload, catalogSupported = p.CanLookup, subscriptionState = p.SubscriptionState,
+                            upstreamVersion = p.UpstreamVersion, hasUpstreamApi = p.UpstreamApi.Length > 0,
+                            animeFlowAdapter = p.AnimeFlowAdapter,
+                            activeSearchVersion = p.ActiveSearchVersion
                         }).ToArray()
                     });
+                }
+                case "set_download_parallelism":
+                {
+                    RequireArguments(request.Arguments,"parallel_segments");
+                    int value=RequiredInteger(request.Arguments,"parallel_segments",1,4);
+                    if(SourceNetwork.SegmentParallelism!=value)SourceNetwork.SegmentParallelism=value;
+                    return Reply(true,"ok","后续分片下载使用新的并发数。",new{parallelSegments=SourceNetwork.SegmentParallelism});
+                }
+                case "set_source_network":
+                {
+                    RequireArguments(request.Arguments,"mode");
+                    string mode=RequiredString(request.Arguments,"mode",4);
+                    if(mode is not ("自动" or "系统代理" or "直连"))throw new ArgumentException();
+                    if(SourceNetwork.Mode!=mode)SourceNetwork.Mode=mode;
+                    return Reply(true,"ok","仅更新来源网络，账号和系统设置保持原样。",new{sourceNetwork=SourceNetwork.Mode});
                 }
                 case "set_source_download":
                 {
@@ -83,7 +214,7 @@ public sealed partial class CreatorWorkspace
                     return Reply(true, "ok", id.Length == 0 ? "已恢复按来源优先顺序选择。" : "已保存本季固定来源。", new
                     {
                         source = "live_desktop_memory", current = true, observedAt = DateTimeOffset.UtcNow,
-                        show, season, pinnedSource = db.PinnedSource(show, season), sources = SourceSnapshot(db)
+                        show, season, pinnedSource = db.PinnedSource(show, season), sources = SourceSnapshot(db.SourceProviders())
                     });
                 }
                 case "list_blocked_lines":
@@ -130,16 +261,17 @@ public sealed partial class CreatorWorkspace
 
     CreatorReply SourceChangedReply(Store db, string operation, string id)
     {
-        var source = db.SourceProviders().Single(x => x.Id == id);
+        var configured=db.SourceProviders();
+        var source = configured.Single(x => x.Id == id);
         return new CreatorReply(true, "ok", "来源设置已更新。", client?.Account is not null, slot is not null,
             running is not null || controlling, submit.IsEnabled, queue.Current?.Episode ?? 0, receiptCount, new
             {
                 source = "live_desktop_memory", current = true, operation, observedAt = DateTimeOffset.UtcNow,
-                changedSource = source.Id, sources = SourceSnapshot(db)
+                changedSource = source.Id, sources = SourceSnapshot(configured)
             }) { Workflow = CaptureWorkflowRuntime() };
     }
 
-    static object[] SourceSnapshot(Store db) => db.SourceProviders().Select(p => (object)new
+    static object[] SourceSnapshot(SourceProvider[] configured) => configured.Select(p => (object)new
     {
         id = p.Id, name = p.Name, family = p.Family, rank = p.Rank,
         enabled = p.Enabled, downloadAllowed = p.DownloadAllowed, profileConfigured = p.Profile is not null

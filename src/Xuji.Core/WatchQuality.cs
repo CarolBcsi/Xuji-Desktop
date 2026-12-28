@@ -36,10 +36,10 @@ public sealed partial class Store {
             var file=new FileInfo(saved.Source);
             var raw=new LocalEpisodeFile(owner.Id,r.Episode,saved.Source,file.Length,file.LastWriteTimeUtc);
             if(!LocalProgrammeQuality.TryGet(saved.Source,out int width,out int height)||!ProgrammeQuality.MeetsMinimum(width,height)||
-               !AutomaticEligible(LibraryCaption(raw,owner,r.Season,saved.Subject,evidence.SourceHash))||
-               !WatchRouteAllowed(r,saved.Subject)||owner.Season==""||
+               !CanWatch(LibraryCaption(raw,owner,r.Season,saved.Subject,evidence.SourceHash))||
+               !WatchRouteAllowed(r,saved.Subject,local:true)||owner.Season==""||
                !NativeAutoSlot.Preview(this).Contains((owner.Id,saved.Subject,owner.Season)))
-                return label+"已有排片记录，原片、简中线路或合集绑定待核对。";
+                return label+"已有排片记录，原片、字幕线路或合集绑定待核对。";
             return label+"已有本地成片，由本地排片队列核对，不重复收件。";
         }catch(Exception ex)when(ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException){
             return label+"无法核实本地成片或排片凭据，请核对媒体目录。";
@@ -66,10 +66,10 @@ public sealed partial class Store {
                 w=media.Width;h=media.Height;
             }
             if(ProgrammeQuality.MeetsMinimum(w,h))return WatchChange.None;
-        }else if(!CanRecoverWatch(saved,owner,paths,ct))return WatchChange.None;
+        }else return CanRecoverWatch(saved,owner,paths,ct)?WatchChange.Recover:WatchChange.None;
         if(LocalEpisodeRender.Occupied(saved.Source,MediaLibraryPaths.EpisodePath(paths.Output,name,r.Episode)))return WatchChange.None;
         using var cmd=Cmd("SELECT 1 FROM watch_play WHERE show=$0 AND season=$1 AND episode=$2 AND intake IS NULL",r.Show,r.Season,r.Episode);
-        return cmd.ExecuteScalar()==null?WatchChange.None:file.Exists?WatchChange.Upgrade:WatchChange.Recover;
+        return cmd.ExecuteScalar()==null?WatchChange.None:WatchChange.Upgrade;
     }
 
     // A missing file has no bytes to compare. Require the original map, subject,
@@ -77,22 +77,39 @@ public sealed partial class Store {
     bool CanRecoverWatch(WatchReceipt saved,ShowRow owner,MediaFolders paths,CancellationToken ct){
         var r=saved.Route;
         int ep=r.Episode;
-        if(Control().Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare||saved.RepairOf!=null||
+        var repair=ReadRepair(r.Show,r.Season,ep);
+        var original=OriginalForReview(owner,saved.Subject,r.Season,ep);
+        bool restore=original?.Digest==saved.Digest;
+        if(Control().Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare||
+           saved.RepairOf!=null&&saved.RepairOf!=(original?.Bvid??repair?.Original.Bvid)||
            saved.Gap.FirstSeen==default||saved.Gap.FirstSeen>DateTimeOffset.UtcNow||r.Original<=0||
            string.IsNullOrWhiteSpace(r.Revision)||string.IsNullOrWhiteSpace(r.Line)||Path.Exists(saved.Source)||
-           Path.Exists(saved.Source+".download.json")||ReadRepair(r.Show,r.Season,ep)!=null||
-           ReadVerifiedPublished(r.Show,r.Season,ep)||PriorArrival(r.Show,r.Season,ep)!=null||
-           !WatchRouteAllowed(r,saved.Subject)||PlaybackLineBlocklist.Listed(r.Source,saved.Line)||
-           !AutomaticEligible(PlaybackMark(r,saved.Line))||ReadWatch(r.Show,r.Season,ep)!=saved)return false;
+           Path.Exists(saved.Source+".download.json")||repair is {Ready:false}||
+           original==null&&ReadVerifiedPublished(r.Show,r.Season,ep)||PriorArrival(r.Show,r.Season,ep,localRepair:repair!=null)!=null||
+           PackLine(r.Revision) is not {} map||r.Original!=ep-map.Shift||
+           !WatchRouteAllowed(r,saved.Subject)&&!(saved.ProgrammeWork==CatalogWorkKey(map.Work)&&
+              ConfirmedAdditionalEpisodes(owner,saved.Subject,r.Season,ep-1,DateTimeOffset.UtcNow).Contains(ep))||
+           !EligibleWatchCaption(r,saved.Line)||ReadWatch(r.Show,r.Season,ep)!=saved)return false;
+        var output=MediaLibraryPaths.EpisodePath(paths.Output,ManualName(owner),ep);
+        var evidence=LocalEpisodeRender.BeforeSourceChange(saved.Source,output);
+        using var linked=Cmd("SELECT intake FROM watch_play WHERE show=$0 AND season=$1 AND episode=$2",r.Show,r.Season,ep);
+        var intake=linked.ExecuteScalar() as long?;
+        var job=intake==null?null:Intakes().SingleOrDefault(j=>j.Id==intake&&j.State=="ready"&&j.Source==saved.Source&&
+            j.Digest==saved.Digest&&j.Size==saved.Size&&j.Show==r.Show&&j.Season==r.Season&&j.Episode==ep);
+        if(intake!=null&&(!restore||job==null)||LocalEpisodeRender.Occupied(saved.Source,output)&&
+            (!restore||evidence?.SourceHash!=saved.Digest&&job?.Output!=output))return false;
         if(MigrationTable("render_jobs")){
-            using var q=Cmd("SELECT 1 FROM render_jobs WHERE source=$0 COLLATE NOCASE OR source_hash=$1 LIMIT 1",saved.Source,saved.Digest);
+            using var q=Cmd("""
+                SELECT 1 FROM render_jobs WHERE (source=$0 COLLATE NOCASE OR source_hash=$1)
+                AND NOT (id=$2 AND state='completed' AND source_hash=$1) LIMIT 1
+                """,saved.Source,saved.Digest,job?.RenderId??-1);
             if(q.ExecuteScalar()!=null)return false;
         }
         if(MigrationTable("local_intake")){
             using var q=Cmd("""
-                SELECT 1 FROM local_intake WHERE (show_id=$0 AND season=$1 AND episode=$2)
-                OR source=$3 COLLATE NOCASE OR local_file=$3 COLLATE NOCASE OR digest=$4 LIMIT 1
-                """,r.Show,r.Season,ep,saved.Source,saved.Digest);
+                SELECT 1 FROM local_intake WHERE ((show_id=$0 AND season=$1 AND episode=$2)
+                OR source=$3 COLLATE NOCASE OR local_file=$3 COLLATE NOCASE OR digest=$4) AND id<>$5 LIMIT 1
+                """,r.Show,r.Season,ep,saved.Source,saved.Digest,job?.Id??-1);
             if(q.ExecuteScalar()!=null)return false;
         }
 
@@ -105,9 +122,10 @@ public sealed partial class Store {
             var labels=NativeOrder.Labels.Matches(text);
             return labels.Count==1&&NativeOrder.TryNumber(labels[0],out int n)&&n==ep&&names.Exact(NativeOrder.Labels.Replace(text,"").Trim());
         }
-        if(CurrentPublicIndex()?.Directory.Videos.Any(v=>SameEpisode(v.Title))==true)return false;
+        if(CurrentPublicIndex()?.Directory.Videos.Any(v=>SameEpisode(v.Title)&&v.Aid!=(original?.Aid??repair?.Original.Aid))==true)return false;
         if(MigrationTable("native_posts")){
-            using var q=Cmd("SELECT season,title FROM native_posts WHERE ep=$0",ep);
+            using var q=Cmd("SELECT season,title FROM native_posts WHERE ep=$0 AND NOT (uid=$1 AND season=$2 AND aid=$3)",
+                ep,original?.Uid??-1,original?.Collection??-1,original?.Aid??-1);
             using var row=q.ExecuteReader();
             while(row.Read())if(row.GetInt64(0).ToString(System.Globalization.CultureInfo.InvariantCulture)==owner.Season||
                 SameEpisode(row.GetString(1)))return false;
@@ -123,6 +141,7 @@ public sealed partial class Store {
                 ct.ThrowIfCancellationRequested();
                 foreach(string path in Directory.EnumerateFiles(ShelfFiles.Folder(dir))){
                     ct.ThrowIfCancellationRequested();
+                    if(restore&&path==output&&(job?.Output==output||evidence?.SourceHash==saved.Digest))continue;
                     if(LocalEpisodeIndex.Episode(path,out var title)==ep&&keys.Contains(Key(title)))return false;
                 }
             }

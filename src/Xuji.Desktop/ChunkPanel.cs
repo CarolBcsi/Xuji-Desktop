@@ -5,7 +5,7 @@ namespace Xuji.Desktop;
 
 public sealed class ChunkPanel:Window {
     readonly TextBlock state=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8)};
-    readonly TextBox detail=new(){TextWrapping=TextWrapping.Wrap,IsReadOnly=true,MinHeight=72,MaxHeight=120,
+    readonly TextBox detail=new(){TextWrapping=TextWrapping.Wrap,IsReadOnly=true,MinHeight=52,MaxHeight=120,
         VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,6,0,0)};
     readonly TextBox minutes=new(){Text="360",Width=62,VerticalContentAlignment=VerticalAlignment.Center};
     readonly ListBox items=new(){DisplayMemberPath=nameof(ChunkEntry.Label)};
@@ -35,7 +35,12 @@ public sealed class ChunkPanel:Window {
         };
         top.Children.Add(commands);top.Children.Add(state);
         DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
-        DockPanel.SetDock(detail,Dock.Bottom);root.Children.Add(detail);root.Children.Add(items);
+        var records=new Grid();
+        records.RowDefinitions.Add(new(){Height=new GridLength(3,GridUnitType.Star),MinHeight=60});
+        records.RowDefinitions.Add(new(){Height=new GridLength(2,GridUnitType.Star),MinHeight=58,MaxHeight=126});
+        Grid.SetRow(detail,1);
+        records.Children.Add(items);records.Children.Add(detail);
+        root.Children.Add(records);
         Content=root;Loaded+=(_,_)=>Read();
     }
     void Read(bool? set=null,int period=360){

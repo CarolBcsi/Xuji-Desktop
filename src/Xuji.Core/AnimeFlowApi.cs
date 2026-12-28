@@ -297,8 +297,23 @@ public static partial class AnimeFlowProfiles {
         }
         return result.ToArray();
     }
+    // The Giri catalogue interleaves trailers and other extras among its
+    // numbered episodes. PublicVodIndex also resolves by the explicit number.
+    internal static int GiriNumber(ReadOnlySpan<char> label)=>
+        int.TryParse(label,NumberStyles.None,CultureInfo.InvariantCulture,out int n)&&n is >0 and <=99999?n:0;
+    internal static bool SameGiriWork(JsonElement root,SourceCandidate hit)=>
+        hit.Provider=="girigiri愛動漫"&&hit.Source==Store.FlowId(hit.Provider)&&
+        Regex.IsMatch(hit.Link,@"\A[1-9][0-9]{0,17}\z",RegexOptions.NonBacktracking)&&
+        root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("code",out var code)&&
+        code.ValueKind==JsonValueKind.Number&&code.TryGetInt32(out int status)&&status==1&&
+        root.TryGetProperty("info",out var info)&&info.ValueKind==JsonValueKind.Object&&
+        info.TryGetProperty("vod_id",out var id)&&id.ValueKind is JsonValueKind.String or JsonValueKind.Number&&
+        id.ToString()==hit.Link&&info.TryGetProperty("vod_name",out var title)&&title.ValueKind==JsonValueKind.String&&
+        title.GetString()==hit.Title;
     static EpisodeLine[] ReadDelimited(AnimeProfile source,SourceCandidate hit,JsonElement root,
         Dictionary<string,object?> variables,Dictionary<(string Line,int Episode),string>? links){
+        bool giri=source.Name=="girigiri愛動漫";
+        if(giri&&!SameGiriWork(root,hit))throw new InvalidDataException("Giri 详情作品编号或标题与所选作品不符。");
         var roadSeparator=source.RoadSeparator.Length==0?"$$$":source.RoadSeparator;
         var episodeSeparator=source.EpisodeSeparator.Length==0?"#":source.EpisodeSeparator;
         var fieldSeparator=source.FieldSeparator.Length==0?"$":source.FieldSeparator;
@@ -316,7 +331,8 @@ public static partial class AnimeFlowProfiles {
                 var field=entry.IndexOf(fieldSeparator,StringComparison.Ordinal);
                 if(field<0)throw new InvalidDataException("分集标签缺少地址分隔符");
                 var title=entry[..field];var rawUrl=entry[(field+fieldSeparator.Length)..];
-                int number=FlowDetails.Number(title);
+                int number=giri?GiriNumber(title):FlowDetails.Number(title);
+                if(giri&&number==0)continue;
                 if(source.Name=="量子资源网"){
                     if(number==0)continue;
                     if(!Uri.TryCreate(rawUrl,UriKind.Absolute,out var direct)||direct.Scheme!="https"||
@@ -327,6 +343,7 @@ public static partial class AnimeFlowProfiles {
                 labels.Add(number.ToString(CultureInfo.InvariantCulture));
                 pages.Add((number,ResolvePage(source,hit,variables,rawUrl,roadIndex,episodeIndex,number,"")));
             }
+            if(giri&&labels.Count==0)continue;
             var line=FlowDetails.Line(name,labels);result.Add(line);
             if(links!=null)foreach(var page in pages)
                 if(!links.TryAdd((line.Name,page.Number),page.Page))throw new InvalidDataException("线路集号重复");

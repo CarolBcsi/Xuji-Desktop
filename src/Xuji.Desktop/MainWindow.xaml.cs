@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Text.Json;
 using Microsoft.Win32;
 using Xuji.Core;
@@ -151,8 +152,11 @@ public partial class MainWindow : Window {
    if(renderId!=null)RenderRows.SelectedItem=renders.FirstOrDefault(x=>x.Id==renderId);
  }
  var selected=(DeliveryRows.SelectedItem as Delivery)?.RenderId;
- var deliveries=s.Deliveries();DeliveryRows.ItemsSource=deliveries;
- if(selected!=null)DeliveryRows.SelectedItem=deliveries.FirstOrDefault(x=>x.RenderId==selected);
+ var deliveries=s.Deliveries();
+ if(!DeliveryRows.Items.OfType<Delivery>().SequenceEqual(deliveries)){
+   DeliveryRows.ItemsSource=deliveries;
+   if(selected!=null)DeliveryRows.SelectedItem=deliveries.FirstOrDefault(x=>x.RenderId==selected);
+ }
  }
  if(page=="回账等待"){
  var pending=s.PendingReceipts();
@@ -166,12 +170,96 @@ public partial class MainWindow : Window {
  }
  if(page=="导入冲突")ImportConflicts.ItemsSource=s.LastImportReport()?.Conflicts;
  UpdateShell(s);}catch(Exception e){Status.Text="读取失败（未重置数据库）："+e.Message;}}
- async Task EnsureWorker(Func<bool> current){try{await RuntimePaths.Send(RuntimePaths.Database,"status");return;}catch(TimeoutException){}catch(OperationCanceledException){}catch(IOException){}
- if(!current())return;
- if(RuntimePaths.TestDirectory!=null)throw new InvalidOperationException("隔离验证只能连接已指定临时库的后台。");
- var exe=Path.Combine(AppContext.BaseDirectory,"worker","Xuji.Worker.exe");if(!File.Exists(exe))throw new FileNotFoundException("缺少独立后台，请使用完整发布目录",exe);
- Process.Start(new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true});
- for(int i=0;i<10;i++){if(!current())return;await Task.Delay(300);try{await RuntimePaths.Send(RuntimePaths.Database,"status");return;}catch(TimeoutException){}catch(OperationCanceledException){}catch(IOException){}}throw new IOException("后台启动超时");}
+ // A stopped Worker has no heartbeat until run-queue. Identify the actual
+ // server of this database's pipe, never a process found by name or stale PID.
+ [System.Runtime.InteropServices.DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+ static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
+ internal WorkerIdentity? IsolatedWorker {get;set;}
+ internal static bool SameWorker(WorkerIdentity? expected,WorkerIdentity? live)=>
+    expected is {Pid:>0,StartTicks:>0}&&live!=null&&expected.Pid==live.Pid&&expected.StartTicks==live.StartTicks&&
+    Path.IsPathFullyQualified(expected.Executable)&&Path.IsPathFullyQualified(live.Executable)&&
+    string.Equals(Path.GetFileName(expected.Executable),"Xuji.Worker.exe",StringComparison.OrdinalIgnoreCase)&&
+    string.Equals(expected.Executable,live.Executable,StringComparison.OrdinalIgnoreCase);
+ static bool HasWorker(string database){
+    if(!Mutex.TryOpenExisting("Local\\"+RuntimePaths.Pipe(database),out var mutex))return false;
+    mutex.Dispose();return true;
+ }
+ string ExpectedWorker(string database){
+    if(RuntimePaths.TestDirectory==null)
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"worker","Xuji.Worker.exe"));
+    var temp=Path.GetFullPath(Path.GetTempPath());
+    var expected=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","engine","Xuji.Worker.exe"));
+    if(Path.GetRelativePath(temp,database).Split(Path.DirectorySeparatorChar) is not [var lab,"offline.db"]||
+       !lab.StartsWith("Xuji-FlowCheck-",StringComparison.Ordinal)||
+       Path.GetRelativePath(temp,expected).Split(Path.DirectorySeparatorChar) is not [var root,"engine","Xuji.Worker.exe"]||
+       !root.StartsWith("Xuji-FlowDesktop-",StringComparison.Ordinal)||IsolatedWorker is not {} owner||
+       !expected.Equals(owner.Executable,StringComparison.OrdinalIgnoreCase)||!SameWorker(owner,WorkerIdentity.Find(owner.Pid)))
+        throw new InvalidOperationException("隔离验证只能复用本次临时资料库的后台。");
+    MediaEngine.RejectLinks(database);
+    MediaEngine.RejectLinks(expected);
+    return expected;
+ }
+ async Task<(WorkerIdentity Owner,string Reply)> WorkerRequest(string database,string command,WorkerIdentity? expected=null){
+    if(database!=RuntimePaths.Database)throw new InvalidOperationException("后台资料库路径已变化。");
+    var exe=ExpectedWorker(database);
+    using var pipe=new NamedPipeClientStream(".",RuntimePaths.Pipe(database),PipeDirection.InOut,
+        PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+    using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    await pipe.ConnectAsync(timeout.Token);
+    if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var pid)||pid is 0 or >int.MaxValue||
+       WorkerIdentity.Find((int)pid) is not {} live||!SameWorker(expected??live,live)||
+       RuntimePaths.TestDirectory!=null&&!SameWorker(IsolatedWorker,live)||database!=RuntimePaths.Database)
+        throw new IOException("后台身份或资料库已变化，已取消本次操作。");
+    if(!exe.Equals(live.Executable,StringComparison.OrdinalIgnoreCase)){
+        // Only a previous full installation may get a generation-scoped exit.
+        var parent=Path.GetDirectoryName(live.Executable)!;
+        if(RuntimePaths.TestDirectory!=null||!Path.GetFileName(parent).Equals("worker",StringComparison.OrdinalIgnoreCase)||
+           !File.Exists(Path.Combine(parent,"..","Xuji.Desktop.exe"))||
+           command!="status"&&!command.StartsWith("shutdown:",StringComparison.Ordinal))
+            throw new IOException("当前资料库连接的后台不属于本次安装。");
+        WorkerHealth.FingerprintOf(live.Executable);
+    }
+    using var writer=new StreamWriter(pipe,leaveOpen:true){AutoFlush=true};
+    using var reader=new StreamReader(pipe,leaveOpen:true);
+    await writer.WriteLineAsync(command);
+    var reply=await reader.ReadLineAsync(timeout.Token)??throw new IOException("后台无响应。");
+    return (live,reply);
+ }
+ async Task<WorkerIdentity?> EnsureWorker(Func<bool> current){
+    string database=RuntimePaths.Database,exe=ExpectedWorker(database);
+    if(!File.Exists(exe))throw new FileNotFoundException("缺少独立后台，请使用完整发布目录",exe);
+    if(!current())return null;
+    if(HasWorker(database)){
+        var (live,reply)=await WorkerRequest(database,"status");
+        if(!current())return null;
+        if(!reply.StartsWith("后台在线 / ",StringComparison.Ordinal))throw new IOException("后台响应不匹配。");
+        using var store=new Store(database);
+        var beat=store.ReadWorkerBeat();
+        if(exe.Equals(live.Executable,StringComparison.OrdinalIgnoreCase)&&
+           (beat==null||!SameWorker(beat.Owner,live)||beat.Fingerprint==WorkerHealth.FingerprintOf(exe)))return live;
+        await StopMismatchedWorker(database,live);
+    }
+    if(!current())return null;
+    if(RuntimePaths.TestDirectory!=null||HasWorker(database))throw new IOException("无法确认本次后台，未启动第二个进程。");
+    using var started=Process.Start(new ProcessStartInfo(exe){
+        UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=Path.GetDirectoryName(exe)
+    })??throw new IOException("未能启动后台。");
+    var owner=new WorkerIdentity(started.Id,started.StartTime.ToUniversalTime().Ticks,exe);
+    var ready=await WorkerRequest(database,"status",owner);
+    if(!ready.Reply.StartsWith("后台在线 / ",StringComparison.Ordinal))throw new IOException("新版后台未就绪。");
+    return ready.Owner;
+ }
+ async Task StopMismatchedWorker(string database,WorkerIdentity owner){
+    using var store=new Store(database);
+    var state=store.Control();
+    if(RuntimePaths.TestDirectory!=null||state.Intent!="stopped")
+        throw new IOException("已有其他版本的后台正在运行，未重复启动。");
+    var stopped=await WorkerRequest(database,"shutdown:"+state.Generation,owner);
+    if(stopped.Reply!="后台正在退出")throw new IOException("原后台未确认停止，未启动第二个进程。");
+    for(int i=0;i<40&&HasWorker(database);i++)await Task.Delay(75);
+    if(HasWorker(database))ForceStopRecordedWorker(database,state.Generation,owner);
+    if(HasWorker(database))throw new IOException("原后台尚未退出，未启动第二个进程。");
+ }
  async void Drill(object sender,RoutedEventArgs e)=>await StartDesktop("drill");
  async void Stop(object sender,RoutedEventArgs e)=>await StopDesktop(false);
  async void Shutdown(object sender,RoutedEventArgs e)=>await StopDesktop(true);
@@ -227,8 +315,11 @@ public partial class MainWindow : Window {
         };
         s.SetScopePaused(scope,key,!held);
         saved=true;
+        (StudioHost.Content as CreatorWorkspace)?.InvalidateMembershipAudit();
         string message;
-        if(!held){
+        if(scope=="upload"&&StudioHost.Content is CreatorWorkspace creator&&creator.ChangePostingScope(!held)){
+            message=held?"已恢复投稿，正在核对下一集。":"已暂停新投稿。下载、出片、回查和合集整理继续。";
+        }else if(!held){
             var stopped=$"已暂停{label}，本次自动任务已停止。解除暂停后需重新确认启动，已发送的请求请核对回执。";
             message=StudioHost.Content is CreatorWorkspace pane&&pane.CancelForScopePause(stopped,key)
                 ?stopped:$"已暂停{label}。已发送的请求请核对回执。";
@@ -249,8 +340,48 @@ public partial class MainWindow : Window {
     else Status.Text="请只选一部番剧再暂停或恢复。";
  }
  async void RunRenderQueue(object sender,RoutedEventArgs e)=>await StartDesktop("run-queue");
- void CancelSelectedRender(object sender,RoutedEventArgs e){if(RenderRows.SelectedItem is not RenderJob job){Status.Text="请选择渲染任务";return;}try{using var s=new Store(RuntimePaths.Database);s.CancelRenderJob(job.Id);Status.Text="取消请求已持久化";Refresh();}catch(Exception ex){Status.Text=ex.Message;}}
- void RetrySelectedRender(object sender,RoutedEventArgs e){if(RenderRows.SelectedItem is not RenderJob job){Status.Text="请选择渲染任务";return;}try{using var s=new Store(RuntimePaths.Database);s.RetryRenderJob(job.Id);Status.Text="已核对源指纹和输出路径，重入队列；未解除全局停机";Refresh();}catch(Exception ex){Status.Text=ex.Message;}}
+ bool renderRetryPending;
+ void RenderSelectionChanged(object sender,SelectionChangedEventArgs e)=>UpdateRenderActions();
+ void UpdateRenderActions(){
+  var job=RenderRows.SelectedItem as RenderJob;
+  RenderCancelSelected.IsEnabled=job is {State:"queued" or "running",Error:not "CANCEL_REQUESTED"};
+  RenderRetrySelected.IsEnabled=!renderRetryPending&&job is {State:"needs_review" or "cancelled"};
+  RenderPreflightSelected.IsEnabled=job is {State:"completed"};
+  RenderViewSelected.IsEnabled=job!=null;
+ }
+ void CancelSelectedRender(object sender,RoutedEventArgs e){
+  if(RenderRows.SelectedItem is not RenderJob {State:"queued" or "running",Error:not "CANCEL_REQUESTED"} job){
+   Status.Text="请选择排队中或正在渲染且尚未申请取消的任务。";return;
+  }
+  try{
+   using var db=new Store(RuntimePaths.Database);
+   bool changed=db.CancelRenderJob(job.Id,job.Generation,job.State);
+   Refresh();
+   Status.Text=!changed?"任务状态已变化，未发送取消请求。":job.State=="queued"?
+    $"已取消排队任务 #{job.Id}。":$"已申请取消任务 #{job.Id}，等待后台确认。";
+  }catch(Exception ex){Status.Text=ex.Message;}
+ }
+ async void RetrySelectedRender(object sender,RoutedEventArgs e){
+  if(renderRetryPending||stopping||exiting)return;
+  if(RenderRows.SelectedItem is not RenderJob {State:"needs_review" or "cancelled"} job){
+   Status.Text="请选择待核实或已取消的任务。";return;
+  }
+  using var work=MediaWorkScope.Link();
+  string path=RuntimePaths.Database;
+  renderRetryPending=true;UpdateRenderActions();
+  Status.Text=$"正在核对任务 #{job.Id} 的原片、尾段和输出路径…";
+  try{
+   bool changed=await Task.Run(()=>{
+    using var db=new Store(path);
+    return db.RetryRenderJob(job.Id,job.Generation,job.State,work.Token);
+   },work.Token);
+   if(stopping||exiting||work.IsCancellationRequested||ActiveKey!="后台渲染")return;
+   Refresh();
+   Status.Text=changed?$"任务 #{job.Id} 已重新排队，后台启停状态不变。":"任务状态已变化，未重新入队。";
+  }catch(OperationCanceledException)when(work.IsCancellationRequested){}
+  catch(Exception ex){if(!stopping&&!exiting&&ActiveKey=="后台渲染")Status.Text=ex.Message;}
+  finally{renderRetryPending=false;if(!exiting)UpdateRenderActions();}
+ }
  async void BindSample(object sender,RoutedEventArgs e){
   if(RenderRows.SelectedItem is not RenderJob job||!int.TryParse(SampleSeason.Text,out var season)||!int.TryParse(SampleEpisode.Text,out var episode)||season<1||episode<1){
    Status.Text="请选择已完成渲染，并填写正整数季、集";return;

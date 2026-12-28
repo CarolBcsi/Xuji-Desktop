@@ -24,8 +24,8 @@ public sealed class RouteSandbox:IDisposable {
     // Use the real user-order command in the disposable fixture only.
     internal static string PreferRice(Store db){
         var before=db.SourceProviders();
-        if(before[0].Id!="FSDM"||before[1].Name!="xfdmnext"||before[^1].Id!="AniCh")
-            throw new InvalidDataException("测试前未得到番薯、稀饭、其余来源、AniCh 的默认顺序。");
+        if(before[0].Id!="FSDM"||before[1].Name!="xfdmnext"||before[2].Id!="AniCh")
+            throw new InvalidDataException("测试前未得到番薯、稀饭、AniCh、其余来源的默认顺序。");
         var rice=before[1].Id;
         db.MoveSource(rice,-1);
         if(!db.SourceProviders().Select(p=>p.Id).SequenceEqual(new[]{rice,"FSDM"}.Concat(before.Skip(2).Select(p=>p.Id))))

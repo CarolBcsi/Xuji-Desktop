@@ -89,19 +89,20 @@ Task AuditTick(Store store,long generation,CancellationToken token){
  return Task.CompletedTask;
 }
 async Task Loop(Func<Store,long,CancellationToken,Task> tick,bool recovery=false,int delay=800){
+ using var poll=new Store.WorkerPoll(path);
  try{
   while(!cancel.IsCancellationRequested){
    try{
     using var scope=MediaWorkScope.Enter(path);
     using var work=MediaWorkScope.Link(cancel.Token);
-    using var store=new Store(path);
-    var state=store.Control();
+    var store=poll.Next(out var state);
     if(state.Intent=="simulation"&&(recovery||Volatile.Read(ref clearedGeneration)==state.Generation)&&!work.IsCancellationRequested){
      try{await tick(store,state.Generation,work.Token);}
-     catch(OperationCanceledException)when(work.IsCancellationRequested||store.Control()!=state){}
+     catch(OperationCanceledException)when(work.IsCancellationRequested||store.Control()!=state){poll.Reset();}
     }
    }catch(Microsoft.Data.Sqlite.SqliteException e)when(e.SqliteErrorCode is 5 or 6){
     // Busy writer: retry this consumer without stopping the others.
+    poll.Reset();
    }
    await Task.Delay(delay,cancel.Token);
   }
@@ -131,4 +132,4 @@ await Task.WhenAll(server,
  Task.Run(()=>Loop(InboxTick)),Task.Run(()=>Loop(SubmissionTick,recovery:true)),Task.Run(()=>Loop(AuditTick)),
  Task.Run(()=>Loop(MirrorTick,delay:1200)),
  Task.Run(()=>Loop((s,g,t)=>s.ProcessIntake(t,g))),
- Task.Run(()=>Loop((s,g,t)=>RenderQueueRunner.RunOne(path,t,g))));
+ Task.Run(()=>Loop((s,g,t)=>s.RunNextRenderAsync(t,g))));

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -10,8 +11,8 @@ public sealed class AniChWindow:Window {
     readonly TextBox user=new(){MaxLength=128};
     readonly PasswordBox password=new(){MaxLength=128};
     readonly TextBox keyword=new(){MaxLength=120};
-    readonly TextBlock accountState=new(){TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold};
-    readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,4)};
+    readonly TextBlock accountState=new(){TextTrimming=TextTrimming.CharacterEllipsis,FontWeight=FontWeights.SemiBold};
+    readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,LineStackingStrategy=LineStackingStrategy.BlockLineHeight,LineHeight=18};
     readonly ListBox results=new(){DisplayMemberPath=nameof(SearchRow.Label)};
     readonly ListBox episodes=new(){DisplayMemberPath=nameof(EpisodeRow.Label)};
     readonly ListBox lines=new();
@@ -27,9 +28,15 @@ public sealed class AniChWindow:Window {
     readonly bool requireEncoder;
     string? savedFolder;
     AniChLine[] routes=[];
-    sealed record SearchRow(AniChItem Item){public string Label=>$"{LabelText(Item.Title)}  ·  AniCh ID {Item.Id}";}
+    sealed record SearchRow(AniChItem Item){
+        public string Label=>$"{LabelText(Item.Title)}  ·  AniCh ID {Item.Id}"+
+            (Item.Episode>0?$"  ·  更新至 {Item.Episode} 集":"")+
+            (Item.DeclaredCount is {} count?$"  ·  共 {count} 集":"")+
+            (Item.Status switch{"finale"=>"  ·  已完结","released"=>"  ·  已上映",_=>""});
+    }
     sealed record EpisodeRow(AniChEpisode Item){
-        public string Label=>$"第 {Item.Number} 集"+(Item.Title.Length==0?"":$"  ·  {LabelText(Item.Title)}")+
+        public string Label=>$"第 {Item.Number} 集"+(Item.Issue(DateTimeOffset.UtcNow) is {Length:>0} issue?$"  ·  {issue}":"")+
+            (Item.Title.Length==0?"":$"  ·  {LabelText(Item.Title)}")+
             (Item.Seconds is >0 and <86400?$"  ·  {TimeSpan.FromSeconds(Item.Seconds):hh\\:mm\\:ss}":"");
     }
     static string LabelText(string value,string fallback="未命名")=>
@@ -43,13 +50,15 @@ public sealed class AniChWindow:Window {
     readonly Func<long,long,string?,CancellationToken,Task<AniChLine[]>> readLines;
     readonly Func<AniChLine,CancellationToken,Task<string>> checkLine;
     readonly Func<PlayMedia,CancellationToken,Task<double?>>? measure;
+    readonly AniChCatalogSchedule? catalog;
     readonly Func<AniChLine,string,CancellationToken,Task<string>> saveLine;
     readonly Func<string?> pickFolder;
     CancellationTokenSource? active;
     string? token;
     bool temporary,unreadable,closed;
 
-    public AniChWindow():this(AniChClient.LoginAsync,AniChClient.SearchAsync,AniChClient.EpisodesAsync,AniChClient.VodAsync,findPage:AniChClient.SearchPageAsync){}
+    public AniChWindow():this(AniChClient.LoginAsync,AniChClient.SearchAsync,AniChClient.EpisodesAsync,AniChClient.VodAsync,
+        findPage:AniChClient.SearchPageAsync,catalog:Store.AniChRequests){}
     internal AniChWindow(string title):this(){
         keyword.Text=title;
         Loaded+=async (_,_)=>await Search();
@@ -62,10 +71,11 @@ public sealed class AniChWindow:Window {
         Func<AniChLine,string,CancellationToken,Task<string>>? saveLine=null,
         Func<string?>? pickFolder=null,
         Func<string,long,string?,CancellationToken,Task<AniChItem[]>>? findPage=null,
-        Func<PlayMedia,CancellationToken,Task<double?>>? measure=null){
+        Func<PlayMedia,CancellationToken,Task<double?>>? measure=null,AniChCatalogSchedule? catalog=null){
         this.signIn=signIn;this.find=find;this.readEpisodes=readEpisodes;this.readLines=readLines;
         this.findPage=findPage;
         this.measure=measure;
+        this.catalog=catalog;
         this.checkLine=checkLine??AniChLineCheck.CheckAsync;
         requireEncoder=saveLine==null;
         this.saveLine=saveLine??AniChLineCheck.SaveAsync;
@@ -76,8 +86,11 @@ public sealed class AniChWindow:Window {
         var head=new StackPanel();
         DockPanel.SetDock(head,Dock.Top);
         root.Children.Add(head);
+        accountState.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=accountState});
         head.Children.Add(accountState);
-        head.Children.Add(status);
+        var feedback=new ScrollViewer{Content=status,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=36,Margin=new Thickness(0,4,0,4)};
+        status.SizeChanged+=(_,_)=>feedback.ScrollToTop();
+        head.Children.Add(feedback);
         var fields=new System.Windows.Controls.Primitives.UniformGrid{Columns=2};
         fields.Children.Add(Section("账号（邮箱或用户 ID）",user));
         fields.Children.Add(Section("密码（仅本次登录使用）",password));
@@ -97,7 +110,16 @@ public sealed class AniChWindow:Window {
         if(MediaLibraryPaths.Enabled){saveEpisode.Content="保存所选集";saveEpisode.ToolTip="按番名保存到设置中的下载目录。";}
         timings.ToolTip="只读取公开清单或视频头，保留原线路号。时长相近仍可能有画面广告。";
         checkLines.ToolTip="读取首段或文件头，需要在「来源与分集」中允许下载。";
-        body.Children.Add(Section("本集线路    来源  ·  线路名  ·  类型",lines,new WrapPanel{Children={timings,checkLines,saveEpisode,saveAs,openFolder}}));
+        var commands=new WrapPanel{Children={timings,checkLines,saveEpisode,saveAs,openFolder}};
+        commands.SizeChanged+=(_,e)=>{
+            if(!e.WidthChanged)return;
+            bool compact=e.NewSize.Width<555;
+            foreach(Button button in commands.Children){
+                button.Padding=new Thickness(compact?4:10,5,compact?4:10,5);
+                button.Margin=new Thickness(0,4,compact?3:6,4);
+            }
+        };
+        body.Children.Add(Section("本集线路    来源  ·  线路名  ·  类型",lines,commands));
         root.Children.Add(body);
         Content=root;
 
@@ -149,7 +171,7 @@ public sealed class AniChWindow:Window {
         search.IsEnabled=idle&&token!=null&&!string.IsNullOrWhiteSpace(keyword.Text);
         more.IsEnabled=idle&&token!=null&&findPage!=null&&nextCursor>0;
         loadEpisodes.IsEnabled=idle&&token!=null&&results.SelectedItem is SearchRow;
-        loadLines.IsEnabled=loadEpisodes.IsEnabled&&episodes.SelectedItem is EpisodeRow;
+        loadLines.IsEnabled=loadEpisodes.IsEnabled&&episodes.SelectedItem is EpisodeRow selected&&selected.Item.Issue(DateTimeOffset.UtcNow)=="";
         timings.IsEnabled=checkLines.IsEnabled=loadLines.IsEnabled&&routes.Length>0;
         saveEpisode.IsEnabled=checkLines.IsEnabled&&lines.SelectedIndex>=0&&lines.SelectedIndex<routes.Length;
         saveAs.IsEnabled=saveEpisode.IsEnabled;
@@ -168,7 +190,7 @@ public sealed class AniChWindow:Window {
                 if(db.AniChAccount() is {} saved){
                     token=saved.Token;
                     accountState.Text=$"已读取本机登录信息 · {LabelText(saved.User)}";
-                    status.Text="输入作品名搜索，再选择作品和分集查看线路。";
+                    status.Text=catalog!=null&&db.AniChCatalogPause() is {Length:>0} why?why:"输入作品名搜索，再选择作品和分集查看线路。";
                 }else{accountState.Text="尚未登录";status.Text="登录后可搜索作品，按集查看聚合线路。";}
             }catch(InvalidDataException){
                 unreadable=true;
@@ -231,21 +253,34 @@ public sealed class AniChWindow:Window {
         UpdateButtons();
     }
 
-    bool SessionReady(){
+    bool SessionReady(bool metadata=false){
         if(active!=null||closed||token==null)return false;
-        if(temporary)return true;
+        if(temporary&&(!metadata||catalog==null))return true;
         try{
             using var db=new Store(RuntimePaths.Database);
-            if(db.AniChAccount()?.Token==token)return true;
+            if(metadata&&catalog!=null&&db.AniChCatalogPause() is {Length:>0} pause){status.Text=pause;return false;}
+            if(temporary||db.AniChAccount()?.Token==token)return true;
             Refresh();status.Text="本机登录信息已变更，请重新搜索。";
-        }catch(Exception){status.Text="暂时无法核对本机登录信息，请重试或重新登录。";}
+        }catch(Exception){status.Text="暂时无法核对本机登录与站点暂停记录，未发送请求。";}
         return false;
     }
 
+    Task Catalog<T>(string operation,Func<string?,CancellationToken,Task<T>> request,Action<T> apply){
+        string? session=token;
+        bool transient=temporary;
+        return Request(operation,async ct=>{
+            if(catalog==null)return await request(session,ct);
+            status.Text=$"正在{operation}，与自动查集共用站点请求间隔，可随时取消。";
+            using var db=new Store(RuntimePaths.Database);
+            return await db.ReadManualAniChMetadata(()=>request(session,ct),transient?null:session,ct,schedule:catalog);
+        },apply);
+    }
+
     async Task Search(){
-        if(!search.IsEnabled||!SessionReady())return;
+        if(!search.IsEnabled||!SessionReady(true))return;
+        string title=keyword.Text.Trim();
         ClearResults();
-        await Request("搜索",ct=>find(keyword.Text.Trim(),token,ct),rows=>{
+        await Catalog("搜索",(login,ct)=>find(title,login,ct),rows=>{
             searchItems.AddRange(rows);nextCursor=rows.LastOrDefault()?.Id??0;
             results.ItemsSource=rows.Select(x=>new SearchRow(x)).ToArray();
             status.Text=rows.Length==0?"没有搜索结果，请换一个作品名。":$"搜索到 {rows.Length} 条。请选择作品后读取分集。";
@@ -253,9 +288,10 @@ public sealed class AniChWindow:Window {
     }
 
     async Task LoadMore(){
-        if(!more.IsEnabled||!SessionReady()||findPage==null)return;
+        if(!more.IsEnabled||!SessionReady(true)||findPage==null)return;
+        string title=keyword.Text.Trim();
         var cursor=nextCursor;
-        await Request("加载更多",ct=>findPage(keyword.Text.Trim(),cursor,token,ct),rows=>{
+        await Catalog("加载更多",(login,ct)=>findPage(title,cursor,login,ct),rows=>{
             var known=searchItems.Select(x=>x.Id).ToHashSet();
             var added=rows.Where(x=>known.Add(x.Id)).ToArray();
             searchItems.AddRange(added);
@@ -267,22 +303,27 @@ public sealed class AniChWindow:Window {
     }
 
     async Task LoadEpisodes(){
-        if(results.SelectedItem is not SearchRow selected||!SessionReady())return;
+        if(results.SelectedItem is not SearchRow selected||!SessionReady(true))return;
         episodes.ItemsSource=null;ClearLines();
-        await Request("读取分集",ct=>readEpisodes(selected.Item.Id,token,ct),rows=>{
+        await Catalog("读取分集",(login,ct)=>readEpisodes(selected.Item.Id,login,ct),rows=>{
             if(!ReferenceEquals(results.SelectedItem,selected))return;
-            episodes.ItemsSource=rows.Select(x=>new EpisodeRow(x)).ToArray();
-            status.Text=rows.Length==0?"该作品暂无分集。":$"已读取 {rows.Length} 集。请选择分集后读取线路。";
+            var catalog=AniChEpisode.Index(rows,DateTimeOffset.UtcNow);
+            episodes.ItemsSource=catalog.Rows.Select(x=>new EpisodeRow(x)).ToArray();
+            status.Text=catalog.Rows.Length==0?"该作品暂无分集。":
+                $"已读取 {catalog.Rows.Length} 集，可查线路 {catalog.Numbers.Length} 集。"+catalog.Summary;
         });
     }
 
     async Task LoadLines(){
-        if(results.SelectedItem is not SearchRow work||episodes.SelectedItem is not EpisodeRow selected||!SessionReady())return;
+        if(results.SelectedItem is not SearchRow work||episodes.SelectedItem is not EpisodeRow selected||
+           selected.Item.Issue(DateTimeOffset.UtcNow)!=""||!SessionReady(true))return;
         ClearLines();
         long number=selected.Item.Number;
-        await Request("读取线路",ct=>readLines(work.Item.Id,number,token,ct),rows=>{
+        await Catalog("读取线路",(login,ct)=>readLines(work.Item.Id,number,login,ct),rows=>{
             if(!ReferenceEquals(results.SelectedItem,work)||!ReferenceEquals(episodes.SelectedItem,selected))return;
-            var matching=AniChLine.ForEpisode(rows,number);
+            bool mixed=rows.Any(x=>x.Episode!=0&&x.Episode!=number);
+            var matching=AniChLine.ForEpisode(rows,number)
+                .Where(x=>(!mixed||x.Episode!=0)&&(x.WorkTitle==""||x.WorkTitle==work.Item.Title)).ToArray();
             routes=matching;
             lines.ItemsSource=new ObservableCollection<string>(matching.Select((line,i)=>LineLabel(line,i)));
             int count=matching.Select(x=>LabelText(x.Source,"")).Where(x=>x!="").Distinct(StringComparer.OrdinalIgnoreCase).Count();

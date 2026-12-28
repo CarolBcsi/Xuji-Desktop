@@ -7,4 +7,5 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/Xuji.Core/Xuji.Core.csproj"/></ItemGroup>
+  <ItemGroup><Compile Include="../PreuploadGateCheck/VirtualPreuploadSchedule.cs" Link="VirtualPreuploadSchedule.cs"/></ItemGroup>
 </Project>

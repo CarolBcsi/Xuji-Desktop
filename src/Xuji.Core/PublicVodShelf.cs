@@ -127,11 +127,12 @@ internal static class PublicVodShelf {
                 MediaLibraryPaths.PrepareFolder(Path.GetDirectoryName(Receipt)!);
             }
         }
-        public async Task<string> Acquire(Func<string,Task<string>> download,Action guard,CancellationToken ct,string encoder){
+        public async Task<string> Acquire(Func<string,Task<string>> download,Action guard,CancellationToken ct,string encoder,Func<string,Task>? inspect=null){
             async Task Verify(string path){
                 ct.ThrowIfCancellationRequested();
                 MediaEngine.RejectLinks(path);
-                await ProgrammeQuality.RequireFileAsync(path,encoder,ct).ConfigureAwait(false);
+                if(inspect!=null)await inspect(path).ConfigureAwait(false);
+                else await ProgrammeQuality.RequireFileAsync(path,encoder,ct).ConfigureAwait(false);
                 Check();guard();
             }
             if(Raw==null){
@@ -205,7 +206,7 @@ public sealed partial class Store {
     public async Task<string> ReceivePublicVodAsync(string folder,IProgress<string>? progress,CancellationToken token){
         ShelfStopped();
         return await ReceiveVod(folder,progress,token,false).ConfigureAwait(false)??
-            "暂无可接收的简中缺集。只使用勾选的下载源；番薯和稀饭为默认源，其他来源未勾选不下载。";
+            "暂无可接收的缺集。优先简中和简繁，繁中候补。仅使用启用并已授权的来源，遵循本季字幕设置。";
     }
 
     async Task<string?> ReceiveVod(string folder,IProgress<string>? progress,CancellationToken token,bool auto){
@@ -233,8 +234,7 @@ public sealed partial class Store {
             var pin=PinnedSource(show,season);
             if(pin!=""&&pin!=source)continue;
             var site=proof.Sites.SingleOrDefault(x=>x.Provider=="girigiri愛動漫");
-            if(site==null||site.Work<=0||site.ExactTitle==""||site.Line==""||
-                !AutomaticEligible(EditionTags.Classify(site.ExactTitle,site.Line)))continue;
+            if(site==null||site.CatalogSource!=""||site.Work<=0||site.ExactTitle==""||site.Line=="")continue;
             if(SourceCandidates(show,season).Any(x=>x.Bound&&x.Source==source&&
                 (x.Link!=site.Work.ToString()||x.Title!=site.ExactTitle||x.Verdict!="精确")))continue;
             var prior=SeasonProviders(show,season).Where(p=>p.Enabled&&p.DownloadAllowed&&(pin==""||pin==p.Id))
@@ -242,8 +242,22 @@ public sealed partial class Store {
             // A paused catalog cannot serve an old gap. An independent feed still owns its attachment.
             var active=ActiveCatalogPriority(prior,OnlineWatchHolds());
             var localNew=PublicVodShelf.LocalEpisodes(show,subject,season,token);
-            foreach(var ep in site.Selected.Intersect(site.Simplified).Except(local).Except(localNew).Order()){
-                if(ep<=0||ep>99999||ep-site.Shift<=0||!site.Numbers.Contains(ep)||
+            var window=new EpisodeWindow(proof.Air,DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime),
+                EffectiveEpisodeTotal(show,subject,season));
+            var edition=CurrentEdition(show,season);
+            foreach(var ep in site.Selected.Except(local).Except(localNew).Order()){
+                // Older snapshots only prove which episodes had simplified subtitles.
+                // A traditional fallback always requires a per-episode line.
+                bool hasRecordedLine=site.Lines.TryGetValue(ep,out var line);
+                if(!hasRecordedLine){
+                    if(!site.Simplified.Contains(ep))continue;
+                    line=site.Line;
+                }
+                if(string.IsNullOrWhiteSpace(line))continue;
+                var caption=EditionTags.Classify(site.ExactTitle,line);
+                if(!hasRecordedLine&&!EditionRule.HasHans(caption))continue;
+                if(!AutomaticEligible(caption)||!edition.Accepts(caption)||PlaybackLineBlocklist.Listed(source,line))continue;
+                if(!window.Allows(ep)||ep-site.Shift<=0||!site.Numbers.Contains(ep)||
                    !ReceptionRule(show,season).Includes(ep)||IsReviewBlocked(show,season,ep)||
                    pending.Any(j=>j.Show==show&&j.Season==season&&j.Episode==ep)||
                    FeedObservations().Any(f=>f.Show==show&&f.Season==season&&f.Episode==ep&&prior.Any(p=>p.Id==f.Source)&&f.Mp4!="")||
@@ -254,14 +268,13 @@ public sealed partial class Store {
                 if(Paused())return null;
                 var encoder=ConfiguredEncoder();
                 if(encoder==null||!EnvironmentCheck.Pair(encoder))throw new InvalidOperationException("请先配置媒体工具。");
-                var line=site.Lines.GetValueOrDefault(ep,site.Line);
-                if(!AutomaticEligible(EditionTags.Classify(site.ExactTitle,line)))continue;
                 var target=new PublicVodTarget(show,subject,site.Work,site.ExactTitle,ep-site.Shift,ep,line);
                 void Guard(){
                     token.ThrowIfCancellationRequested();
                     if(Control()!=control||SourcePolicyEpoch()!=epoch||!SourceDownloadAllowed(source)||
                         !Shows().Contains(owner)||!WatchAllowed(owner,subject,season)||IsReviewBlocked(show,season,ep)||
                         !ReceptionRule(show,season).Includes(ep)||ConfiguredEncoder()!=encoder||Paused()||
+                        PlaybackLineBlocklist.Listed(source,line)||
                         Proof(show)?.At!=proof.At||Intakes().Any(j=>j.Show==show&&j.Season==season&&j.Episode==ep))
                         throw new InvalidOperationException("下载授权、来源、名单或任务已变化，停止处理。");
                 }
@@ -269,7 +282,7 @@ public sealed partial class Store {
                 var plan=new PublicVodShelf.Plan(ManualFolders(),show,subject,season,ep,ManualName(owner),target);
                 plan.PrepareOutput();
                 string dest=plan.Output;
-                progress?.Report($"正在接收 {owner.Site} 第 {ep} 话 · {site.Provider} · 简中");
+                progress?.Report($"正在接收 {owner.Site} 第 {ep} 话 · {site.Provider} · {caption.Language}");
                 async Task<string> Download(string cache){
                     string sourceFile;
                     try{
@@ -285,7 +298,7 @@ public sealed partial class Store {
                         throw new InvalidOperationException("接收期间发现同集或名单变化，未归档。");
                     return sourceFile;
                 }
-                string path=await plan.Acquire(Download,Guard,token,encoder).ConfigureAwait(false);
+                string path=await plan.Acquire(Download,Guard,token,encoder,p=>InspectManualPlayback(p,encoder,source,line,owner.Site,ep,token,progress)).ConfigureAwait(false);
                 Guard();
                 progress?.Report($"已核验正片，正在拼接 {owner.Site} 第 {ep} 话…");
                 var rendered=await plan.Stage(path,encoder,token).ConfigureAwait(false);
@@ -293,8 +306,8 @@ public sealed partial class Store {
                 using(var stream=File.OpenRead(rendered))digest=Convert.ToHexString(await SHA256.HashDataAsync(stream,token));
                 Guard();
                 plan.Publish(rendered,new(target,null,show,subject,season,ep,owner.Site,new FileInfo(rendered).Length,digest));
-                Event("VOD_RENDER",$"{show} S{season} E{ep} · {site.Provider} · 简中 · {digest}");
-                return $"{owner.Site} 第 {ep} 话简中出片完成，未投稿：{dest}";
+                Event("VOD_RENDER",$"{show} S{season} E{ep} · {site.Provider} · {caption.Language} · {digest}");
+                return $"{owner.Site} 第 {ep} 话{caption.Language}出片完成，未投稿：{dest}";
             }
         }
         return null;

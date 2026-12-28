@@ -19,10 +19,10 @@ public sealed partial class Store {
         }
         Check();
         var air=await LoadAir(show,subject,ct).ConfigureAwait(false);
-        if(air.Length==0)throw new InvalidDataException("Bangumi 未返回有效正片排期。");
+        if(air.Length==0)progress?.Report("Bangumi 无正片排期，逐集核对已授权来源的正片目录。");
         Check();
         var proof=new List<SourceCheck>();
-        foreach(var provider in sources.Where(p=>p.Enabled&&p.DownloadAllowed&&(PrimaryDownloadProvider(p)||p.Id=="AniCh")&&
+        foreach(var provider in sources.Where(p=>p.Enabled&&p.DownloadAllowed&&WatchSupported(p.Id)&&
                  (pin==""||p.Id==pin))){
             Check();
             var id=provider.Id;
@@ -31,14 +31,16 @@ public sealed partial class Store {
             try{
                 SourceCandidate hit;
                 FeedReport report;
+                AniChWatchWork? accountCatalog=null;
                 if(id=="AniCh"){
                     var work=await AniChWatchWorkAsync(show,season,Check,ct).ConfigureAwait(false);
+                    accountCatalog=work;
                     hit=BindAniChCatalog(show,season,work,Check);
                     report=SaveAniChCatalog(hit,work,air,Check);
                 }else{
                     hit=SourceCandidates(show,season).SingleOrDefault(h=>h.Source==id&&h.Bound&&h.Verdict=="精确")!;
                     if(hit==null){
-                        var result=(await SearchOnlineCoreAsync(show,season,new WatchHandler(this,Check),
+                        var result=(await SearchOnlineCoreAsync(show,season,new WatchHandler(this,Check,catalogRequest:true),
                             progress,ct,onlySource:id,watchSpellings:true).ConfigureAwait(false)).Single();
                         Check();
                         if(result.ExactLink=="")throw new InvalidDataException(result.Status);
@@ -46,7 +48,7 @@ public sealed partial class Store {
                             throw new InvalidDataException("番薯的作品编号与原名单不一致。");
                         hit=FollowExactResult(show,season,result);
                     }
-                    report=await RefreshOnlineEpisodesCoreAsync(hit,true,new WatchHandler(this,Check),ct,null,air).ConfigureAwait(false);
+                    report=await RefreshOnlineEpisodesCoreAsync(hit,true,new WatchHandler(this,Check,catalogRequest:true),ct,null,air).ConfigureAwait(false);
                 }
                 Check();
                 if(report.Status!="ok")throw new InvalidDataException(report.Reason);
@@ -54,16 +56,19 @@ public sealed partial class Store {
                 var map=PackLine(pack.Revision)??throw new InvalidDataException("缺少可追溯的分集映射。");
                 var real=report.Entries.Select(e=>e.Episode).Distinct().Order().ToArray();
                 var lines=EpisodeLines(pack.Revision);
-                proof.Add(new(provider.Name,"精确匹配",report.Reason,real.Length){
+                var check=new SourceCheck(provider.Name,"精确匹配",report.Reason,real.Length){
                     Numbers=real,Selected=real,ExactTitle=hit.Title,Line=map.Line,Lines=lines,Shift=map.Shift,
-                    Simplified=id=="AniCh"?[]:real.Where(n=>AutomaticEligible(PlaybackMark(hit,lines.GetValueOrDefault(n,map.Line)))).ToArray()
-                });
+                    CatalogWork=CatalogWorkKey(hit.Link),ObservedAt=DateTimeOffset.UtcNow,ProgrammeTotal=report.ProgrammeTotal,
+                    ProgrammeComplete=report.ProgrammeComplete,
+                    Simplified=id=="AniCh"?[]:real.Where(n=>PlaybackMark(hit,lines.GetValueOrDefault(n,map.Line)) is {Extra:false} mark&&EditionRule.HasHans(mark)).ToArray()
+                };
+                proof.Add(accountCatalog==null?check:MarkAniChCheck(check,accountCatalog,Control().Generation));
                 progress?.Report($"{label}《{hit.Title}》 · {real.Length} 集 · 季内 {string.Join("、",real)} · 偏移 {map.Shift}");
             }catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)){
                 Check();
                 if(WatchHold(e)){
                     var host=id=="AniCh"?AniChWatchHost:LookupAddress(provider,"")?.IdnHost;
-                    if(host!=null)PauseWatchHost(host);
+                    if(host!=null)PauseWatchHost(host,e);
                 }
                 progress?.Report(label+WatchReason(e));
             }

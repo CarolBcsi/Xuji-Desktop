@@ -29,6 +29,8 @@ public sealed class ScanHistoryWindow:Window {
         foreach(var item in new FrameworkElement[]{Line("快照来源编号"),site,lane,refresh,older}){
             item.Margin=new Thickness(4);buttons.Children.Add(item);
         }
+        var more=new Button{Content="全部列",Margin=new Thickness(4),ToolTip="显示周表、各类失败和时效等全部字段"};
+        buttons.Children.Add(more);
         head.Children.Add(buttons);
         head.Children.Add(status);
         DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
@@ -40,6 +42,32 @@ public sealed class ScanHistoryWindow:Window {
         Column("可信","Ratio",75);Column("判断","Outcome",166);Column("周表","Coverage",100);
         Column("失败","Failed",52);Column("熔断/暂停","Skipped",75);Column("未检查","Unchecked",66);
         Column("详情失败","DetailFailed",76);Column("冲突","Conflicts",48);Column("时效","Freshness",96);
+        int[] priority=[5,7,9,10,8,2,11];
+        int[] widths=[129,85,71,60,137,77,53,84,70,78,56,90];
+        bool expanded=false;
+        var label=new Style(typeof(TextBlock));
+        label.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
+        label.Setters.Add(new Setter(TextBlock.MarginProperty,new Thickness(5,2,4,2)));
+        label.Setters.Add(new Setter(ToolTipProperty,new Binding("Text"){RelativeSource=RelativeSource.Self}));
+        foreach(var column in grid.Columns.Cast<DataGridTextColumn>())column.ElementStyle=label;
+        int oldCount=-1;
+        void Fit(){
+            if(grid.ActualWidth<100)return;
+            double available=grid.ActualWidth-SystemParameters.VerticalScrollBarWidth-5;
+            int sum=widths.Sum(),count=0;
+            more.Visibility=sum>available?Visibility.Visible:Visibility.Collapsed;
+            more.Content=expanded?"常用列":"全部列";
+            while(!expanded&&sum>available&&count<priority.Length)sum-=widths[priority[count++]];
+            if(count==oldCount)return;
+            oldCount=count;
+            for(int i=0;i<widths.Length;i++){
+                var c=grid.Columns[i];
+                c.Visibility=priority.AsSpan(0,count).Contains(i)?Visibility.Collapsed:Visibility.Visible;
+                c.MinWidth=widths[i];c.Width=new DataGridLength(widths[i],DataGridLengthUnitType.Star);
+            }
+        }
+        grid.SizeChanged+=(_,e)=>{if(e.WidthChanged)Fit();};
+        more.Click+=(_,_)=>{expanded=!expanded;Fit();};
         grid.SelectionChanged+=(_,_)=>detail.Text=grid.SelectedItem is ScanRound r?
             $"#{r.Id} · 采集：{r.SourceTime} · 查询时效：{r.Freshness}\n{r.Detail}":"";
         root.Children.Add(grid);Content=root;

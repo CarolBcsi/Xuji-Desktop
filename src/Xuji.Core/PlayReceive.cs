@@ -106,10 +106,12 @@ public sealed partial class Store {
             var plan=new PublicVodShelf.Plan(folders,route.Show,subject??0,route.Season,route.Episode,
                 ManualName(ShelfShow(route.Show,route.Season)),route);
             return await plan.Acquire(cache=>DirectMedia.DownloadAsync(media,cache,encoder,progress,token,guard,transport,programme:true),
-                guard,token,encoder).ConfigureAwait(false);
+                guard,token,encoder,p=>InspectManualPlayback(p,encoder,route.Source,route.Line,route.Title,route.Episode,token,progress)).ConfigureAwait(false);
         }
         var root=Path.Combine(ShelfFiles.Folder(folder),$"{route.Source}-S{route.Season:D2}E{route.Episode:D3}");
         var file=await DirectMedia.DownloadAsync(media,root,encoder,progress,token,guard,transport,programme:true).ConfigureAwait(false);
+        guard();
+        await InspectManualPlayback(file,encoder,route.Source,route.Line,route.Title,route.Episode,token,progress).ConfigureAwait(false);
         guard();
         return EpisodeFile.Publish(file,folder,EpisodeFile.Name(route.Title,route.Season,route.Episode,route.Provider,route.Line));
     }
@@ -161,10 +163,10 @@ public sealed partial class Store {
                 int ep=route.Original>0?route.Original:route.Episode;
                 var rule=CurrentEdition(route.Show,route.Season);
                 foreach(var candidate in pack.Lines.Where(x=>x.Episodes.Contains(ep))
-                    .OrderBy(x=>WatchRank(PlaybackMark(hit,x.Name))).ThenByDescending(x=>x.Name==route.Line)){
+                    .OrderBy(x=>InspectionRank(PlaybackMark(hit,x.Name))).ThenByDescending(x=>x.Name==route.Line)){
                     if(PlaybackLineBlocklist.Listed(route.Source,candidate.Name))continue;
                     var mark=PlaybackMark(hit,candidate.Name);
-                    if(!rule.Accepts(mark)||(timingOnly?!TimingReference(route.Source,mark):!CanWatch(mark)))continue;
+                    if(!rule.Accepts(mark)||(timingOnly?!TimingReference(route.Source,mark):!CanStageLine(route.Source,mark)))continue;
                     Uri? targetPage=null;
                     if(candidate.Name!=route.Line&&selectedPages.TryGetValue((candidate.Name,ep),out var chosen))Uri.TryCreate(chosen,UriKind.Absolute,out targetPage);
                     else if(pages.TryGetValue((candidate.Name,ep),out var link))Uri.TryCreate(link,UriKind.Absolute,out targetPage);
@@ -226,7 +228,7 @@ public sealed partial class Store {
         var guard=ManualTransferGuard(route,media,encoder,binding,true,token);
         progress?.Report($"正在下载 {route.Title} 第 {route.Episode} 话 · {media.Url.Host}");
         var source=await plan.Acquire(cache=>DirectMedia.DownloadAsync(media,cache,encoder,progress,token,guard,transport,programme:true),
-            guard,token,encoder).ConfigureAwait(false);
+            guard,token,encoder,p=>InspectManualPlayback(p,encoder,route.Source,route.Line,route.Title,route.Episode,token,progress)).ConfigureAwait(false);
         guard();
         var tails=Intakes().Where(x=>x.Show==route.Show&&x.Season==route.Season&&x.State=="ready")
             .Select(x=>(x.Tail,x.TailHash)).Distinct().Take(2).ToArray();

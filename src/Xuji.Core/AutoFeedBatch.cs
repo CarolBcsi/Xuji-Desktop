@@ -127,7 +127,7 @@ public sealed partial class Store {
         }
         if(defaultTail==""&&TrackedLocalFiles.Locate() is {} folder&&
            await ReceiveVod(folder,null,token,true).ConfigureAwait(false) is {} vod)return vod;
-        return refreshed??skipped??"等待已勾选来源的简中正片、可信缺集或下次检查。";
+        return refreshed??skipped??"等待已授权来源的正片、可信缺集或下次检查。优先简中，繁中候补，遵循本季字幕设置。";
     }
 
     // Progress<T> can queue callbacks after Store.Dispose; report synchronously here.

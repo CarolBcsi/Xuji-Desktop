@@ -5,7 +5,7 @@ const long uid=99;
 const string title="第2话【光影实验室】【简中字幕】",show="光影实验室",signal="稿件流量受影响 · 稿件中发现问题。";
 var time=DateTimeOffset.Parse("2026-12-20T07:15:00+00:00");
 var original=new DirectoryVideo(33,"BV0000000033",title,0,signal);
-var detail=new NativeArchiveReadback(uid,33,original.Bvid,title,0,"开放浏览","",1,2000,1199,27,1,null,false);
+var detail=new NativeArchiveReadback(uid,33,original.Bvid,title,0,"开放浏览","",1,2000,1199,27,1,null,false){OwnerConfirmed=true};
 var longer=detail with{Duration=5090,Cid=1300};
 var normal=original with{Reason="开放浏览"};
 var start=new NativeTrafficEdit(uid,33,original.Bvid,71,2,new string('B',64),1199,2000,5090,
@@ -34,6 +34,7 @@ Check(waiting.Observe(original,longer,due.AddMilliseconds(-1),due.AddMinutes(1))
 Check(waiting.Observe(original,longer,due,due).Phase==NativeTrafficEdit.Alternate,"满 30 分钟且仍限流转第二档");
 Check(waiting.Observe(normal,longer,due,due).Phase==NativeTrafficEdit.Restored,"恢复正常不重发、不删除");
 Check(waiting.Observe(original,detail,due,due)==waiting,"原时长未变化不误判为换源完成");
+Check(waiting.Observe(original,longer with{Cid=detail.Cid},due,due)==waiting,"原 CID 不能仅凭增加的时长认定换源");
 Check(start.Observe(original,longer,due,due) is {Phase:NativeTrafficEdit.Waiting} recovered&&recovered.Accepted==due,
     "换源回执丢失后仅在新时长回读确认时重新计时");
 foreach(var pair in new (string,NativeArchiveReadback)[]{
@@ -56,6 +57,14 @@ try{
     CreatorDirectory Snapshot(DirectoryVideo v)=>new(DateTimeOffset.UtcNow,[v],[new(71,show,0,1,[v.Aid],true)],1);
     var reports=Path.Combine(Path.GetDirectoryName(database)!,"重复目录检查");
     var prior=Snapshot(original);
+    var locked=original with{Aid=901,State=-4};
+    var before=prior with{Videos=[original,locked]};
+    var after=Snapshot(normal) with{Videos=[normal,locked with{Aid=902}]};
+    Check(NativeArchiveHistory.Changes(before,after) is {} delta&&delta.Contains("新见 1")&&
+        delta.Contains("信息变化 1")&&delta.Contains("本轮未见 1（原锁定 1）")&&delta.Contains("尚未判定删除"),
+        "总数不变仍按稿件核查，锁定消失不等同已删除");
+    Check(NativeArchiveHistory.Changes(before,after with{Videos=[locked,original]})==null&&
+        NativeArchiveHistory.Changes(before,after with{Videos=[normal,normal]})==null,"顺序变化与重复编号不推断删除");
     Check(await NativeArchiveHistory.SaveChangedAsync(reports,uid,prior,default)&&
         !await NativeArchiveHistory.SaveChangedAsync(reports,uid,Snapshot(original),default)&&
         await NativeArchiveHistory.SaveChangedAsync(reports,uid,Snapshot(normal),default)&&
@@ -92,8 +101,48 @@ try{
         var hold=db.RecordTrafficOutcome(db.ReserveTrafficEdit(draft,detail,5090,snapshot,grant),NativeEditOutcome.NeedsAttention);
         Check(db.RestoreUnsentEdits(uid+1,Snapshot(original))==0&&db.RestoreUnsentEdits(uid,Snapshot(normal))==0&&
             db.NativeReviews(uid).Single()==hold,"补登只允许处理同账号仍受影响的未传输稿件");
-        Check(db.RestoreUnsentEdits(uid,Snapshot(original))==1&&db.NativeReviews(uid).Single()==draft,
-            "独立登录后恢复未传输稿件，复用第一档成片");
+        var restored=db.RestoreUnsentEdits(uid,Snapshot(original));
+        var repaired=db.NativeReviews(uid).Single();
+        Check(restored==1&&repaired==draft&&repaired.Restricted&&repaired.CanEdit&&
+            repaired.Output==first&&repaired.Digest==draft.Digest&&repaired.Edit==null,
+            "未发送的编辑保留原稿及已核实成片，不降级为普通新稿或重复出片");
+        draft=repaired;
+        var oldPart=detail with{Status="稿件流量受到影响"};
+        var currentPost=db.NativePosts(uid).Single();
+        var staged=db.PlanTrafficEdit(draft,detail,5090,snapshot,grant);
+        Check(db.NativeReviews(uid).Single()==draft&&staged.Edit?.Phase==NativeTrafficEdit.Editing,
+            "后台传输前的计划不创建编辑回执，也不占用原稿");
+        Check(NativeCreator.SameTrafficTarget(staged,snapshot,Snapshot(original),DateTimeOffset.UtcNow),
+            "无关集同步后可保留同一集修订计划");
+        Check(!NativeCreator.SameTrafficTarget(staged,snapshot,Snapshot(normal),DateTimeOffset.UtcNow)&&
+              !NativeCreator.SameTrafficTarget(staged,snapshot,Snapshot(original) with{Seasons=[]},DateTimeOffset.UtcNow)&&
+              !NativeCreator.SameTrafficTarget(staged,snapshot,Snapshot(original) with{Seasons=[snapshot.Seasons[0] with{Title="另一季"}]},DateTimeOffset.UtcNow),
+            "稿件已恢复、合集缺失或改名都不能沿用传输");
+        Block(()=>db.BeginStagedEdit(currentPost,draft,staged,detail,Snapshot(normal),grant,1300,1199),
+            "提交时原稿已恢复则拒绝发送");
+        Block(()=>db.BeginStagedEdit(currentPost,draft,staged,detail,snapshot,grant,1300,88),
+            "提交时旧 CID 变化则拒绝发送");
+        Block(()=>db.BeginStagedEdit(currentPost,draft,staged,detail,snapshot,grant,1199,1199),
+            "拒绝相同 CID 并回滚临时记录");
+        Check(db.NativeReviews(uid).Single()==draft,"拒绝后仍保留原来未发送的修订成片");
+        var v2=db.BeginStagedEdit(currentPost,draft,staged,detail,snapshot,grant,1300,1199);
+        Block(()=>db.BeginStagedEdit(currentPost,draft,staged,detail,snapshot,grant,1300,1199),"同一编辑只能领取一次最终提交");
+        db.NoteOriginalDecision(v2,"edit_response_21001");
+        db.FinishOriginalEdit(v2,NativeEditOutcome.Unconfirmed);
+        Check(!db.RestoreRejectedPayload(currentPost,v2,oldPart),"当前格式即使明确拒绝也不能循环提交");
+        Check(v2.PendingEdit?.PayloadRevision==3,"新格式仅发送一次");
+        var legacy=v2 with{PendingEdit=v2.PendingEdit! with{PayloadRevision=2}};
+        typeof(Store).GetMethod("WriteReview",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!
+            .Invoke(db,[legacy]);
+        Check(!db.RestoreRejectedPayload(currentPost,legacy,oldPart with{OwnerConfirmed=false,OwnerOmitted=true,CorroboratedEdit=legacy.PendingEdit})&&
+            !db.RestoreRejectedPayload(currentPost,legacy,oldPart with{Pending=true})&&
+            !db.RestoreRejectedPayload(currentPost,legacy,oldPart with{Cid=1300})&&
+            !db.RestoreRejectedPayload(currentPost,legacy,oldPart with{Uid=333})&&
+            !db.RestoreRejectedPayload(currentPost,legacy,detail),"错误账号、已变更、在审、已恢复时均不重试");
+        Check(!db.RestoreRejectedPayload(currentPost,legacy,detail,Snapshot(normal))&&
+            !db.RestoreRejectedPayload(currentPost,legacy,detail,snapshot),"旧目录或已恢复的目录不得重试");
+        Check(db.RestoreRejectedPayload(currentPost,legacy,detail,Snapshot(original))&&!db.RestoreRejectedPayload(currentPost,legacy,oldPart)&&
+            db.NativeReviews(uid).Single()==draft,"仅旧参数拒绝且已回读原编号才能重排，保留同一成片");
         reserved=db.ReserveTrafficEdit(draft,detail,5090,snapshot,grant);
         Check(db.RestoreUnsentEdits(uid,Snapshot(original))==0,"回执丢失不因重新登录而重发");
         Check(!reserved.CanEdit&&reserved.Edit?.Phase==NativeTrafficEdit.Editing,"先持久占位再操作");
@@ -142,6 +191,7 @@ try{
         try{await NativeCreator.RecheckArchives(Snapshot(original),_=>Task.FromResult(checkPage),()=>{},old);}
         catch(InvalidDataException){blocked=true;}
         Check(blocked,"传输间状态码不变但流量恢复，最终提交前阻断");
+        TrafficReturnTests.Run(db,database,original,detail,longer,Check);
         db.Stop();
     }
     Console.WriteLine($"PASS {count} 项 · 零网络、零真实投稿");

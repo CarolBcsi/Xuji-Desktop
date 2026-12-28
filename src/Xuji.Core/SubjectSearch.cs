@@ -7,6 +7,7 @@ namespace Xuji.Core;
 
 public sealed record SubjectHit(BangumiEntry Entry,string Date){
     public string Format{get;init;}="";
+    public JapanSeasonCandidate? Candidate{get;init;}
 }
 public sealed record SubjectPage(SubjectHit[] Items,int Total,int Page);
 
@@ -24,18 +25,12 @@ public static class SubjectSearch {
     internal static async Task<SubjectPage> Read(HttpClient client,string name,int year,int quarter,int page,CancellationToken token){
         token.ThrowIfCancellationRequested();
         var keyword=name.Trim();
-        // Extract only the identifier. Never request the user-supplied URL.
-        var subject=System.Text.RegularExpressions.Regex.Match(keyword,
-            @"\Ahttps?://(?:bgm\.tv|bangumi\.tv|chii\.in)/subject/([0-9]{1,10})/?(?:[?#][^\s]*)?\z",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        if(subject.Success)keyword="#"+subject.Groups[1].Value;
-        if(keyword.Length>128||keyword.Any(char.IsControl)||keyword.Contains("://")||keyword.Contains('\\')||
+        bool byId=JapanSeason.TrySubjectId(name,out var expected);
+        if(!byId&&(keyword.StartsWith('#')||keyword.Length>0&&keyword.All(char.IsAsciiDigit))||byId&&page!=0)
+            throw new ArgumentException("请使用有效的 Bangumi 条目编号或条目网址。");
+        if(!byId&&(keyword.Length>128||keyword.Any(char.IsControl)||keyword.Contains("://")||keyword.Contains('\\'))||
            page is <0 or >=50||quarter is <0 or >4||quarter!=0&&year is <1900 or >2100)
             throw new ArgumentException("请核对番名、年份、季度及页码。");
-        bool byId=keyword.StartsWith('#');
-        int expected=0;
-        if(byId&&(!int.TryParse(keyword.AsSpan(1),NumberStyles.None,CultureInfo.InvariantCulture,out expected)||expected<1||page!=0))
-            throw new ArgumentException("按编号查找请使用 # 加 Bangumi 数字编号。");
         if(keyword==""&&quarter==0)throw new ArgumentException("输入番名或选择首播季度。");
         DateOnly? start=!byId&&quarter>0?new DateOnly(year,quarter*3-2,1):null;
         using var request=byId?
@@ -77,7 +72,8 @@ public static class SubjectSearch {
                 if(start is {} from&&(!DateOnly.TryParseExact(text,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var at)
                     ||at<from||at>=from.AddMonths(3)))continue;
                 // Premiere dates are not weekly broadcast weekdays.
-                hits.Add(new(entry with{Weekday=0},text is "" or "0000-00-00"?"未定":text){Format=candidate.Format});
+                hits.Add(new(entry with{Weekday=0},text is "" or "0000-00-00"?"未定":text){
+                    Format=candidate.Format,Candidate=candidate with{Entry=entry with{Weekday=candidate.Entry.Weekday}}});
             }
             return new(hits.ToArray(),total,page);
         }catch(OperationCanceledException)when(!token.IsCancellationRequested){throw new TimeoutException("Bangumi 搜索超时。");}
@@ -97,7 +93,9 @@ public sealed partial class Store {
 
     // Import only the selected subject. Existing calendar metadata survives, including
     // weekly schedules. Existing authoritative operations independently recheck permissions.
-    public string AcceptSubjectSearch(BangumiEntry entry,ShowRow? associate){
+    public string AcceptSubjectSearch(BangumiEntry entry,ShowRow? associate)=>
+        SaveSearchedSubject(entry with{Weekday=0},associate);
+    string SaveSearchedSubject(BangumiEntry entry,ShowRow? associate){
         ShelfStopped();
         if(BangumiOwners().ContainsKey(entry.Id))throw new InvalidOperationException("此编号已有关联，未更改。");
         if(associate!=null){
@@ -110,7 +108,7 @@ public sealed partial class Store {
                old.Season!=0&&names.Season!=0&&old.Season!=names.Season)
                 throw new InvalidOperationException("季号或年份冲突，不关联到此条目。");
         }
-        SaveBangumiCalendar([entry with{Weekday=0}]);
+        SaveBangumiCalendar([entry]);
         var saved=BangumiEntries().Single(x=>x.Id==entry.Id);
         try{
             if(associate==null)return TrackBangumi(saved);

@@ -48,7 +48,7 @@ public sealed class PostCheckPanel : UserControl {
     readonly TextBlock status=new(){Name="PostStatus",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,7),Foreground=Accent};
     readonly DataGrid results=new(){
         Name="PostFindings",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,CanUserSortColumns=false,
-        HeadersVisibility=DataGridHeadersVisibility.Column,MaxHeight=340,MinHeight=60,RowHeight=double.NaN,
+        HeadersVisibility=DataGridHeadersVisibility.Column,MaxHeight=340,MinHeight=110,RowHeight=double.NaN,
         HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Background=Brushes.White
     };
     CancellationTokenSource? running;
@@ -67,12 +67,12 @@ public sealed class PostCheckPanel : UserControl {
         panel.Children.Add(new TextBlock{Text="先填公开 UID，留空为匿名。换号会清空未保存的内容。请勿填写密码或验证码。",
             TextWrapping=TextWrapping.Wrap,Foreground=Brushes.SaddleBrown,Margin=new Thickness(0,0,0,10)});
         var form=new Grid();
-        foreach(var width in new[]{new GridLength(84),new GridLength(1,GridUnitType.Star),new GridLength(101),new GridLength(1,GridUnitType.Star)})
+        foreach(var width in new[]{new GridLength(108),new GridLength(1,GridUnitType.Star),new GridLength(110),new GridLength(1,GridUnitType.Star)})
             form.ColumnDefinitions.Add(new ColumnDefinition{Width=width});
         void Field(string label,FrameworkElement value,int column=0,bool wide=false){
             if(column==0)form.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
             int row=form.RowDefinitions.Count-1;
-            var text=new TextBlock{Text=label,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(column==0?0:12,0,0,6)};
+            var text=new TextBlock{Text=label,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(column==0?0:12,0,6,6)};
             Grid.SetRow(text,row);Grid.SetColumn(text,column);form.Children.Add(text);
             value.Margin=new Thickness(0,0,0,6);Grid.SetRow(value,row);Grid.SetColumn(value,column+1);
             if(wide)Grid.SetColumnSpan(value,3);
@@ -108,7 +108,7 @@ public sealed class PostCheckPanel : UserControl {
         };
         Field("标题",WithButton(title,suggest),wide:true);
         Field("分区 ID",category);Field("作品声明",declaration,2);
-        Field("单集简介（选填）",description,wide:true);
+        Field("简介（选填）",description,wide:true);
         Field("标签",tags,wide:true);
         var coverRow=new DockPanel();
         coverRow.Children.Add(still);coverRow.Children.Add(WithButton(WithButton(cover,choose),extract));

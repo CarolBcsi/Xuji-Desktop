@@ -51,7 +51,7 @@ internal sealed class AutoTailWindow : Window {
         return button;
     }
     public AutoTailWindow(){
-        Title="自动拼接素材";Name="AutoTailEditor";SourceUi.Dialog(this);
+        Title="自动拼接素材";Name="AutoTailEditor";CreatorVisual.WindowStyle(this);FontSize=13;
         Width=Math.Min(1040,SystemParameters.WorkArea.Width);Height=Math.Min(830,SystemParameters.WorkArea.Height);
         MinWidth=720;MinHeight=520;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var root=new DockPanel{Margin=new Thickness(18,15,18,14)};

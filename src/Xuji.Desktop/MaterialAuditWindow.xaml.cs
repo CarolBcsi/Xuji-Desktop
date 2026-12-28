@@ -117,7 +117,7 @@ public partial class MaterialAuditWindow : Window {
 
     void RequestPause(object sender,RoutedEventArgs e){
         if(!PauseButton.IsEnabled||snapshot==null)return;
-        Question.Text=$"仅关闭《{snapshot.Site}》的追踪、下载和投稿？不影响其他番剧和全局开关，不删除任何文件。";
+        Question.Text=$"《{snapshot.Site}》";
         Actions.Visibility=Visibility.Collapsed;
         Confirmation.Visibility=Visibility.Visible;
         Back.Focus();

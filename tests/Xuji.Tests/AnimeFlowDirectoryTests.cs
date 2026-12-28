@@ -21,6 +21,12 @@ public static class AnimeFlowDirectoryTests {
             isolated.RefreshAnimeFlowDirectory(bundled);
             var actual=isolated.SourceProviders().Where(p=>p.UpstreamVersion!="").ToArray();
             check(actual.Length==20&&actual.All(p=>p.Profile!=null&&Store.SupportsPublicEpisodes(p.Name)),"内置 20 项具有搜索与分集配置");
+            var coverage=AnimeFlowCoverage.Read(isolated.SourceProviders());
+            check(coverage is {Directory:20,Application:4,Shared:3,Distinct:21,Retained:0,Search:21,Episodes:21,AutoReceive:21,Enabled:4,Granted:1},
+                "目录与应用自带来源分别统计，去重后 21 项具备适配，只有已启用且授权的 1 项可尝试自动接收");
+            check(isolated.SourceProviders().Single(p=>p.Name=="xfdmnext") is {AnimeFlowAdapter:{Origin:"application",BundledVersion:"1.1"}}&&
+                actual.Count(p=>p.AnimeFlowAdapter is {Origin:"shared"})==3&&
+                actual.All(p=>p.AnimeFlowAdapter?.BundledVersion==p.UpstreamVersion),"来源归属与发布包规则版本逐一对应");
             check(actual.Count(p=>Store.SupportsPlayPage(p.Id))==19,"19 个播放页或直链来源与独立 girigiri 接收通道");
             check(actual.Single(p=>p.UpstreamApi=="3").Name==AnimeFlowProfiles.NeoSekai&&
                 isolated.SourceProviders().Where(p=>p.DownloadAllowed).Select(p=>p.Name).SequenceEqual(["原站 FSDM","xfdmnext"]),"支持 API 3 元数据，保持双源下载");
@@ -42,5 +48,19 @@ public static class AnimeFlowDirectoryTests {
         var invalid=next.Append(Item("异常新源",17) with{Api="99"}).ToArray();bool rejected=false;
         try{db.RefreshAnimeFlowDirectory(invalid);}catch(InvalidDataException){rejected=true;}
         check(rejected&&db.SourceProviders().All(x=>x.Name!="异常新源"),"AnimeFlow 畸形目录整体回滚，不留下半次新增");
+        var reduced=next.Where(x=>x.Name is not ("花子动漫" or "girigiri愛動漫")).ToArray();
+        check(db.RefreshAnimeFlowDirectory(reduced)==0,"上游只撤下来源时也更新目录成员");
+        using(var reopened=new Store(path)){
+            var changed=reopened.SourceProviders();
+            var legacy=changed.Single(p=>p.Name=="花子动漫");
+            check(changed.Count(p=>p.UpstreamVersion!="")==reduced.Length&&legacy is {UpstreamVersion:"",AnimeFlowAdapter:{Origin:"retained",RetainedVersion:"1.1"}}&&
+                legacy.Format.Contains("历史来源")&&changed.Single(p=>p.Id==giri.Id) is {AnimeFlowAdapter:{Origin:"application"},DownloadAllowed:true},
+                "历史来源单独显示，目录撤下的内置来源回归应用标签，下载偏好保留");
+            check(changed.All(x=>custom[x.Id]==(x.Rank,x.Enabled,x.DownloadAllowed,x.Profile)),"撤下来源不删除授权、规则或顺序");
+            try{reopened.RefreshAnimeFlowDirectory(invalid);}catch(InvalidDataException){}
+            check(reopened.SourceProviders().SequenceEqual(changed),"错误目录不提前恢复已撤下的来源");
+            check(reopened.RefreshAnimeFlowDirectory(next)==0&&reopened.SourceProviders().Where(p=>p.UpstreamVersion!="").Count()==next.Length&&
+                reopened.SourceProviders().All(x=>custom[x.Id]==(x.Rank,x.Enabled,x.DownloadAllowed,x.Profile)),"再次上架复用相同来源和原有偏好");
+        }
     }
 }

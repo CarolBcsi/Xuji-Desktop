@@ -161,13 +161,20 @@ public sealed partial class Store {
             if(output.Length==0||h.ContentLength is long length&&length!=output.Length)
                 throw new InvalidDataException(url.IdnHost==FsdmHost?FsdmInterrupted:"正文为空或传输不完整");
             var text=new UTF8Encoding(false,true).GetString(output.GetBuffer(),0,(int)output.Length).TrimStart('\uFEFF');
-            if(!json&&url.IdnHost==FsdmHost)CheckFsdmResponse(url,text);
-            if(!json&&Regex.IsMatch(text,@"_guard/html\.js|slider_html",RegexOptions.IgnoreCase))
-                throw new InvalidDataException("站点要求滑块验证，请在浏览器通过后使用该站订阅或直链入口。");
-            if(!json&&Regex.IsMatch(text,@"正在验证浏览器|搜索验证|人机验证|系统安全验证|<title>\s*(Just a moment|Access Denied)|需要验证码|请输入验证码",RegexOptions.IgnoreCase))
-                throw new InvalidDataException("站点要求验证，未将验证页视为无结果。");
-            if(profile!=null&&AnimeFlowProfiles.CaptchaDetected(profile,text))
-                throw new InvalidDataException("站点要求验证，请在验证窗口通过后重试。");
+            try{
+                if(!json&&url.IdnHost==FsdmHost)CheckFsdmResponse(url,text);
+                if(!json&&Regex.IsMatch(text,@"_guard/html\.js|slider_html",RegexOptions.IgnoreCase))
+                    throw new InvalidDataException("站点要求滑块验证，请在浏览器通过后使用该站订阅或直链入口。");
+                if(!json&&Regex.IsMatch(text,@"正在验证浏览器|搜索验证|人机验证|系统安全验证|<title>\s*(Just a moment|Access Denied)|需要验证码|请输入验证码",RegexOptions.IgnoreCase))
+                    throw new InvalidDataException("站点要求验证，未将验证页视为无结果。");
+                if(profile!=null&&AnimeFlowProfiles.CaptchaDetected(profile,text))
+                    throw new InvalidDataException("站点要求验证，请在验证窗口通过后重试。");
+                if(request.Options.TryGetValue(CatalogChallenge,out _))RejectVerificationPage(text);
+            }catch(InvalidDataException e)when(request.Options.TryGetValue(CatalogChallenge,out var record)&&
+                WatchOutcome.HoldReason(e.Message) is "站点要求滑块验证" or "站点要求验证"){
+                record(WatchOutcome.HoldReason(e.Message));
+                throw new InvalidDataException("站点拒绝，自动追踪待复核");
+            }
             return text;
     }
 
@@ -221,6 +228,20 @@ public sealed partial class Store {
         foreach(var p in chosen){
             Guard();
             void Skip(string why)=>results.Add(new(p.Id,p.Name,0,why));
+            if(p.IsAnimekoRule){
+                if(subject is not >0||!work.Tracking){Skip("需关联 Bangumi 并开启追踪");continue;}
+                var previous=AnimekoObservations(work,season,subject.Value,DateTimeOffset.UtcNow).FirstOrDefault(x=>x.Source==p.Id);
+                // Background inspection reads the companion's observations. A
+                // foreground diagnosis may read only the selected public source.
+                if(control.Intent=="stopped"&&!(previous?.NextCheckAt>DateTimeOffset.UtcNow)){
+                    progress?.Report("正在核对 "+p.Name+" 分集…");
+                    previous=await CheckAnimeko(work,subject.Value,season,p,Guard,client,token).ConfigureAwait(false);
+                }
+                if(previous!=null&&inspection!=null)inspection.Subscriptions[p.Id]=previous;
+                results.Add(new(p.Id,p.Name,previous?.Episodes.Length??0,previous?.Status??"订阅待查集"));
+                continue;
+            }
+            if(p.Id==MikanId){Skip("按 Bangumi 编号自动核对目录");continue;}
             var legacy=p.Id=="FSDM"?LegacyFsdmDetail(show):null;
             var url=legacy??LookupAddress(p,query);
             if(url==null){Skip("仅本地导入");continue;}

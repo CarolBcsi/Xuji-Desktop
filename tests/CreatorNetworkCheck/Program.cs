@@ -25,7 +25,41 @@ static partial class Program {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.DispatcherUnhandledException+=(_,e)=>{Console.Error.WriteLine(e.Exception);e.Handled=true;app.Shutdown(2);};
         app.Startup+=async (_,_)=>{
-            try{if(args is ["--layout"])await LayoutChecks();else if(args is ["--queue-pages"])QueueSnapshotPagingChecks();else if(args is ["--queue-grouping"])QueueGroupingChecks();else if(args is ["--queue-recheck"])await QueueRecheckChecks();else if(args is ["--workflow-start"])await WorkflowStartChecks();else if(args is ["--mcp-operations"])await McpOperationChecks();else if(args is ["--media-members"])await MediaAndMembersMcpChecks();else if(args is ["--member-edges"])await CollectionMembersEdgeChecks.RunAsync(Check);else if(args is ["--navigation"])await NavigationMcpChecks();else if(args is ["--retention-failure"])await RetentionFailureChecks();else if(args is ["--season-creation"])await SeasonCreationMcpChecks();else if(args is ["--transfer-diagnostics"])await TransferDiagnosticsChecks();else await Verify();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+            if(args is ["--parallel-preparation"]){
+                try{
+                    var host=(MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
+                    Set(host,"SourceHost",new ContentControl());
+                    await PostingHoldPreparationChecks(host);
+                    Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);
+                }catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            if(args is ["--series-split-ui"]){
+                try{await SeriesSplitUiChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            if(args is ["--interrupted-flow"]){
+                try{await InterruptedFlowChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            if(args is ["--submission-deferral"]){
+                try{SubmissionDeferralChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            if(args is ["--edit-receipts"]){
+                try{await EditReceiptChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            if(args is ["--posting-holds",var encoder]){
+                try{await PostingHoldMcpChecks(encoder);Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
+            try{if(args is ["--membership-audit"])await MembershipAuditChecks();else if(args is ["--transfer-review"])await TransferReviewChecks();else if(args is ["--layout"])await LayoutChecks();else if(args is ["--queue-pages"])QueueSnapshotPagingChecks();else if(args is ["--queue-grouping"])QueueGroupingChecks();else if(args is ["--queue-recheck"])await QueueRecheckChecks();else if(args is ["--workflow-start"])await WorkflowStartChecks();else if(args is ["--mcp-operations"])await McpOperationChecks();else if(args is ["--media-members"])await MediaAndMembersMcpChecks();else if(args is ["--member-edges"])await CollectionMembersEdgeChecks.RunAsync(Check);else if(args is ["--navigation"])await NavigationMcpChecks();else if(args is ["--retention-failure"])await RetentionFailureChecks();else if(args is ["--season-creation"])await SeasonCreationMcpChecks();else if(args is ["--transfer-diagnostics"])await TransferDiagnosticsChecks();else await Verify();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
             catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
         };
         return app.Run();
@@ -136,14 +170,14 @@ static partial class Program {
                 ["list_desktop_pages"]=[],["navigate_desktop_page"]=["page_key"],["get_desktop_preferences"]=[],
                 ["set_desktop_preferences"]=["expected_version","accent","spacing","opaque","focus","startup_page",
                     "pinned_pages","show_status","show_news","show_shortcuts","show_stats"],
-                ["list_sources"]=[],["set_source_download"]=["source_id","allowed"],
+                ["use_all_adapted_sources"]=["enabled"],["list_source_lines"]=["offset","limit"],["list_sources"]=[],["refresh_animeflow_sources"]=[],["set_source_network"]=["mode"],["set_download_parallelism"]=["parallel_segments"],["refresh_animeko_sources"]=[],["inspect_animeko_catalog"]=["show","season","source_id"],["review_source_hold"]=["source_id","host","expected_held_since"],["set_source_download"]=["source_id","allowed"],
                 ["set_source_enabled"]=["source_id","enabled"],["move_source"]=["source_id","direction"],
                 ["pin_source"]=["show","season","source_id"],["list_blocked_lines"]=[],
                 ["replace_blocked_lines"]=["expected_version","rules"],["get_render_preferences"]=[],
                 ["set_render_preferences"]=["route","speed","factor","prefer_copy"],
                 ["get_auto_tail_recipes"]=[],["set_auto_tail_recipes"]=["expected_version","quick","first","second"],
                 ["get_media_paths"]=[],["set_media_paths"]=["expected_version","download","output"],
-                ["list_watchlist"]=["offset","limit"],
+                ["list_watchlist"]=["offset","limit"],["track_bangumi_subject"]=["expected_version","subject"],
                 ["set_watch_permission"]=["expected_version","show_id","subject_id","permission","enabled"],
                 ["list_scope_pauses"]=[],["set_scope_pause"]=["scope","key","paused"],["set_creator_pause"]=["paused"],
                 ["list_render_tasks"]=["limit"],
@@ -151,13 +185,24 @@ static partial class Program {
                 ["retry_render_task"]=["task_id","expected_generation","expected_state"],
                 ["get_creator_account"]=[],["list_creator_collections"]=["offset","limit"],
                 ["list_creator_collection_members"]=["collection_id","offset","limit"],
-                ["list_creator_receipts"]=["offset","limit","collection_id"],
+                ["list_replacement_cleanup"]=["offset","limit"],
+                ["set_replacement_cleanup"]=["expected_revision","enabled","confirm"],
+                ["list_posting_holds"]=["offset","limit"],
+                ["check_posting_source"]=["expected_version","collection_id","episode","aid"],
+                ["resume_posting_hold"]=["expected_version","collection_id","episode","aid","mode","confirm","source_version","split"],
+                ["list_membership_audit"]=["offset","limit","collection_id","aid","state","query"],
+                ["list_edit_receipts"]=["offset","limit","collection_id","aid","state"],
+                ["list_creator_receipts"]=["offset","limit","collection_id"],["inspect_creator_receipt"]=["aid"],
+                ["inspect_creator_processing"]=["aid","page","cid"],
                 ["list_unbound_creator_seasons"]=["offset","limit"],
                 ["manage_creator_season"]=["action","expected_version","collection_id","aid"],
                 ["create_creator_season"]=["candidate_version","show_id","subject_id"]
             };
             var expectedRequired=new Dictionary<string,string[]>(expectedProperties,StringComparer.Ordinal)
-            { ["list_creator_receipts"]=["offset","limit"],["set_desktop_preferences"]=["expected_version"] };
+            { ["list_creator_receipts"]=["offset","limit"],["list_membership_audit"]=["offset","limit"],["set_desktop_preferences"]=["expected_version"] };
+            expectedRequired["resume_posting_hold"]=["expected_version","collection_id","episode","aid","mode","confirm"];
+            expectedRequired["list_edit_receipts"]=["offset","limit"];
+            expectedRequired["inspect_creator_processing"]=["aid"];
             bool NativeSchemaMatches(string operation){
                 if(!nativeTools.TryGetValue(operation,out var tool))return false;
                 var schema=tool.GetProperty("inputSchema");
@@ -170,6 +215,22 @@ static partial class Program {
             Check(declared.SetEquals(accepted)&&accepted.SetEquals(advertised)&&accepted.Count==expectedProperties.Count&&
                 accepted.SetEquals(expectedProperties.Keys)&&nativeTools.Count==accepted.Count&&accepted.All(NativeSchemaMatches),
                 "MCP 每个原生桌面操作均有独立严格 schema，且与 envelope 白名单、能力清单逐项一致");
+            var auditSpec=nativeTools["list_membership_audit"];
+            var edits=nativeTools["list_edit_receipts"];
+            Check(edits.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()&&
+                !edits.GetProperty("annotations").GetProperty("openWorldHint").GetBoolean()&&
+                edits.GetProperty("inputSchema").GetProperty("properties").GetProperty("state").GetProperty("enum")
+                    .EnumerateArray().Select(x=>x.GetString()).SequenceEqual(CreatorControlProtocol.EditReceiptStates()),
+                "MCP 原稿编辑回执为离线只读，筛选状态与协议一致");
+            Check(auditSpec.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()&&
+                auditSpec.GetProperty("inputSchema").GetProperty("properties").GetProperty("limit").GetProperty("maximum").GetInt32()==50,
+                "MCP 入集查漏使用只读工具，最多每页五十条");
+            Check(nativeTools["review_source_hold"].GetProperty("annotations").GetProperty("openWorldHint").GetBoolean()&&
+                !nativeTools["review_source_hold"].GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean(),
+                "MCP 指定来源复核标注目录访问与本机暂停写入");
+            Check(nativeTools["refresh_animeflow_sources"].GetProperty("annotations").GetProperty("openWorldHint").GetBoolean()&&
+                !nativeTools["refresh_animeflow_sources"].GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean(),
+                "MCP 上游刷新只允许固定地址并标注网络及本机变更");
             Check(nativeTools["move_source"].GetProperty("inputSchema").GetProperty("properties").GetProperty("direction")
                     .GetProperty("enum").EnumerateArray().Select(x=>x.GetString()).SequenceEqual(["up","down"])&&
                 nativeTools["set_watch_permission"].GetProperty("inputSchema").GetProperty("properties").GetProperty("permission")
@@ -286,9 +347,12 @@ static partial class Program {
             "MCP 全流程启动拒绝额外参数，不暴露旧稿删除开关或任意命令");
     }
     static async Task Verify(){
+        SubmissionDeferralChecks();
         QueueSnapshotPagingChecks();
         await QueueRecheckChecks();
         await WorkflowStartChecks();
+        await InterruptedFlowChecks();
+        await SeriesSplitUiChecks();
         await TransferDiagnosticsChecks();
         await McpOperationChecks();
         await MediaAndMembersMcpChecks();
@@ -301,6 +365,29 @@ static partial class Program {
             NativeCreator.DirectoryPause(870)==150&&NativeCreator.DirectoryPause(double.NaN)==500,
             "串行拉取目录将响应耗时计入间隔，慢响应后仍留安静时间");
         Check(RuntimePaths.TestDirectory!=null&&!CreatorProfile.Exists&&!CreatorProfile.Paused,"使用空白隔离登录目录");
+        using(var interrupted=new CreatorProfile()){
+            var token=Guid.NewGuid();
+            string Scope(long uid,Guid id)=>InterruptedFlow.Fingerprint(uid,new(1,"动画","综合"),new(),
+                [("test",123,"123")],[("closed",456,"456",2,0,id)],[]);
+            var now=DateTimeOffset.UtcNow;
+            var receipt=new InterruptedFlow(4,now,Scope(1,token));
+            Check(receipt.Matches(("simulation",4),Scope(1,token),now)&&
+                !receipt.Matches(("stopped",4),Scope(1,token),now)&&
+                !receipt.Matches(("simulation",5),Scope(1,token),now)&&
+                !receipt.Matches(("simulation",4),Scope(2,token),now)&&
+                !receipt.Matches(("simulation",4),Scope(1,Guid.NewGuid()),now)&&
+                !receipt.Matches(("simulation",4),Scope(1,token),now.AddDays(91))&&
+                !receipt.Matches(("simulation",4),Scope(1,token),now.AddSeconds(-1)),
+                "中断接续绑定账号、准备代次及分段授权，主动停止、时钟异常或过期均不接续");
+            interrupted.ProtectAndSave([1,2,3]);
+            Check(interrupted.TakeInterruptedFlow()==null,"仅保存登录不允许接续");
+            interrupted.SaveInterruptedFlow(receipt);
+            Check(interrupted.TakeInterruptedFlow()==receipt&&interrupted.TakeInterruptedFlow()==null,"中断接续许可只消费一次");
+            interrupted.SaveInterruptedFlow(receipt);
+            interrupted.ClearInterruptedFlow();
+            Check(interrupted.TakeInterruptedFlow()==null,"正常退出撤销接续");
+            interrupted.Forget();
+        }
         using var db=new Store(RuntimePaths.Database);
         PostingPreferenceChecks(db);
         var entry=new BangumiEntry(401,"星港","星港",1,2026);
@@ -356,7 +443,7 @@ static partial class Program {
         Check(panel.ContinuousRunning&&!permit.OriginReady(401,DateTimeOffset.UtcNow)&&permit.OriginReady(402,DateTimeOffset.UtcNow)
             &&permit.OriginReady(401,DateTimeOffset.UtcNow.AddMinutes(3)),"本地待出片的番剧断网时只延后该条目");
         var issue=db.Events().First(row=>row.Kind=="CREATOR_DEFERRED");
-        Check(issue.Detail.Contains("读取 Bangumi 产地")&&issue.Detail.Contains("401")&&issue.Detail.Contains("第 11 集")&&
+        Check(issue.Detail.Contains("核对 Bangumi 条目")&&issue.Detail.Contains("401")&&issue.Detail.Contains("第 11 集")&&
             issue.Detail.Contains("NameResolutionError")&&!issue.Detail.Contains("mock remote"),"保留失败节点和内部网络类别，未保存原始异常文本");
         Check(permit.SameScope(db,99,DateTimeOffset.UtcNow)&&db.NativePosts(99).Length==0,"延后不改变授权、名单或回执");
         using(var cancelled=new CancellationTokenSource()){
@@ -367,11 +454,17 @@ static partial class Program {
         FailOrigin(new InvalidDataException("Bangumi 返回 HTTP 403"));
         await Prepare();
         Check(!permit.OriginReady(401,DateTimeOffset.UtcNow.AddHours(1))&&panel.ContinuousRunning,
-            "产地返回拒绝不做定时重试，不暂停其他作品");
+            "条目读取被拒绝不做定时重试，不暂停其他作品");
         Set(panel,"readOrigin",verify);
         permit=Arm();
         Set(panel,"slot",permit);
         Check(permit.OriginReady(401,DateTimeOffset.UtcNow),"重新明确启动后恢复资格，未修改原名单");
+        var when=DateTimeOffset.UtcNow;
+        foreach(var area in new[]{JapanOrigin.Other,JapanOrigin.Unknown,JapanOrigin.Japan}){
+            var tracked=new JapanSeasonCandidate(new(401,"原名","译名",3,2026),2,"","TV","","",area);
+            Check(permit.VerifyOrigin(401,tracked,when)&&permit.VerifiedOrigin(401,when)&&permit.OriginReady(401,when),
+                "已授权的 Bangumi 作品按条目核验，不受产地标签影响 · "+area);
+        }
         string State()=>Read<string>(panel,"autoState");
         string Hint()=>Read<TextBlock>(panel,"automaticHint").Text;
         Task Tick(bool force=false)=>(Task)typeof(CreatorWorkspace).GetMethod("CheckLocal",Flags)!.Invoke(panel,[true,force])!;
@@ -447,11 +540,32 @@ static partial class Program {
             Check(service.Requests==baseline,"没有本轮网络中断凭据时不凭空重启空目录");
             await creator.Sync(null,default);
             service.Deny=true;
+            var before=Read<NativeAutoSlot>(panel,"slot");
+            scan.Start();
             baseline=service.Requests;
             await Tick(true);
             await Tick();
-            Check(service.Requests==baseline+1&&!panel.ContinuousRunning&&CreatorProfile.Paused,
-                "HTTP 403 只读一次并保留平台暂停，不自动重试");
+            var wait=Read<VerificationWindow>(panel,"verification");
+            var profile=Read<CreatorProfile>(panel,"profile");
+            Check(service.Requests==baseline+1&&panel.ContinuousRunning&&!CreatorProfile.Paused&&
+                wait.Attempts==1&&wait.Until>DateTimeOffset.UtcNow.AddMinutes(4)&&profile.ReadVerification()==wait&&
+                panel.CaptureWorkflowRuntime().Gate is {State:"verificationWait",SubmissionBlocked:true,GlobalPaused:false}&&
+                panel.CaptureWorkflowRuntime().Gate.NextCheckAt>=wait.Until&&scan.IsEnabled&&State()=="waiting",
+                "HTTP 403 等待平台复核，保留工作代次和定时器，不写手动暂停");
+            try{await creator.Sync(null,default);throw new Exception("旁路不应提前访问平台");}
+            catch(InvalidDataException e){Check(NativeCreator.VerificationRequired(e)&&service.Requests==baseline+1,
+                "旁路读写共用复核期限，不能因后台唤醒而提前访问");}
+            service.Deny=false;
+            var past=DateTimeOffset.UtcNow.AddSeconds(-1);
+            Set(panel,"verification",new VerificationWindow(past,1));
+            Set(Read<NativeCreatorTransport>(creator,"transport"),"verifyAfter",past);
+            Elapse("retryDirectoryAt");
+            Elapse("nextAfterReceipt");
+            await Tick();
+            Check(creator.Directory!=null&&service.Requests>baseline+1&&profile.ReadVerification()==default&&
+                panel.ContinuousRunning&&ReferenceEquals(before,Read<NativeAutoSlot>(panel,"slot"))&&
+                Read<DateTimeOffset?>(panel,"retryDirectoryAt")==null&&State()=="waiting",
+                "验证解除后原账号原授权完成目录和分区复查，继续排片");
             Check(service.Writes==0&&db.NativePosts(99).Length==0,"所有模拟平台请求均为只读，未产生投稿或回执");
         }finally{panel.EndSession();}
         await StartupChecks();

@@ -5,6 +5,11 @@ namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace {
     readonly Func<int,CancellationToken,Task<JapanSeasonCandidate>> readOrigin=JapanSeason.VerifyAsync;
+    internal static bool LocalScopeCurrent(Store db,long uid,LocalQueueEntry task,NativeAutoSlot? permit){
+        var collection=task.Collection.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if(permit is {Continuous:true})return permit.MayPrepareLocal(db,uid,task);
+        return (permit==null||permit.CoversFresh(task))&&NativeAutoSlot.Preview(db,uid).Contains((task.Raw.Show,task.Subject,collection));
+    }
     async Task PrepareLibraryItem(LocalQueueEntry task,NativeAutoSlot? permit,NativeIdentity account,CancellationToken ct){
         if(client is not {} active||active.Directory is not {} current||active.Account!=account)
             throw new InvalidDataException("请先同步当前账号目录。");
@@ -19,17 +24,17 @@ public sealed partial class CreatorWorkspace {
         }
         VerifyUi();
         status.Text=$"核对 Bangumi 和账号缺集 · {task.Detail}";
-        step=new("读取 Bangumi 产地",task.Subject,task.Raw.Episode);
+        step=new("核对 Bangumi 条目",task.Subject,task.Raw.Episode);
         try{
             var japan=await readOrigin(task.Subject,ct);
-            if(!japan.IsJapan||japan.Type is not (2 or 6)||japan.Entry.Id!=task.Subject)
-                throw new InvalidDataException("未核实为日本番剧或剧场版，不自动出片。");
+            if(japan.Type is not (2 or 6)||japan.Entry.Id!=task.Subject)
+                throw new InvalidDataException("Bangumi 条目编号或类型与追踪名单不符。");
         }catch(Exception error)when(permit is {Continuous:true}&&!ct.IsCancellationRequested&&
                 (error is InvalidDataException or IOException or System.Net.Http.HttpRequestException or TimeoutException||
                  WatchNetworkRecovery.Temporary(error))){
             VerifyUi();
             using var gate=new Store(RuntimePaths.Database);
-            if(!permit.SameScope(gate,uid,DateTimeOffset.UtcNow))throw;
+            if(!permit.SameWorkflow(gate,uid,DateTimeOffset.UtcNow))throw;
             var temporary=WatchNetworkRecovery.Temporary(error);
             permit.DeferOrigin(task.Subject,temporary?DateTimeOffset.UtcNow.AddMinutes(2):DateTimeOffset.MaxValue);
             RecordIssue(error,true);
@@ -38,7 +43,7 @@ public sealed partial class CreatorWorkspace {
                 await inspection;
                 VerifyUi();
             }
-            reviewNote.Text=status.Text=$"{task.Detail} · Bangumi 产地未核实，"+
+            reviewNote.Text=status.Text=$"{task.Detail} · Bangumi 条目未核实，"+
                 (temporary?"2 分钟后重查。":"本轮跳过该作品。")+"其他作品继续。";
             return;
         }
@@ -64,8 +69,8 @@ public sealed partial class CreatorWorkspace {
                     if(db.Control()!=control||db.BangumiFor(task.Raw.Show)!=task.Subject||
                         db.ConfiguredEncoder()!=encoder||db.IsReviewBlocked(task.Raw.Show,task.Season,task.Raw.Episode)||
                         !db.ReceptionRule(task.Raw.Show,task.Season).Includes(task.Raw.Episode)||
-                        !NativeAutoSlot.Preview(db,uid).Contains((task.Raw.Show,task.Subject,task.Collection.ToString(System.Globalization.CultureInfo.InvariantCulture)))||
-                        permit!=null&&!permit.SameScope(db,uid,DateTimeOffset.UtcNow)||
+                        !LocalScopeCurrent(db,uid,task,permit)||
+                        permit!=null&&!permit.SameWorkflow(db,uid,DateTimeOffset.UtcNow)||
                         db.NativePosts(uid).Any(x=>x.Collection==task.Collection&&x.Episode==task.Raw.Episode))
                         throw new InvalidDataException("账号回执、追踪名单或目录权限发生变化，本次不投稿。");
                 }
@@ -77,7 +82,7 @@ public sealed partial class CreatorWorkspace {
                     }
                     throw new InvalidDataException("本地原片、集号或目录有变化，请重新排片。");
                 }
-                try{await LocalEpisodeRender.PrepareAsync(task.Raw.Path,task.Output,encoder,"",progress,ct,Guard,
+                try{await LocalEpisodeRender.PrepareAsync(task,encoder,"",progress,ct,Guard,
                     permit is {Continuous:true}?permit.ReusableTail:null);}
                 catch(LocalProgrammeException e){deferred=e.Message;}
                 Guard();

@@ -47,14 +47,25 @@ public sealed partial class CreatorWorkspace
         if(mediaPaths is not null)return mediaPaths;
         var members=HandleMcpCollectionMembersControl(request);
         if(members is not null)return members;
+        if(request.Operation is "list_posting_holds" or "check_posting_source" or "resume_posting_hold")
+            return await HandlePostingHoldControl(request);
+        if(request.Operation is "refresh_animeko_sources" or "inspect_animeko_catalog")return await AnimekoSourceCommand(request);
+        if(request.Operation=="refresh_animeflow_sources")return await RefreshAnimeFlowSources(request);
+        if(request.Operation=="review_source_hold")return await ReviewSourceHold(request);
         var source=HandleMcpSourceControl(request);
         if(source is not null)return source;
         var render=await HandleMcpRenderControlAsync(request).ConfigureAwait(true);
         if(render is not null)return render;
+        if(request.Operation=="track_bangumi_subject")return await TrackBangumiSubject(request);
         var watchlist=HandleMcpWatchlistControl(request);
         if(watchlist is not null)return watchlist;
+        if(request.Operation is "list_replacement_cleanup" or "set_replacement_cleanup")
+            return HandleReplacementCleanup(request);
         var pauses=HandleMcpPauseControl(request);
         if(pauses is not null)return pauses;
+        if(request.Operation=="inspect_creator_receipt")return await InspectCreatorReceipt(request);
+        if(request.Operation=="inspect_creator_processing")return await InspectCreatorProcessing(request);
+        if(request.Operation=="list_edit_receipts")return ListEditReceipts(request.Arguments);
         var account=HandleMcpAccountControl(request);
         if(account is not null)return account;
         var creation=await HandleMcpSeasonCreationControlAsync(request).ConfigureAwait(true);

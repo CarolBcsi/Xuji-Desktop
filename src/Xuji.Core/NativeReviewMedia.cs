@@ -47,7 +47,9 @@ internal static class NativeReviewMedia {
         bool Active()=>current()&&directory.Pages==Math.Max(1,(directory.Videos.Length+49)/50)&&
             directory.Captured<=started&&directory.Captured>=started.AddMinutes(-40)&&
             directory.Seasons.All(s=>s.Complete&&s.Count==s.Members.Length)&&Store.AutomaticReview(row,directory);
-        if(!Active()||Path.GetFileName(tail)!=row.Tail||tail!=row.Tail&&!File.Exists(tail))return null;
+        // A split can be entirely tail-free or use a different clip for each
+        // part. NativePartRender verifies only the endings in the saved plan.
+        if(!Active()||row.Split==null&&(Path.GetFileName(tail)!=row.Tail||tail!=row.Tail&&!File.Exists(tail)))return null;
         using var db=new Store(database);
         var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg。");
         var folder=MediaLibraryPaths.PrepareFolder(OutputFolder(row.Uid));
@@ -60,7 +62,9 @@ internal static class NativeReviewMedia {
         if(media==null)return null;
         string output=Path.Combine(folder,$"{row.Aid}-{row.Action}-{Guid.NewGuid():N}.mp4");
         using var source=File.OpenRead(media.Source);
-        using var original=File.OpenRead(media.Output);
+        // A separately authorised replacement can be backed by the original
+        // submission receipt and a newly pinned source, without an old render.
+        using var original=media is {Restart:not null,Output:"",OutputDigest:""}?null:File.OpenRead(media.Output);
         progress?.Report(media.Restart==null?$"正在核对第 {row.Episode} 集原片、原投稿成片及回执…":
             $"正在核对第 {row.Episode} 集恢复时确认的原片、画质和历史回执…");
         try{
@@ -102,6 +106,12 @@ internal static class NativeReviewMedia {
                 throw;
             }
         }
+        // Only the automatic, whole-programme revision enters here. Manual
+        // editing remains available for removing an unwanted segment locally.
+        var programme=await LocalProgrammeQuality.RequireAsync(media.Source,encoder,ct).ConfigureAwait(false);
+        var scan=await ProgrammeAdGuard.RequireClean(media.Source,encoder,programme,media.SourceDigest,ct,progress).ConfigureAwait(false);
+        var caption=scan.Caption is "简中" or "繁中" or "简繁"?scan.Caption:media.Local?.Caption;
+        Confirm();
         var selected=await AutoTailSettings.ResolveRevisionAsync(
             CreateRevisionRequest(db,row,media.Source,tail,output),encoder,ct,progress).ConfigureAwait(false);
         tail=selected.Tail;
@@ -109,9 +119,24 @@ internal static class NativeReviewMedia {
         using var ending=File.OpenRead(tail);
         var request=selected with{BeforeRevisionSave=Confirm};
         var result=await VideoCoverFrames.RenderRevisionAsync(request,encoder,ct,progress,database).ConfigureAwait(false);
-        Confirm();
-        db.SaveRevision(row,result,media.SourceDigest);
-        return result;
+        try{
+            Confirm();
+            db.SaveRevision(row,result,media.SourceDigest,caption);
+            return result;
+        }catch{
+            // The generated GUID path belongs to this call only. Do not
+            // remove an output if the transaction might have committed.
+            try{
+                if(result.Output==output&&Path.GetDirectoryName(output)==folder&&
+                   !db.NativeReviews(row.Uid).Any(r=>r.Output==output)){
+                    MediaEngine.RejectLinks(output);
+                    File.Delete(output);
+                }
+            }catch(Exception error)when(error is not OutOfMemoryException){
+                progress?.Report("未能确认本次成片的保存状态，已保留文件。");
+            }
+            throw;
+        }
     }
 }
 
@@ -120,21 +145,20 @@ public sealed partial class Store {
 
     // A later rejection refers to the first revision, not to the short cut.
     // Trace the archived original for this exact account, title and episode.
-    bool ReviewMatchesLocal(NativeReview row,NativePost post,RenderEvidence evidence,string source){
-        if(post.Sha256==evidence.OutputHash)return true;
-        var prior=NativeReviews(row.Uid).Where(r=>r.Uid==row.Uid&&r.Collection==row.Collection&&
-            r.Episode==row.Episode&&r.Title==row.Title&&r.Input?.File==source&&
-            r.Input.Digest==evidence.SourceHash).ToLookup(r=>r.Digest);
+    internal bool ReviewMatchesLocal(NativeReview row,NativePost post,string source,string sourceHash,string outputHash){
+        if(post.Uid!=row.Uid||post.Collection!=row.Collection||post.Episode!=row.Episode||
+           post.Title!=row.Title||post.Aid!=row.Aid||post.Bvid!=row.Bvid)return false;
+        if(post.Sha256==outputHash)return true;
+        var prior=NativeReviews(row.Uid);
+        if(OriginalEdits(row) is not {} edits)return false;
         var history=PreviousForCleanup(row.Uid).Where(p=>p.Collection==row.Collection&&
-            p.Episode==row.Episode&&p.Title==row.Title).ToDictionary(p=>p.Aid);
+            p.Episode==row.Episode).ToDictionary(p=>p.Aid);
         var link=row.Replaces;
-        while(post.Sha256!=evidence.OutputHash){
+        while(post.Sha256!=outputHash){
             // A final submission deliberately shares a digest with the second
             // extension. Only the accepted predecessor link can disambiguate it.
-            var matches=prior[post.Sha256];
-            if(link!=null)matches=matches.Where(r=>r.Aid==link.OriginalAid&&r.Bvid==link.OriginalBvid);
-            if(matches.ToArray() is not [var previous]||
-               !history.Remove(previous.Aid,out var old)||old.Bvid!=previous.Bvid)return false;
+            if(PreviousRevision(post,link,edits,prior,history) is not (var previous,var old)||
+               previous.Input?.File!=source||previous.Input.Digest!=sourceHash)return false;
             post=old;link=previous.Replaces;
         }
         return true;
@@ -142,6 +166,9 @@ public sealed partial class Store {
     internal ReviewMediaSource? FindReviewMedia(NativeReview row,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
         if(!row.CanEdit||row.Output!=""||row.Digest!=""||!NativeReviews(row.Uid).Contains(row))return null;
+        if(row.ManualSource!=null)return AuthorizedSeriesRevision(row)?RestartMedia(row,ct):null;
+        if(row.SeriesRound is {} series)return AuthorizedSeriesRevision(row)?
+            new(series.Source,series.SourceHash,"","",null,null){Restart=row}:null;
         if(row.RestartAid>0)return RestartMedia(row,ct);
         var owners=Shows().ToArray();
         if(owners.Where(s=>s.Season==row.Collection.ToString()).ToArray() is not [var owner])return null;
@@ -161,14 +188,32 @@ public sealed partial class Store {
         var raw=LocalEpisodeIndex.Read(folders.Download,owners,ct).SingleOrDefault(f=>f.Show==owner.Id&&f.Episode==row.Episode);
         if(raw==null)return null;
         var name=string.IsNullOrWhiteSpace(owner.Local)?owner.Site:owner.Local;
-        var output=MediaLibraryPaths.EpisodePath(folders.Output,name,row.Episode);
-        if(LocalEpisodeRender.Read(raw.Path,output) is not {} evidence||!ReviewMatchesLocal(row,post,evidence,raw.Path))return null;
+        var historic=HistoricalEdits(row.Uid,true,row.Aid).SingleOrDefault(h=>h.Target.Traffic!=null&&
+            h.Target.Original.Aid==row.Aid&&h.Target.Original.Bvid==row.Bvid&&h.SubmittedTitle==row.Title&&
+            h.Target.Collection==row.Collection&&h.Target.ShowId==owner.Id&&h.Target.Season==season&&
+            h.Target.Subject==subject&&h.Target.Episode==row.Episode);
+        var traffic=historic?.Target.Traffic;
+        var output=MediaLibraryPaths.EpisodePath(traffic?.Folder(folders.Output)??folders.Output,name,row.Episode);
+        if(LocalEpisodeRender.Read(raw.Path,output,out _,traffic) is not {} evidence||
+           historic!=null&&(historic.Output!=output||historic.Digest!=evidence.OutputHash||
+              historic.Input.File!=raw.Path||historic.Input.Digest!=evidence.SourceHash)||
+           !ReviewMatchesLocal(row,post,raw.Path,evidence.SourceHash,evidence.OutputHash))return null;
         var mark=LibraryCaption(raw,owner,season,subject,evidence.SourceHash);
-        if(mark.Extra||mark.Language is not ("简中" or "简繁")||CreatorFreshProof.FormatTitle(row.Title,mark.Language)!=row.Title)return null;
-        var local=new LocalQueueEntry(raw,subject,season,row.Collection,owner.Site,output,row.Title,"修订",mark.Language);
+        if(!CanWatch(mark)||!CaptionAllowed(owner.Id,season,mark))return null;
+        var local=new LocalQueueEntry(raw,subject,season,row.Collection,owner.Site,output,row.Title,"修订",mark.Language){Traffic=traffic};
         return new(raw.Path,evidence.SourceHash,output,evidence.OutputHash,null,local);
     }
     internal async Task<bool> VerifyReviewMedia(ReviewMediaSource media,string encoder,CancellationToken ct){
+        if(media.Restart is {ManualSource:not null} manual)
+            return AuthorizedSeriesRevision(manual)&&await VerifyRestartAsync(manual,media,encoder,ct).ConfigureAwait(false);
+        if(media.Restart is {SeriesRound:{} series} retry){
+            if(encoder!=ConfiguredEncoder()||!AuthorizedSeriesRevision(retry)||media.Source!=series.Source||
+               media.SourceDigest!=series.SourceHash||media.Output!=""||media.OutputDigest!="")return false;
+            using var pin=File.OpenRead(series.Source);
+            var anchor=new SourceAnchor(series.Source,series.SourceHash,series.Digest,"","",series.Show,
+                series.Season,retry.Episode,series.Subject,retry.Uid,series.SourceHash);
+            return await CheckReplacementBytes(anchor,pin,encoder,ct).ConfigureAwait(false)==series.SourceHash;
+        }
         if(media.Restart is {} restart)return await VerifyRestartAsync(restart,media,encoder,ct).ConfigureAwait(false);
         if(media.Intake is {} job){
             using var source=await VerifyDeskClip(job.Show,job.Season,job.Episode,job.Id,false,ct).ConfigureAwait(false);
@@ -177,7 +222,8 @@ public sealed partial class Store {
             await ProgrammeQuality.RequireFileAsync(output.File,encoder,ct).ConfigureAwait(false);
             return source.File==media.Source&&source.Sha256==media.SourceDigest&&output.File==media.Output&&output.Sha256==media.OutputDigest;
         }
-        if(media.Local is not {} local||LocalEpisodeRender.Read(media.Source,media.Output) is not {} evidence||
+        if(media.Local is not {} local||local.Raw.Path!=media.Source||local.Output!=media.Output||
+           LocalEpisodeRender.Read(local,out _) is not {} evidence||
            evidence.SourceHash!=media.SourceDigest||evidence.OutputHash!=media.OutputDigest)return false;
         var item=new CreatorQueueItem(0,local.Collection.ToString(),local.Name,local.Raw.Episode,local.Title,media.Output,
             "done","pending",false,false,false,false,null,true);

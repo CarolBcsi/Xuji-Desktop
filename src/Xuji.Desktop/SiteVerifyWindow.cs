@@ -11,15 +11,21 @@ namespace Xuji.Desktop;
 // the site's own pass state in the local profile for later page loads.
 public sealed class SiteVerifyWindow:Window {
     internal string? PageBody{get;private set;}
-    public SiteVerifyWindow(string name,Uri url,bool readSearch=false,bool json=false){
-        Title="站点验证 · "+name+" · 通过后关闭窗口";
-        Width=1100;Height=780;WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        var web=new WebView2();
+    internal static Button ArrangeSiteWindow(Window shell,string name,FrameworkElement viewport,bool readSearch){
+        shell.Title=readSearch?"验证与搜索 · "+name:"站点验证 · "+name+" · 通过后关闭窗口";
+        shell.Width=1100;shell.Height=780;shell.MinWidth=420;shell.MinHeight=340;
+        shell.WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var accept=new Button{Content="完成验证并读取当前搜索结果",IsEnabled=false,Padding=new Thickness(10)};
         if(readSearch){
-            Title="验证与搜索 · "+name;
             DockPanel.SetDock(accept,Dock.Top);
-            Content=new DockPanel{Children={accept,web}};
+            shell.Content=new DockPanel{Children={accept,viewport}};
+        }else shell.Content=viewport;
+        return accept;
+    }
+    public SiteVerifyWindow(string name,Uri url,bool readSearch=false,bool json=false){
+        var web=new WebView2();
+        var accept=ArrangeSiteWindow(this,name,web,readSearch);
+        if(readSearch){
             accept.Click+=async (_,_)=>{
                 accept.IsEnabled=false;
                 try{
@@ -32,7 +38,7 @@ public sealed class SiteVerifyWindow:Window {
                 }catch(Exception ex){if(IsVisible)MessageBox.Show(this,ex.Message);}
                 finally{accept.IsEnabled=true;}
             };
-        }else Content=web;
+        }
         Closed+=async (_,_)=>{
             try{if(web.CoreWebView2!=null)await WebViewPlayResolver.ExportCookiesAsync(web.CoreWebView2,url);}
             catch(Exception){/* The verification page remains usable even if state cannot be exported. */}

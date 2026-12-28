@@ -10,6 +10,10 @@ internal sealed record NativeReplacementOrigin(string ShowId,int Subject,int Sea
     long OriginalAid,string OriginalBvid){
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public string? Kind {get;init;}
+    // Written only while the exact automatic replacement is claimed. Neither
+    // a lock label nor a later review can create this evidence retrospectively.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EditUnavailable {get;init;}
 }
 
 internal sealed record NativeCleanupItem(string ShowId,int Subject,int Season,long Collection,int Episode,
@@ -18,11 +22,28 @@ internal sealed record NativeCleanupItem(string ShowId,int Subject,int Season,lo
     internal ArchiveRemoval? Target {get;init;}
     public bool NeedsReadback {get;init;}
     public bool Ready=>!NeedsReadback&&Blocked==""&&Target!=null;
+    [JsonIgnore] public bool Refused {get;init;}
+    [JsonIgnore] public bool AlreadyAbsent {get;init;}
+    [JsonIgnore] internal bool PendingResult {get;init;}
+    [JsonIgnore] public bool AwaitingReadback=>NeedsReadback||PendingResult;
 }
 
-internal sealed record NativeCleanupAttempt(NativeCleanupItem Plan,bool Done,DateTimeOffset Updated);
+internal sealed record NativeCleanupAttempt(NativeCleanupItem Plan,bool Done,DateTimeOffset Updated){
+    public bool Refused {get;init;}
+}
+internal sealed record NativeCleanupCounts(int Ready,int AwaitingReadback,int Refused,int AlreadyAbsent,int Blocked);
 
 internal static class NativeReplacementCleanup {
+    internal static NativeCleanupCounts Counts(NativeCleanupItem[] items){
+        int ready=0,awaiting=0,refused=0,absent=0;
+        foreach(var item in items){
+            if(item.Ready)ready++;
+            else if(item.AwaitingReadback)awaiting++;
+            else if(item.Refused)refused++;
+            else if(item.AlreadyAbsent)absent++;
+        }
+        return new(ready,awaiting,refused,absent,items.Length-ready-awaiting-refused-absent);
+    }
     internal static NativeCleanupItem[] Preview(Store db,long uid,CreatorDirectory directory){
         if(uid<=0)return [];
         NativeCleanupItem[] result=[];
@@ -33,7 +54,47 @@ internal static class NativeReplacementCleanup {
     static bool SameReceipt(NativePost p,NativeReview r)=>p.Uid==r.Uid&&p.Collection==r.Collection&&
         p.Episode==r.Episode&&p.Aid==r.Aid&&p.Bvid==r.Bvid&&p.Title==r.Title;
 
-    internal static bool IsCleanupOrigin(NativeReview prior)=>prior.Passed&&prior.Action==NativeReview.Repair;
+    internal static bool IsCleanupOrigin(NativeReview prior,NativeReplacementOrigin? origin=null)=>
+        prior.CanSubmitRevision&&prior.Edit==null&&prior.WebOrigin==null&&
+        !NativeReview.SubmissionForbidden(prior.Reason)&&!NativeReview.SexualReason(prior.Reason,prior.HadPublicReceipt)&&
+        (prior.Passed&&prior.Action==NativeReview.Repair||
+         origin is {EditUnavailable:true,Kind:null}&&!prior.Passed&&
+         (prior.Action==NativeReview.First&&prior.Attempt==0||prior.Action==NativeReview.Second&&prior.Attempt==1)&&
+         prior.Input?.Digest is {Length:64} hash&&hash.All(char.IsAsciiHexDigit));
+
+    internal static bool NormalReplacement(DirectoryVideo current)=>NativeTrafficEdit.Normal(current)||
+        current.State==0&&current.Reason.Trim().TrimEnd('。') is "公开" or "已公开";
+
+    // The complete directory proves uniqueness, membership and order. It is
+    // not a substitute for a fresh ownership and moderation check on both IDs.
+    static bool OwnSingle(NativePost post,NativeArchiveReadback read)=>read.OwnerConfirmed&&
+        read.Uid==post.Uid&&read.Aid==post.Aid&&read.Bvid==post.Bvid&&read.Title==post.Title&&
+        !read.ReviewPending&&read.Parts==1&&read.Cid is >0;
+    internal static bool ConfirmReplacement(NativeCleanupItem item,NativeArchiveReadback read)=>
+        item.Ready&&OwnSingle(item.Replacement,read)&&!read.Pending&&read.Explanation.Trim().Length==0&&
+        NormalReplacement(new(read.Aid,read.Bvid,read.Title,read.State,read.Status));
+    internal static bool ConfirmOriginal(NativeCleanupItem item,NativeArchiveReadback read){
+        if(!item.Ready||!OwnSingle(item.Original,read)||read.State!=item.Target?.Row.State)return false;
+        var text=string.Join(" · ",new[]{read.Status,read.Explanation}.Select(x=>x.Trim()).Where(x=>x!="").Distinct());
+        if(text==""||NativeReview.SubmissionForbidden(text)||NativeReview.SexualReason(text,false))return false;
+        var video=new DirectoryVideo(read.Aid,read.Bvid,read.Title,read.State,text);
+        return read.State==0?!read.Pending&&NativeTrafficEdit.Allowed(video):
+            read.State is -2 or -4&&NativeRepairPlan.KnownReason(video);
+    }
+
+    internal static bool HasReplacement(Store db,NativePost post,NativeAutoSlot grant){
+        if(post.Aid<=0||post.Stage!="已公开入集并核序"||!grant.Continuous||!grant.HasCollection(post.Collection))return false;
+        var rows=db.NativeReviews(post.Uid);
+        var review=rows.SingleOrDefault(r=>SameReceipt(post,r));
+        if(review is not {Replaces:{} link,PendingEdit:null}||link.OriginalAid==post.Aid||link.OriginalBvid==post.Bvid||
+            link.Collection!=post.Collection||link.Episode!=post.Episode||
+            !grant.Approved.Contains((link.ShowId,link.Subject,link.Collection.ToString())))return false;
+        var prior=rows.SingleOrDefault(r=>r.Aid==link.OriginalAid&&r.Bvid==link.OriginalBvid&&
+            r.Collection==post.Collection&&r.Episode==post.Episode&&r.Digest==post.Sha256);
+        return prior!=null&&(link.Kind==null&&IsCleanupOrigin(prior,link)||LinkedCleanupOrigin(prior,link))&&
+            db.PreviousForCleanup(post.Uid).Count(p=>SameReceipt(p,prior))==1&&
+            !db.CleanupAttempts(post.Uid).ContainsKey(prior.Aid);
+    }
 
     internal static string OriginalBlock(NativeReview prior,DirectoryVideo original){
         if(original.State==0)return "原稿和补档均公开，请人工选择保留稿件";
@@ -76,7 +137,8 @@ internal static class NativeReplacementCleanup {
 
     // A readback after the one attempted removal requires the very same proof,
     // except that both IDs of the removed upload must now be absent.
-    internal static NativeCleanupItem[] Evaluate(Store db,long uid,CreatorDirectory directory,NativeCleanupItem? readback=null){
+    internal static NativeCleanupItem[] Evaluate(Store db,long uid,CreatorDirectory directory,NativeCleanupItem? readback=null,
+        NativeCleanupItem? reserved=null){
         var previous=db.PreviousForCleanup(uid);
         if(previous.Length==0)return [];
         var posts=db.NativePosts(uid);
@@ -102,6 +164,7 @@ internal static class NativeReplacementCleanup {
                 (origin==null||reviews.GetValueOrDefault(p.Aid)?.Digest==post.Sha256)).ToArray();
             foreach(var old in candidates){
                 if(readback!=null&&(old!=readback.Original||post!=readback.Replacement))continue;
+                if(reserved!=null&&(old!=reserved.Original||post!=reserved.Replacement))continue;
                 var attempt=attempts.GetValueOrDefault(old.Aid);
                 bool absent=complete&&!videos.ContainsKey(old.Aid)&&!videos.Values.Any(v=>v.Bvid==old.Bvid);
                 if(readback==null&&attempt is {Done:true}&&absent)continue;
@@ -111,20 +174,28 @@ internal static class NativeReplacementCleanup {
                 var owner=owners.GetValueOrDefault(origin?.ShowId??"");
                 if(owner==null||!long.TryParse(owner.Season,out long collection))collection=0;
                 ArchiveRemoval? target=null;
+                bool alreadyAbsent=false;
                 string Check(){
                     if(!complete)return "账号目录缺页、已过期或身份、合集成员不完整";
-                    if(expected==null&&attempt!=null)return "旧稿已请求移除或结果待核，请在创作中心核对，不重复请求";
+                    if(reserved!=null&&(attempt is not {Done:false,Refused:false}||attempt.Plan!=reserved||
+                        directory.Captured>attempt.Updated||absent))return "本次清理占位或目录已变化";
+                    if(expected==null&&reserved==null&&attempt!=null)return attempt.Refused?
+                        "平台未允许删除，保留旧稿，不重复请求":attempt.Done?
+                        "已核销的旧稿再次出现，保留稿件，不重复请求":"已登记移除请求，等待完整目录回查，不重复请求";
                     if(expected!=null&&(attempt==null||attempt.Done||attempt.Plan!=expected||directory.Captured<attempt.Updated))
                         return "清理回执已变化";
                     if(origin==null||review==null||prior==null||candidates.Length!=1||!SameReceipt(old,prior)||
                         !SameReceipt(post,review)||old.Aid==post.Aid||old.Bvid==post.Bvid||old.Collection!=post.Collection||
-                        old.Title!=post.Title||old.Episode!=post.Episode||old.Updated>post.Updated||post.Updated>directory.Captured||
+                        prior.SubmittedTitle!=post.Title||old.Episode!=post.Episode||old.Updated>post.Updated||post.Updated>directory.Captured||
                         origin.OriginalAid!=old.Aid||origin.OriginalBvid!=old.Bvid||origin.Collection!=old.Collection||
-                        origin.Episode!=old.Episode||old.Sha256==post.Sha256||string.IsNullOrWhiteSpace(prior.Output)||
-                        string.IsNullOrWhiteSpace(prior.Digest)||prior.Digest!=post.Sha256||
-                        !(origin.Kind==null&&IsCleanupOrigin(prior)||LinkedCleanupOrigin(prior,origin)))
+                        origin.Episode!=old.Episode||string.IsNullOrWhiteSpace(prior.Output)||
+                        old.Sha256 is not {Length:64}||!old.Sha256.All(char.IsAsciiHexDigit)||
+                        post.Sha256 is not {Length:64}||!post.Sha256.All(char.IsAsciiHexDigit)||prior.Digest!=post.Sha256||
+                        old.Sha256==post.Sha256&&!(origin.EditUnavailable&&prior.Passed&&prior.Action==NativeReview.Repair&&
+                            prior.Input?.Digest is {Length:64} hash&&hash.All(char.IsAsciiHexDigit))||
+                        !(origin.Kind==null&&IsCleanupOrigin(prior,origin)||LinkedCleanupOrigin(prior,origin)))
                         return "缺少同账号原稿和对应补档回执，须人工核对";
-                    if(!review.Passed||review.Action!=NativeReview.Public||post.Stage!="已公开入集并核序")
+                    if(!review.Passed||review.Action!=NativeReview.Public||review.PendingEdit!=null||post.Stage!="已公开入集并核序")
                         return "新稿尚未完成公开、入集和核序";
                     if(owner==null||collection<=0||!authorized.Contains((origin.ShowId,origin.Subject,owner.Season))||
                         subjects.Count(x=>x.Value==origin.Subject)!=1||!calendar.TryGetValue(origin.Subject,out var entry)||
@@ -141,13 +212,17 @@ internal static class NativeReplacementCleanup {
                         p.Episode==post.Episode&&chain.Contains(p.Collection))))return "合集恢复记录或同集回执冲突";
                     if(protectedIds.Contains(old.Aid)||protectedIds.Contains(post.Aid))return "存在人工保留或移出记录，请手动核对";
                     if(!videos.TryGetValue(post.Aid,out var current)||current.Bvid!=post.Bvid||current.Title!=post.Title||
-                        current.State!=0||NativeReview.TrafficAffected(0,current.Reason)||!group.Members.Contains(post.Aid)||
+                        !NormalReplacement(current)||!group.Members.Contains(post.Aid)||
                         parsed[post.Aid].Episode!=post.Episode)return "新稿公开状态、身份或入集情况已变化";
                     if(origin.Kind==NativeTrafficEdit.Linked&&!NativeTrafficEdit.Normal(current))
                         return "尚未明确确认关联修订稿的流量状态";
                     if(expected==null){
+                        if(absent){
+                            alreadyAbsent=true;
+                            return "完整账号目录中已无原稿的 AID 和 BV，无需删除";
+                        }
                         if(!videos.TryGetValue(old.Aid,out var original)||original.Bvid!=old.Bvid||original.Title!=old.Title)
-                            return "原稿身份变化或未找到，请人工核对";
+                            return "原稿身份已变化，保留稿件";
                         var reason=origin.Kind==NativeTrafficEdit.Linked?
                             NativeTrafficEdit.Allowed(original)&&original.Reason==prior.Reason?"":"原稿限流状态或原因已变化":
                             OriginalBlock(prior,original);
@@ -175,6 +250,9 @@ internal static class NativeReplacementCleanup {
                     old,post,blocked){Target=blocked==""?target:null};
                 if(recover&&item.Ready)item=item==expected?item with{NeedsReadback=true}:
                     item with{Blocked="待核记录与本次回查的补档身份不符",Target=null};
+                if(reserved==null&&readback==null&&!item.Ready&&!item.NeedsReadback)item=item with{
+                    AlreadyAbsent=alreadyAbsent,Refused=attempt is {Done:false,Refused:true},
+                    PendingResult=attempt is {Done:false,Refused:false}};
                 result.Add(item);
             }
         }
@@ -185,10 +263,11 @@ internal static class NativeReplacementCleanup {
     // also guards the final platform interaction. No network or UI retries here.
     internal static async Task<string?> RunOneAsync(Store db,long uid,CreatorDirectory directory,
         Func<CancellationToken,Task<CreatorDirectory>> refresh,Func<ArchiveRemoval,CancellationToken,Task> remove,
-        Action guard,CancellationToken ct){
+        Action guard,CancellationToken ct,NativeCleanupItem? selected=null,
+        Func<NativeCleanupItem,CancellationToken,Task<bool>>? verifyReplacement=null){
         void Guard(){ct.ThrowIfCancellationRequested();guard();ct.ThrowIfCancellationRequested();}
         Guard();
-        var items=Preview(db,uid,directory);
+        var items=Preview(db,uid,directory).Where(i=>selected==null||i==selected).ToArray();
         if(items.FirstOrDefault(x=>x.NeedsReadback) is {} pending){
             Guard();
             return db.ConfirmCleanup(pending with{NeedsReadback=false},directory)?
@@ -201,29 +280,38 @@ internal static class NativeReplacementCleanup {
         var since=DateTimeOffset.UtcNow;
         var fresh=await refresh(ct);
         Guard();
-        if(ReferenceEquals(fresh,directory)||fresh.Captured<since||!ArchiveRemoval.MatchesBatch([target],uid,fresh)||
-            !db.ReserveCleanup(plan,fresh))return "旧稿、补档或授权已变化，未清理，请重新核对。";
+        if(ReferenceEquals(fresh,directory)||fresh.Captured<since||!ArchiveRemoval.MatchesBatch([target],uid,fresh))
+            return "旧稿、补档或授权已变化，未清理，请重新核对。";
+        if(verifyReplacement!=null&&!await verifyReplacement(plan,ct))
+            return "新稿归属、审核或流量状态未获单稿确认，保留旧稿。";
+        Guard();
+        if(!db.ReserveCleanup(plan,fresh))return "旧稿、补档或授权已变化，未清理，请重新核对。";
         // Intentionally durable before invoking the platform. A rejection, cancellation,
         // lost response or process crash leaves this attempt pending, never retried.
         Guard();
-        await remove(target,ct);
+        try{await remove(target,ct);}
+        catch(InvalidDataException ex)when(ex.Data["ArchiveRemovalDenied"] is long code&&code is -403 or -111 or -400 or -404){
+            db.RecordCleanupRefusal(plan,code);
+            return $"第 {plan.Episode} 集原稿删除未获平台允许（{code}），保留回执，不重复请求。";
+        }
         Guard();
         since=DateTimeOffset.UtcNow;
         var after=await refresh(ct);
         Guard();
         if(ReferenceEquals(fresh,after)||after.Captured<since||!db.ConfirmCleanup(plan,after))
-            return "旧稿移除结果或补档状态待核，不会重复请求，请在创作中心核对。";
+            return "旧稿移除结果或补档状态待核，等待完整目录回查，不重复请求。";
         return $"第 {plan.Episode} 集已回查，原稿 {plan.Original.Bvid} 已不在目录，补档 {plan.Replacement.Bvid} 公开且入集顺序正确。";
     }
 }
 
 public sealed partial class Store {
-    internal NativeReplacementOrigin? ReplacementOrigin(NativeReview original,ShowRow owner,int subject){
+    internal NativeReplacementOrigin? ReplacementOrigin(NativeReview original,ShowRow owner,int subject,NativeAutoSlot? grant=null){
         if(!(original.CanSubmitRevision||original.CanSubmitLinked)||subject<=0||original.Collection.ToString()!=owner.Season||
             BangumiFor(owner.Id)!=subject||BangumiEntries().SingleOrDefault(x=>x.Id==subject) is not {} entry)return null;
         int season=WatchSeasonForReturn(owner,entry);
         return season>0?new(owner.Id,subject,season,original.Collection,original.Episode,original.Aid,original.Bvid){
-            Kind=original.CanSubmitLinked?NativeTrafficEdit.Linked:null
+            Kind=original.CanSubmitLinked?NativeTrafficEdit.Linked:null,
+            EditUnavailable=grant!=null&&grant.IsEditUnavailable(original)&&grant.HasCollection(original.Collection)
         }:null;
     }
     internal NativePost[] PreviousForCleanup(long uid){
@@ -249,7 +337,9 @@ public sealed partial class Store {
     }
     internal Dictionary<long,NativeCleanupAttempt> CleanupAttempts(long uid){
         if(!MigrationTable("native_replacement_cleanup"))return [];
-        using var command=Cmd("SELECT old_aid,new_aid,done,request,updated FROM native_replacement_cleanup WHERE uid=$0",uid);
+        string refusal=MigrationTable("native_cleanup_refusals")?
+            "EXISTS(SELECT 1 FROM native_cleanup_refusals f WHERE f.uid=r.uid AND f.old_aid=r.old_aid AND f.new_aid=r.new_aid)":"0";
+        using var command=Cmd("SELECT old_aid,new_aid,done,request,updated,"+refusal+" FROM native_replacement_cleanup r WHERE uid=$0",uid);
         using var rows=command.ExecuteReader();
         Dictionary<long,NativeCleanupAttempt> result=[];
         while(rows.Read()){
@@ -258,10 +348,28 @@ public sealed partial class Store {
                 plan.Original.Aid!=rows.GetInt64(0)||plan.Replacement.Aid!=rows.GetInt64(1)||
                 plan.Target?.Uid!=uid||plan.Target.Row.Aid!=plan.Original.Aid||plan.Target.Row.Bvid!=plan.Original.Bvid)
                 throw new InvalidDataException("待核移除记录与账号或稿件编号不一致。");
-            result.Add(plan.Original.Aid,new(plan,rows.GetBoolean(2),DateTimeOffset.Parse(rows.GetString(4))));
+            result.Add(plan.Original.Aid,new(plan,rows.GetBoolean(2),DateTimeOffset.Parse(rows.GetString(4))){Refused=rows.GetBoolean(5)});
         }
         return result;
     }
+    internal bool CleanupStillAllowed(NativeCleanupItem plan,CreatorDirectory fresh){
+        bool valid=false;
+        ReadHome(()=>valid=plan.Ready&&NativeReplacementCleanup.Evaluate(this,plan.Original.Uid,fresh,reserved:plan).Contains(plan));
+        return valid;
+    }
+    internal void RecordCleanupRefusal(NativeCleanupItem plan,long code)=>Atomic(()=>{
+        if(code is not (-403 or -111 or -400 or -404)||
+           !CleanupAttempts(plan.Original.Uid).TryGetValue(plan.Original.Aid,out var attempt)||
+           attempt.Done||attempt.Refused||attempt.Plan!=plan)return false;
+        Exec("""
+            CREATE TABLE IF NOT EXISTS native_cleanup_refusals(
+                uid INTEGER NOT NULL,old_aid INTEGER NOT NULL,new_aid INTEGER NOT NULL,code INTEGER NOT NULL,
+                PRIMARY KEY(uid,old_aid))
+            """);
+        Exec("INSERT INTO native_cleanup_refusals VALUES($0,$1,$2,$3)",plan.Original.Uid,plan.Original.Aid,plan.Replacement.Aid,code);
+        Event("NATIVE_CLEANUP_REFUSED",$"{plan.Original.Bvid} → {plan.Replacement.Bvid} · 平台未允许删除（{code}），不重复请求");
+        return true;
+    });
     internal bool ReserveCleanup(NativeCleanupItem plan,CreatorDirectory fresh)=>Atomic(()=>{
         long uid=plan.Original.Uid;
         if(!plan.Ready||!NativeReplacementCleanup.Evaluate(this,uid,fresh).Contains(plan))return false;

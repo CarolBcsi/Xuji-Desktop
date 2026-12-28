@@ -1,0 +1,182 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Xuji.Core;
+
+internal static class SeriesSourceChecks {
+    internal static async Task Run(Store db,string quick,string raw,string output,string ff,
+        Action<bool,string> check,CancellationToken ct){
+        var root=RuntimePaths.TestDirectory??throw new InvalidOperationException("仅限隔离库");
+        const long uid=927;
+        const string generic="退回仅自见 · 稿件中发现问题。";
+        using var scanner=ProgrammeAdGuard.WithScanner((_,_,_,_,_,_)=>Task.FromResult(
+            new ProgrammeAdReport(ProgrammeAdState.NoEvidence,"隔离测试",100000,[],TimeSpan.Zero){Caption="简中"}));
+        async Task Source(string tint){
+            Directory.CreateDirectory(Path.GetDirectoryName(raw)!);
+            // Motion makes even equal-length cuts have distinct media hashes.
+            await MediaEngine.Run(ff,["-nostdin","-v","error","-xerror","-n","-f","lavfi","-i",
+                $"testsrc2=size=1920x1080:rate=24,drawbox=x=0:y=0:w=160:h=160:color={tint}:t=fill",
+                "-f","lavfi","-i","sine=frequency=410:sample_rate=48000","-t","58",
+                ..NvencPipeline.Encode(20,RenderSpeed.Fast),"-c:a","aac","-b:a","192k","-ac","2",raw],ct);
+        }
+        async Task Refuse(Func<Task> action,string label){
+            try{await action();}
+            catch(InvalidDataException){check(true,label);return;}
+            throw new Exception("误放行 "+label);
+        }
+        var settings=AutoTailSettings.Read();
+        await AutoTailSettings.SaveAsync(settings,settings with{Quick=[quick]},ct);
+        await Source("cyan");
+        string oldHash=MediaEngine.Hash(raw);
+        await LocalEpisodeRender.PrepareAsync(raw,output,ff,quick,null,ct,ct.ThrowIfCancellationRequested);
+        File.WriteAllText(raw+".download.json",JsonSerializer.Serialize(new{ok=true,status="downloaded-validated",
+            title="星港",output=raw,playUrl="https://www.fsdm03.com/vodplay/90312-1-2.html",media=new{duration=1440}}));
+        var start=new CreatorDirectory(DateTimeOffset.UtcNow,
+            [new(1,"BV1234567801","第1话『星港』【简中字幕】",0,""),new(3,"BV1234567803","第3话『星港』【简中字幕】",0,"")],
+            [new(72,"星港",0,2,[1,3],true)],1);
+        var single=new EpisodeSplit(0,AutoTailKind.Quick){NoTail=true,Seconds=5};
+        var series=single with{Seconds=6};
+        db.SetSeriesSplit(uid,"90312",100,72,start,single);
+        var item=NativeLibraryQueue.Build(db,start,uid,ct).Snapshot.Queue.Items.Single();
+        db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+        db.StartDrill();
+        var first=NativeAutoSlot.Arm(db,uid,null,true,DateTimeOffset.UtcNow,true);
+        var parts=await NativePartRender.RenderFreshAsync(RuntimePaths.Database,uid,item,single,null,ct,ct.ThrowIfCancellationRequested);
+        check(parts.Length==12&&parts.All(p=>Math.Abs(p.Duration-p.EncodedSeconds)<.15),"初次整部方案为单集 12 P 无尾");
+        first.Take(db,uid,item,new(1,"动画","动画"),DateTimeOffset.UtcNow);
+        var upload=first.BindSeriesParts(db,uid,item,single,parts) with{ContinuousReview=(first,[])};
+        var claim=new NativePost(uid,72,2,item.Title,parts[0].Sha256,0,"","传输中",DateTimeOffset.UtcNow);
+        db.ClaimPost(claim,multipart:upload);
+        var old=Enumerable.Range(1,12).Select(i=>600000L+i).ToArray();
+        db.RecordPartCids(claim,parts,old);
+        var post=db.AdvancePost(db.AdvancePost(claim,"提交待核"),"已受理",22,"BV0000000022");
+        first.Cancel();
+        CreatorDirectory DirectoryFor(string reason)=>start with{Captured=DateTimeOffset.UtcNow,
+            Videos=[..start.Videos,new(post.Aid,post.Bvid,post.Title,-2,reason)]};
+        NativeReview Current()=>db.NativeReviews(uid).Single();
+        bool OldParts(NativeReview row)=>db.PriorSeriesParts(post,row)?.Select(p=>p.UploadedCid).SequenceEqual(old)==true;
+        check(Current().SeriesRound is {Level:0} round&&round.SourceHash==oldHash&&OldParts(Current()),
+            "保留旧稿无尾档、原始摘要与十二个有序 CID");
+        var detail=NativeCreator.ParseOwnArchive(JsonSerializer.SerializeToElement(new{
+            archive=new{mid=uid,aid=post.Aid,bvid=post.Bvid,title=post.Title,state=-2,state_desc="退回仅自见",
+                reject_reason="稿件中发现露点。",tid=27,copyright=1,season_id=0},
+            videos=old.Select((cid,i)=>new{cid,page=i+1,mid=uid,aid=post.Aid,bvid=post.Bvid})
+        }),uid,post);
+        var specific=NativeCreator.ArchiveReason(detail.Status,detail.Explanation);
+        check(detail.OwnerConfirmed&&detail.PartCids==JsonSerializer.Serialize(old)&&specific.Contains("露点")&&
+            generic!=specific,"本人详情与目录摘要分别取证");
+        void ObserveOwner()=>db.ObserveReviews(uid,DirectoryFor(specific),checkedAids:new HashSet<long>{post.Aid});
+        ObserveOwner();
+        var held=db.PostingHolds(uid).Single();
+        check(held is {Episode:2,RequiresManualCheck:true,NeedsNewSource:true,CheckBlock:"",SeriesEnabled:true}&&
+            held.Review?.Action==NativeReview.SexualHold&&held.Review.Reason.Contains("露点")&&held.ReviewResult.Contains("露点")&&
+            held.Receipt==post&&held.AffectedVersion=="分 P · 不加片尾"&&db.NativeSeriesHolds(uid).Length==0,
+            "露点仅停当集，名单显示原始分 P 版本、审核原因和回执");
+        db.ObserveReviews(uid,DirectoryFor(generic));
+        check(db.PostingHolds(uid).Single()==held&&!Current().CanEdit,"完整目录笼统退回不能冲掉本人详情明确限制");
+        db.SetSeriesSplit(uid,"90312",100,72,DirectoryFor(generic),series);
+        var selected=db.PostingHolds(uid).Single();
+        check(selected.Policy?.Recipe==series&&selected.Policy.Token!=held.Policy?.Token&&selected.Review==held.Review&&
+            !db.CurrentRevisionMode(Current()),"改整部默认切段不解除本集停投");
+        await Refuse(()=>db.InspectPostingHoldAsync(uid,selected,DirectoryFor(generic),ct),"不能核准原样重投");
+        string original=Path.Combine(root,"原始版本.mp4"),replacement=Path.Combine(root,"核准版本.mp4");
+        File.Move(raw,original);
+        await Source("yellow");
+        string digest=MediaEngine.Hash(raw);
+        Task Restore(string? version)=>db.ResumeVerifiedHoldAsync(uid,selected,DirectoryFor(generic),ct,single,version,null);
+        await Refuse(()=>Restore(null),"只换片不等于核准恢复");
+        var proof=await db.InspectPostingHoldAsync(uid,selected,DirectoryFor(generic),ct);
+        check(proof.Changed&&proof.Version.Length==64&&digest!=oldHash&&db.PostingHolds(uid).Single()==selected,
+            "以目录摘要核对新片，保留详情限制直至用户明确确认");
+        File.Move(raw,replacement);
+        await Source("magenta");
+        await Refuse(()=>Restore(proof.Version),"核对新片 A 后换成新片 B 不得恢复");
+        string changed=Path.Combine(root,"未经核准版本.mp4");
+        File.Move(raw,changed);
+        File.Move(replacement,raw);
+        using(var fresh=new Store(RuntimePaths.Database)){
+            fresh.ObserveReviews(uid,DirectoryFor(generic));
+            check(fresh.PostingHolds(uid).Single()==selected&&fresh.PostingHolds(uid+1).Length==0,
+                "重开库仍停投，账号隔离");
+            await fresh.ResumeVerifiedHoldAsync(uid,selected,DirectoryFor(generic),ct,single,proof.Version,null);
+        }
+        var resumed=Current();
+        check(resumed is {Attempt:-1,Action:NativeReview.ReplacedAction,SeriesRound:{Level:0},CanSubmitRevision:true}&&
+            resumed.Input?.Digest==digest&&resumed.Split==single&&resumed.RestartAid==post.Aid&&OldParts(resumed)&&
+            db.CurrentRevisionMode(resumed)&&db.AuthorizedSeriesRevision(resumed)&&db.PostingHolds(uid).Length==0,
+            "用户核准的无尾单集优先，旧 AID 与 CID 可核实，固定新片版本");
+        await Refuse(()=>Restore(proof.Version),"旧名单不可重复授权");
+        void Replay(NativeReview expected,string phase){
+            db.ObserveReviews(uid,DirectoryFor(generic));
+            ObserveOwner();
+            db.ObserveReviews(uid,DirectoryFor(generic));
+            check(Current()==expected&&db.NativePosts(uid).Single()==post&&db.PostingHolds(uid).Length==0,
+                phase+" · 同回执目录摘要与本人详情交替回读不重置授权");
+        }
+        Replay(resumed,"出片前");
+        var permit=NativeAutoSlot.Arm(db,uid,null,true,DateTimeOffset.UtcNow,true);
+        bool Active()=>permit.SameScope(db,uid,DateTimeOffset.UtcNow);
+        var view=DirectoryFor(generic);
+        check(db.ReviewCandidates(uid,db.ReviewScope(uid,permit,view,false)).SequenceEqual([resumed])&&
+            db.SeriesSplitSettings(uid).Single().Recipe==series,"候选仅一份，整部默认保持六秒");
+        _=await NativeReviewMedia.RenderAsync(RuntimePaths.Database,resumed,view,resumed.Tail,null,ct,Active)
+            ??throw new Exception("核准后未按本集新素材出片");
+        var ready=Current();
+        Replay(ready,"出片后");
+        var managed=db.ManagedRevision(uid,permit,DirectoryFor(generic))??throw new Exception("核准单集未进入受管队列");
+        check(managed.Revision==ready&&managed.Parts is {Length:12} created&&created.All(p=>
+            p.Start==(p.Number-1)*5&&Math.Abs(p.Duration-p.EncodedSeconds)<.15&&p.Sha256!=parts[p.Number-1].Sha256)&&
+            ready.Input?.Digest==digest&&OldParts(ready),"同稿全 12 P 已换片，无尾且保留单集五秒切点");
+        File.Move(raw,replacement);
+        File.Copy(changed,raw);
+        await Refuse(()=>db.RequirePublishQualityAsync(managed,ct),"出片后原片被替换，上传前拒绝");
+        File.Move(replacement,raw,true);
+        using(var opened=await NativePartUpload.OpenAsync(managed,ready.Digest,db,[managed],ct.ThrowIfCancellationRequested,
+            new Progress<NativeProgress>(),ct))check(true,"核准版本全量通过本地文件锁、画质与指纹检查");
+        var next=old.Select(cid=>cid+10000).ToArray();
+        var path=Path.Combine(root,"停用上传.db");
+        using(var copy=new SqliteConnection("Data Source="+path)){
+            copy.Open();
+            using var source=new SqliteConnection("Data Source="+RuntimePaths.Database);
+            source.Open();source.BackupDatabase(copy);
+        }
+        using(var disabled=new Store(path)){
+            disabled.SetPermission("90312","upload",false);
+            check(!disabled.CurrentRevisionMode(ready)&&!disabled.AuthorizedSeriesRevision(ready),
+                "投稿开关关闭使原有单集授权不可执行");
+            try{disabled.BeginOriginalEdit(post,ready,next[0],old[0],next,old);throw new Exception("停用后误登记");}
+            catch(InvalidDataException){check(disabled.NativeReviews(uid).Single().PendingEdit==null,"权限变化不得登记编辑");}
+        }
+        // Exercise the real edit preflight with the generic directory and the
+        // matching, more specific owner-side rejection. All HTTP is isolated.
+        var editedPath=Path.Combine(root,"同稿回读.db");
+        using(var copy=new SqliteConnection("Data Source="+editedPath)){
+            copy.Open();
+            using var source=new SqliteConnection("Data Source="+RuntimePaths.Database);
+            source.Open();source.BackupDatabase(copy);
+        }
+        using(var edited=new Store(editedPath)){
+            await SeriesReeditChecks.Run(edited,DirectoryFor(generic),post,managed,Active,check,ct);
+            var accepted=edited.NativeReviews(uid).Single();
+            check(accepted is {Attempt:0,ManualSource:null,BeforeRestart:null,SeriesRound:{SelectedForEpisode:true,Level:0} approved}&&
+                approved.SourceHash==digest&&approved.Base==single&&approved.Token==selected.Policy!.Token&&
+                edited.PostingHolds(uid).Length==0,"同稿确认消耗一次授权，保存本集实际新原片和无尾档");
+            var normal=DirectoryFor("退回仅自见 · 请修改") with {Captured=DateTimeOffset.UtcNow};
+            edited.ObserveReviews(uid,normal);
+            var upgraded=edited.NativeReviews(uid).Single();
+            check(upgraded is {NextAttempt:1,ManualSource:null,SeriesRound:{SelectedForEpisode:true}}&&
+                upgraded.Input?.Digest==digest&&upgraded.Split?.Seconds==5&&edited.AuthorizedSeriesRevision(upgraded),
+                "新回执普通退回应在已核对的单集原片上切第一档，不能回旧片或整部参数");
+        }
+        var sent=db.BeginOriginalEdit(post,ready,next[0],old[0],next,old);
+        check(sent.PendingEdit?.BeforePartCids==JsonSerializer.Serialize(old)&&sent.PendingEdit.PartCids==JsonSerializer.Serialize(next),
+            "仅登记旧新 CID 全量对应的编辑待核断点");
+        using(var restart=new Store(RuntimePaths.Database)){
+            restart.ObserveReviews(uid,DirectoryFor(generic));
+            var after=restart.NativeReviews(uid).Single();
+            check(after==sent&&!after.CanEdit&&restart.NativePosts(uid).Single()==post&&
+                !restart.AuthorizedSeriesRevision(after)&&restart.PostingHolds(uid).Length==0,
+                "登记后中断，重开库只回读，不重复授权、不按未投重发");
+        }
+        permit.Cancel();
+    }
+}

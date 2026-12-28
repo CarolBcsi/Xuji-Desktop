@@ -59,7 +59,14 @@ static class Program {
         var workspace=new CreatorWorkspace();
         var views=Tree(workspace).OfType<TabControl>().Single(t=>t.Name=="RepairViews");
         var panel=Tree(views).OfType<RepairPlanPanel>().Single();
-        Check(views.Items.Count==2&&Tree(views).OfType<NativeRepairPanel>().Count()==1,"保留原补档对照并接入锁定与退回视图");
+        var tabs=views.Items.Cast<TabItem>().ToArray();
+        var inspection=tabs.Single(t=>t.Content==panel);
+        Check(tabs.Single(t=>t.Header as string=="补档对照").Content is NativeRepairPanel&&
+            tabs.Single(t=>t.Header as string=="旧稿清理").Content!=null&&
+            inspection.Header as string=="锁定与退回 · 原片核对"&&inspection.IsEnabled&&inspection.Visibility==Visibility.Visible,
+            "补档对照、原片核对与旧稿清理入口独立");
+        views.SelectedItem=inspection;
+        Check(views.SelectedContent==panel,"选择原片核对页签显示补片面板");
         T Find<T>(string name)where T:FrameworkElement=>Tree(panel).OfType<T>().Single(c=>c.Name==name);
         var grid=Find<DataGrid>("RepairPlanRows");
         var summary=Find<TextBlock>("RepairSummary");
@@ -81,6 +88,7 @@ static class Program {
             "只读回显原片与出片目录");
         RepairPlanPanel.Row Row(int ep)=>grid.Items.Cast<RepairPlanPanel.Row>().Single(r=>r.Item.Episode==ep);
         var ready=Row(3);
+        Check(ready.Work==Show&&grid.Columns.Any(c=>c.Header as string=="番名"),"补片按当前合集和番库关联显示番名");
         Check(ready is {Status:"已备原片",Prior:"71",Current:"72"}&&ready.File==raw&&ready.Evidence.Contains("公开")&&
             ready.Item.Reason.Contains("曾公开后锁定"),"已备原片识别前导零 MKV，并显示换号与曾公开依据");
         grid.SelectedItem=Row(4);
@@ -89,6 +97,17 @@ static class Program {
         Check(Row(5).Status=="暂缓"&&Row(5).Hold.Contains("平台限制")&&Row(6).Hold.Contains("公开")&&Row(6).Prior=="待核",
             "限制和无公开证据保留各自暂缓原因");
         Render(panel,root);
+        var priorRows=grid.ItemsSource;
+        var updated=ready.Item with{Blocked="正在核对原稿编辑权限和单集信息。"};
+        panel.UpdateInspection(current,updated with{Uid=100});
+        panel.UpdateInspection(current with{Pages=1},updated);
+        Check(ready.Status=="已备原片","不同账号或另一份目录的回调不刷新本次原稿");
+        panel.UpdateInspection(current,updated);
+        Check(ready.Status=="暂缓"&&ready.Hold.Contains("编辑权限")&&summary.Text.Contains("暂缓 3")&&
+            ReferenceEquals(priorRows,grid.ItemsSource)&&grid.SelectedItem==Row(4)&&detail.Text.Contains("字幕缺失"),
+            "定点结果就地更新单行和计数，保留正在查看的稿件");
+        panel.UpdateInspection(current,rows.Single(r=>r.Episode==3));
+        Check(ready.Status=="已备原片"&&summary.Text.Contains("暂缓 2"),"复核通过后恢复备片状态且原始目录未改");
         filter.SelectedItem="暂缓";search.Text="版权";
         Check(grid.Items.Count==1&&detail.Text.Contains("版权限制")&&detail.Text.Contains("暂缓原因"),"筛选和搜索不重新读取目录");
         search.Text="无此标题";

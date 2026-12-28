@@ -41,7 +41,16 @@ public sealed partial class NativeCreator : IDisposable {
     internal static bool DailyQuotaReached(Exception ex)=>ex.Data.Contains(uploadQuotaKey);
     static InvalidDataException PlatformPause()=>AutomationPause("平台要求验证或限流，本次连接已停止，不自动重试。");
     internal static InvalidDataException AutomationPause(string reason)=>new(reason){Data={[holdKey]=true}};
-    public CreatorDirectory? Directory{get;private set;}
+    CreatorDirectory? directory;
+    public CreatorDirectory? Directory{
+        get=>Volatile.Read(ref directory);
+        private set{
+            lock(membershipGate){
+                if(!ReferenceEquals(directory,value))Volatile.Write(ref membershipReadback,null);
+                Volatile.Write(ref directory,value);
+            }
+        }
+    }
     internal (int Read,int Reused)? MemberChecks{get;private set;}
     internal string DirectoryTiming {get;private set;}="";
     public NativeDetail[] Details=>details.Values.ToArray();
@@ -57,8 +66,10 @@ public sealed partial class NativeCreator : IDisposable {
     static async Task<JsonElement> Send(NativeCreatorTransport.Endpoint client,HttpRequestMessage request,CancellationToken ct,bool allowMissing=false){
         using(request)
         using(var response=await client.SendAsync(request,ct).ConfigureAwait(false)){
-            if((int)response.StatusCode is 403 or 412 or 429)throw PlatformPause();
+            if(Challenge(response))throw VerificationResponse(response);
             if(allowMissing&&response.StatusCode==HttpStatusCode.NotFound)return default;
+            if(!response.IsSuccessStatusCode&&await TemporaryGateway(response,ct).ConfigureAwait(false))
+                throw new GatewayFailure(response.StatusCode,request.Method,SafeEndpoint(request.RequestUri?.AbsolutePath??""));
             if(!response.IsSuccessStatusCode)throw new InvalidDataException($"平台 HTTP {(int)response.StatusCode}，本次操作停止。");
             using var json=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct),new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=48});
             return json.RootElement.Clone();
@@ -74,25 +85,38 @@ public sealed partial class NativeCreator : IDisposable {
         endpoint=SafeEndpoint(endpoint);
         if(N(root,"code") is not long code)throw new InvalidDataException("响应缺少状态码。");
         if(code==-101)throw Expired();
-        if(code is -352 or -412 or -429 or -509 or -702 or 403 or 412 or 429)throw PlatformPause();
+        if(code is -352 or -412 or -429 or -509 or -702 or 403 or 412 or 429)throw Verification(code);
         if(code!=0){
             var text=S(root,"message");
             if(string.IsNullOrWhiteSpace(text))text=S(root,"msg");
-            // 137022 is an explicit submission-frequency refusal, not proof
-            // that the account exhausted its daily quota. Stop the flow and
-            // retain the pending receipt for reconciliation; never retry it
-            // automatically or release its reservation as a daily-limit case.
+            if(code is not (-403 or -111 or 401 or 137022)&&
+               (RequiresVerificationText(text)||RequiresVerificationText(S(root,"msg"))))throw Verification(code);
+            if(endpoint is EditRoute or "/x/vu/web/add/v3"&&code!=137022&&
+               (IsSingleArchiveLimit(text)||IsSingleArchiveLimit(S(root,"msg")))){
+                // An alternate message must not change a quota into an
+                // explicit edit denial, or mask a challenge/account hold.
+                if(code is -403 or -111 or 401||new[]{"message","msg"}.Any(k=>AmbiguousField(root,k)||
+                    Field(root,k).ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.String)||
+                    !string.IsNullOrWhiteSpace(S(root,k))&&!IsSingleArchiveLimit(S(root,k))))throw PlatformPause();
+                throw new InvalidDataException("平台提示单稿操作次数达到上限，保留回执，等待核对。"){
+                    Data={[archiveLimitKey]=true,[responseCodeKey]=code,[responseEndpointKey]=endpoint}};
+            }
+            // Frequency and daily gates are distinct. A refusal of the
+            // exact final request can be reconciled when the hold expires.
             if(code==137022||IsSubmissionFrequencyLimit(text))
                 throw new InvalidDataException($"平台返回投稿频率限制（{code}，{endpoint}）"+
-                    (string.IsNullOrWhiteSpace(text)?"：投稿频率受限":"："+text)+"。已停止投稿，保留待核回执；请先核对账号稿件状态。"){
+                    (string.IsNullOrWhiteSpace(text)?"：投稿频率受限":"："+text)+"。仅暂停投稿，到期后会自动核对账号稿件和回执。"){
                     Data={[holdKey]=true,[responseCodeKey]=code,[responseEndpointKey]=endpoint,[submissionFrequencyKey]=true}};
-            if(code is not (-403 or -111 or 401)&&IsDailyUploadLimit(text))
-                throw new InvalidDataException($"平台提示今日投稿额度已满（{code}），已暂停投稿，请先回查已有稿件。"){
+            if(code is not (-403 or -111 or 401)&&IsDailyUploadLimit(text)){
+                var refusal=new InvalidDataException($"平台提示今日投稿额度已满（{code}），已暂停投稿，请先回查已有稿件。"){
                     Data={[holdKey]=true,[uploadQuotaKey]=true,[responseCodeKey]=code,[responseEndpointKey]=endpoint}};
-            if((text.Contains("今日")||text.Contains("当天")||text.Contains("每日"))&&
+                if(DailyRetryAt(text,DateTimeOffset.UtcNow) is {} due)refusal.Data[quotaDeadlineKey]=due;
+                throw refusal;
+            }
+            if(code is not (-403 or -111 or 401)&&
+                (text.Contains("今日")||text.Contains("当天")||text.Contains("每日"))&&
                 (text.Contains("上限")||text.Contains("用完")||text.Contains("已满")))
-                throw new InvalidDataException($"平台提示今日额度已满（{code}），已暂停。请先回查已有稿件。"){
-                    Data={[holdKey]=true,[responseCodeKey]=code,[responseEndpointKey]=endpoint}};
+                throw Verification(code);
         }
         if(code!=0){
             var text=S(root,"message");
@@ -181,8 +205,9 @@ public sealed partial class NativeCreator : IDisposable {
     internal static string ArchiveReason(string status,string explanation)=>
         status.Length==0&&explanation.Length>0?"平台说明："+explanation:
         string.Join(" · ",new[]{status,explanation}.Where(t=>t.Length>0).Distinct());
-    internal string ProjectVideos(JsonElement data){
-        long page=Interlocked.Increment(ref latestPage);
+    internal string ProjectVideos(JsonElement data)=>ProjectArchivePage(data,true);
+    string ProjectArchivePage(JsonElement data,bool cache){
+        long page=cache?Interlocked.Increment(ref latestPage):0;
         var rows=new List<object>();
         int total=data.GetProperty("page").GetProperty("count").GetInt32();
         if(total==0&&Field(data,"arc_audits").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
@@ -197,11 +222,14 @@ public sealed partial class NativeCreator : IDisposable {
             var combined=ArchiveReason(description,reason);
             if(description.Length==0)reason=combined;
             var detail=new NativeDetail(aid,S(v,"bvid"),S(v,"title"),v.GetProperty("state").GetInt32(),
-                description,reason,(int?)N(v,"tid"),S(v,"typename") is {Length:>0} category?category:S(v,"tname"),(int?)N(v,"copyright"),N(v,"duration"),
+                description,reason,(int?)N(v,"tid"),S(v,"typename") is {Length:>0} category?category:S(v,"tname"),ArchiveCopyright(v).Code,N(v,"duration"),
                 N(v,"ctime"),N(v,"ptime"),N(v,"dtime"),parts.ValueKind==JsonValueKind.Array?parts.GetArrayLength():(int?)N(v,"videos"),
                 N(stat,"view"),N(stat,"like"),S(v,"desc")){DescriptionReceived=Field(v,"desc").ValueKind==JsonValueKind.String};
-            details[aid]=detail;
-            detailPages[aid]=page;
+            if(cache){
+                if(Account is {} owner)ObservePartOutline(owner.Uid,detail,v,parts);
+                details[aid]=detail;
+                detailPages[aid]=page;
+            }
             rows.Add(new{aid,bvid=detail.Bvid,title=detail.Title,state=detail.State,reason=combined});
         }
         return JsonSerializer.Serialize(new{code=0,total,rows});
@@ -228,10 +256,18 @@ public sealed partial class NativeCreator : IDisposable {
             Requests++;
         }
     }
-    async Task<string> Page(string kind,int page,long id,CancellationToken ct,Dictionary<long,NativeMembers>? recent=null,DirectoryClock? clock=null){
+    async Task<string> Page(string kind,int page,long id,CancellationToken ct,Dictionary<long,NativeMembers>? recent=null,DirectoryClock? clock=null,bool cache=true){
         if(clock==null)await Task.Delay(450,ct);
         else await clock.Wait(ct);
-        if(kind=="videos")return ProjectVideos(await Get(Member+$"/x/web/archives?status=all&pn={page}&ps=50&coop=1&interactive=1",ct));
+        if(kind=="videos"){
+            var dataPage=await Get(Member+$"/x/web/archives?status=all&pn={page}&ps=50&coop=1&interactive=1",ct);
+            // Deleting the last item on a page can make that page disappear
+            // mid-scan. Surface its new count so the whole observation is rejected.
+            if(page>1&&N(Field(dataPage,"page"),"count") is long total&&total>=0&&total<=(page-1)*50&&
+               Field(dataPage,"arc_audits").ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                return JsonSerializer.Serialize(new{code=0,total,rows=Array.Empty<object>()});
+            return ProjectArchivePage(dataPage,cache);
+        }
         if(kind=="members"){
             async Task<JsonElement> ReadSection(long key,CancellationToken token){
                 if(clock==null)return await Section(key,token);
@@ -239,7 +275,7 @@ public sealed partial class NativeCreator : IDisposable {
                 return await Get(Member+"/x2/creative/web/season/section?id="+key,token);
             }
             var group=await NativeMembers.ReadAsync(id,Account!.Uid,await Get(Member+"/x2/creative/web/season?id="+id,ct),ReadSection,ct);
-            members[id]=group;
+            if(cache)members[id]=group;
             return group.Project();
         }
         if(kind!="seasons")throw new InvalidOperationException();
@@ -269,8 +305,9 @@ public sealed partial class NativeCreator : IDisposable {
         if(target<=0||age<TimeSpan.Zero||age>TimeSpan.FromMinutes(5)||
             !expected.Seasons.Any(s=>s.Id==target&&s.Complete&&s.State==0))return Sync(progress,ct);
         var recent=new Dictionary<long,NativeMembers>();
+        var updated=ObservedCollections;
         foreach(var row in expected.Seasons){
-            if(row.Id==target||receiptSeasons.Contains(row.Id)||!row.Complete||row.State!=0||
+            if(row.Id==target||receiptSeasons.Contains(row.Id)||updated.Contains(row.Id)||!row.Complete||row.State!=0||
                 row.Count!=row.Members.Length||!members.TryGetValue(row.Id,out var group)||
                 group.Title!=row.Title||group.Count!=row.Count||group.Members==null||
                 !group.Members.SequenceEqual(row.Members))continue;
@@ -278,7 +315,18 @@ public sealed partial class NativeCreator : IDisposable {
         }
         return ReadDirectory(progress,ct,recent,expected.Captured);
     }
+    // A full read temporarily withdraws the old directory. Only a pre-checked
+    // parallel media transfer can continue in that interval. A submission must
+    // still acquire the new, verified snapshot and validate the exact target.
+    int directoryReads;
+    internal bool RefreshingDirectory=>Volatile.Read(ref directoryReads)>0;
     async Task<CreatorDirectory> ReadDirectory(IProgress<string>? progress,CancellationToken ct,
+        Dictionary<long,NativeMembers>? recent,DateTimeOffset captured){
+        Interlocked.Increment(ref directoryReads);
+        try{return await ReadDirectoryCore(progress,ct,recent,captured);}
+        finally{Interlocked.Decrement(ref directoryReads);}
+    }
+    async Task<CreatorDirectory> ReadDirectoryCore(IProgress<string>? progress,CancellationToken ct,
         Dictionary<long,NativeMembers>? recent,DateTimeOffset captured){
         var account=Account??throw new InvalidDataException("请先扫码登录。");
         var clock=new DirectoryClock();
@@ -319,7 +367,9 @@ public sealed partial class NativeCreator : IDisposable {
                     (pass>0?" · 首次核对不完整，已重新全量核对":candidates>0?
                         $" · 可复用 {candidates} 个，清单信息不符或过期 {candidates-reused} 个":" · 全量核对");
                 progress?.Report($"合集成员 · 实查 {result.Seasons.Length-reused} 个 · 复用 {reused} 个");
-                return Directory=reused==0?result:result with{Captured=captured};
+                var verified=reused==0?result:result with{Captured=captured};
+                ExistingPartOutline.Bind(verified,account.Uid,details,members);
+                return Directory=verified;
             }catch(Exception ex)when(pass==0&&!ct.IsCancellationRequested&&!RequiresPause(ex)&&!NeedsLogin(ex)&&
                 CreatorReadRecovery.Temporary(ex)){
                 recent=null;

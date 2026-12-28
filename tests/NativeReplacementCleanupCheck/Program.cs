@@ -21,7 +21,8 @@ static void Check(bool ok,string why){
 }
 static DirectoryVideo Video(long id,int ep)=>new(id,$"BV{id:D10}",$"第{ep}话【{Show}】【简中字幕】",0,"公开");
 static CreatorDirectory Snapshot(DirectoryVideo[] videos,DirectorySeason[] seasons)=>new(DateTimeOffset.UtcNow,videos,seasons,1);
-static CreatorDirectory Seed(Store db,int state=-4,bool link=true,bool published=true,bool sorted=true,string? reason=null){
+static CreatorDirectory Seed(Store db,int state=-4,bool link=true,bool published=true,bool sorted=true,string? reason=null,
+    bool denied=false){
     db.UpsertLibraryShow("test",Show,Show,[],"71");
     db.SaveBangumiCalendar([new(101,Show,Show,3,2026)]);
     db.BindBangumi("test",101);
@@ -36,26 +37,36 @@ static CreatorDirectory Seed(Store db,int state=-4,bool link=true,bool published
     db.ObserveReviews(Uid,Snapshot([rejected],[]));
     var prior=db.NativeReviews(Uid).Single();
     if(state==-4){
-        // Existing installations can have a previously published replacement
-        // linked to a locked original. Keep testing that historical evidence
-        // without asking today's queue to auto-prepare a new locked submission.
-        if(prior.CanEdit||prior.CanSubmitRevision||Store.AutomaticReview(prior,Snapshot([rejected],[])))
-            throw new InvalidOperationException("锁定状态不得自动创建修订");
-        prior=prior with{Action=NativeReview.Repair,Passed=published,Reason=rejected.Reason};
+        // A lock may now prepare an edit. It never proves a platform denial.
+        if(db.ReplacementOrigin(prior,db.Shows().Single(),101)?.EditUnavailable==true||
+           NativeReview.SubmissionForbidden(prior.Reason)&&Store.AutomaticReview(prior,Snapshot([rejected],[])))
+            throw new InvalidOperationException("锁定状态不得证明禁编辑，也不能放行有权利限制的稿件");
+        prior=prior with{Action=published?NativeReview.Repair:NativeReview.First,Passed=published,Reason=rejected.Reason};
         typeof(Store).GetMethod("WriteReview",System.Reflection.BindingFlags.Instance|
             System.Reflection.BindingFlags.NonPublic)!.Invoke(db,[prior]);
     }
     db.SaveRevision(prior,new("修订.mp4",new string('B',64),new MediaInfo(22,1920,1080,true,"yuv420p")){
-        Source="原片.mp4",SourceWidth=1920,SourceHeight=1080});
+        Source="原片.mp4",SourceWidth=1920,SourceHeight=1080},new string('C',64));
     prior=db.NativeReviews(Uid).Single();
     var repair=old with{Sha256=prior.Digest,Updated=DateTimeOffset.UtcNow};
-    var proof=link?db.ReplacementOrigin(prior,db.Shows().Single(),101):null;
+    NativeAutoSlot? grant=null;
+    if(denied){
+        db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+        db.StartDrill();
+        grant=NativeAutoSlot.Arm(db,Uid,null,true,DateTimeOffset.UtcNow,true,true);
+        grant.ConfirmEditUnavailable(new CreatorQueueItem(0,"71",Show,2,prior.Title,prior.Output,"done","pending",
+            false,false,false,false,null,true){Revision=prior});
+    }
+    var proof=link?db.ReplacementOrigin(prior,db.Shows().Single(),101,grant):null;
+    if(denied)Check(proof is {EditUnavailable:true},"仅本次原稿确证不可编辑");
     db.ClaimPost(repair,prior);
     var post=db.AdvancePost(repair,"已受理",next.Aid,next.Bvid,prior,proof);
     if(sorted)db.AdvancePost(post,"已公开入集并核序");
     var group=new DirectorySeason(71,Show+" 周三更新",0,3,[1,next.Aid,3],true);
     var current=Snapshot([rejected,next,Video(1,1),Video(3,3)],[group]);
     db.ObserveReviews(Uid,current);
+    if(grant!=null)Check(NativeReplacementCleanup.HasReplacement(db,db.NativePosts(Uid).Single(),grant),
+        "定点入集后只唤醒确切替换稿的清理复核");
     return current;
 }
 static async Task Run(){
@@ -77,6 +88,8 @@ static async Task Run(){
     Block(current with{Captured=current.Captured.AddHours(-2)},"目录过时");
     Block(current with{Captured=current.Captured.AddHours(1)},"目录时刻异常");
     Block(current with{Videos=current.Videos[1..]},"缺少旧稿不猜测");
+    Check(NativeReplacementCleanup.Counts([Plan(current with{Videos=current.Videos[1..]})])==new NativeCleanupCounts(0,0,0,1,0),
+        "完整目录已无两个原始编号，避免申请删除");
     Block(Replace(old with{State=0,Reason="公开"}),"两稿均公开，由人工选择");
     Block(Replace(old with{State=-30,Reason="审核中"}),"旧稿正在审核");
     Block(Replace(old with{Bvid=Video(32,2).Bvid}),"原稿 BVID 已变");
@@ -125,10 +138,63 @@ static async Task Run(){
     Check(originalPosts.SequenceEqual(db.NativePosts(Uid))&&originalReviews.SequenceEqual(db.NativeReviews(Uid))&&
         originalPrevious.SequenceEqual(db.PreviousForCleanup(Uid)),"不修改或删除原稿、审核和新稿回执");
     await RecoveryChecks();
+    await DenialChecks();
     BindingChecks();
 }
 
 static string OtherFile()=>Path.Combine(Path.GetDirectoryName(RuntimePaths.Database)!,Guid.NewGuid().ToString("N")+".db");
+
+static async Task DenialChecks(){
+    foreach(int state in new[]{-2,-4}){
+        var file=OtherFile();
+        CreatorDirectory initial;
+        using(var db=new Store(file)){
+            initial=Seed(db,state,published:false,denied:true);
+            var plan=NativeReplacementCleanup.Preview(db,Uid,initial).Single();
+            if(!plan.Ready)throw new InvalidOperationException(plan.Blocked);
+            Check(NativeReplacementCleanup.Counts([plan])==new NativeCleanupCounts(1,0,0,0,0),
+                $"首次未公开，原稿明确禁编辑，{state} 正常补档可复核");
+            var good=new NativeArchiveReadback(Uid,55,plan.Replacement.Bvid,plan.Replacement.Title,
+                0,"开放浏览","",1,123,123,25,1,true,false){OwnerConfirmed=true,Auditing=false};
+            var old=good with{Aid=88,Bvid=plan.Original.Bvid,State=state,Status=initial.Videos[0].Reason,Pending=true};
+            Check(NativeReplacementCleanup.ConfirmReplacement(plan,good)&&NativeReplacementCleanup.ConfirmOriginal(plan,old),
+                "新旧稿定点核对分别通过");
+            foreach(var invalid in new[]{good with{Uid=100},good with{OwnerConfirmed=false},good with{Pending=true},
+                good with{Explanation="稿件流量受到影响"},good with{Aid=88},good with{Parts=2}})
+                Check(!NativeReplacementCleanup.ConfirmReplacement(plan,invalid),"不能凭目录省略新稿独立确认");
+            foreach(var invalid in new[]{old with{Uid=100},old with{Auditing=true},old with{Explanation="版权限制"},
+                old with{Aid=55},old with{Parts=2},old with{State=0}})
+                Check(!NativeReplacementCleanup.ConfirmOriginal(plan,invalid),"不能忽略原稿变动或投诉");
+            CreatorDirectory? fresh=null;
+            Task<CreatorDirectory> Refresh(CancellationToken _){
+                fresh=initial with{Captured=DateTimeOffset.UtcNow};
+                return Task.FromResult(fresh);
+            }
+            int requests=0;
+            Task Remove(ArchiveRemoval target,CancellationToken _){
+                Check(target==plan.Target&&db.CleanupStillAllowed(plan,fresh!),"写入前复核原占位和完整身份");
+                requests++;
+                var refused=new InvalidDataException("模拟平台未允许删除");
+                refused.Data["ArchiveRemovalDenied"]=state==-2?-404L:-403L;
+                throw refused;
+            }
+            await NativeReplacementCleanup.RunOneAsync(db,Uid,initial,Refresh,Remove,()=>{},default,plan,(_,_)=>Task.FromResult(false));
+            Check(requests==0&&db.CleanupAttempts(Uid).Count==0,"单稿未确认不占位、不删除");
+            await NativeReplacementCleanup.RunOneAsync(db,Uid,initial,Refresh,Remove,()=>{},default,plan,(_,_)=>Task.FromResult(true));
+            Check(requests==1&&db.CleanupAttempts(Uid)[88] is {Refused:true,Done:false}&&!db.CleanupStillAllowed(plan,fresh!),
+                "平台拒绝保留回执，-404 同样不算删除成功");
+        }
+        using var reopened=new Store(file);
+        var current=initial with{Captured=DateTimeOffset.UtcNow};
+        Check(NativeReplacementCleanup.Counts(NativeReplacementCleanup.Preview(reopened,Uid,current))==new NativeCleanupCounts(0,0,1,0,0),
+            "重启后可识别平台拒绝的单项和计数");
+        Check(await NativeReplacementCleanup.RunOneAsync(reopened,Uid,current,_=>throw new InvalidOperationException(),
+            (_,_)=>throw new InvalidOperationException(),()=>{},default)==null,"平台拒绝后不重复请求");
+        var gone=current with{Captured=DateTimeOffset.UtcNow,Videos=current.Videos[1..]};
+        Check(NativeReplacementCleanup.Preview(reopened,Uid,gone).Single().NeedsReadback,
+            "独立目录证实原稿已无时才可走纯回读");
+    }
+}
 
 static void BindingChecks(){
     foreach(var test in new[]{"退回","加长","旧版","未核序","权利限制","保留","人工移出","改绑","恢复成功","恢复他稿","恢复缺证","跨账号恢复"}){

@@ -46,7 +46,8 @@ public sealed partial class NativeCreator {
     }
     public Task LoadCategories(CancellationToken ct)=>LoadCategories(ct,false);
     internal async Task LoadCategories(CancellationToken ct,bool requireLive){
-        if(Account==null||Directory==null)throw new InvalidOperationException("请先完成稿件同步。");
+        if(Account is not {} owner||Directory==null)throw new InvalidOperationException("请先完成稿件同步。");
+        rightsForm=null;
         JsonElement legacy=default,modern=default;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -66,6 +67,10 @@ public sealed partial class NativeCreator {
             // Keep verified names from the current account, never guess an integer.
         }
         ct.ThrowIfCancellationRequested();
+        if(ReferenceEquals(owner,Account)&&legacy.ValueKind==JsonValueKind.Object)
+            rightsForm=new(owner,DateTimeOffset.UtcNow,[..RightsShape(legacy,"form"),
+                ..RightsShape(Field(legacy,"archive"),"form.archive"),..RightsShape(Field(legacy,"settings"),"form.settings"),
+                ..RightsShape(Field(legacy,"white"),"form.white")]);
         Categories=ParseCategories(legacy,modern,Details);
         CategoryStatus=Categories.Length==0?"未获得可用分区，请重新同步。":
             Field(legacy,"typelist").ValueKind==JsonValueKind.Array?"可切换分区，优先动画。":"按本账号已公开稿件提供分区。";

@@ -81,5 +81,5 @@ public sealed partial class Store {
         });
     }
     string WatchLanguage(IntakeJob job,SourceRoute route)=>ReadWatch(job.Show,job.Season,job.Episode,job.Id) is {} saved
-        ?PlaybackMark(route,saved.Line).Language:"未知";
+        &&saved.Route==route?VerifiedCaption(saved).Language:"未知";
 }

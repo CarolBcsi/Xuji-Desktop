@@ -86,8 +86,8 @@ static class Program {
         Check(Field(3,"Language")=="简繁"&&Field(3,"Confirmation")=="—","清除旧确认不改变已有标记");
         providers.SelectedIndex=0;
         Check(Rows().Items.Count==5&&Field(0,"Line")=="高清线路3","换源刷新，不连带屏蔽同名线路");
-        Check(window.Policy.Contains("只收简中")&&Field(2,"Use")=="优先"&&Field(3,"Use")=="来源排除"&&
-            Field(4,"Use")=="来源排除","番薯仅纯简中可自动下载，简繁与繁中不误标优先");
+        Check(window.Policy.Contains("繁中候补")&&Field(2,"Use")=="优先"&&Field(3,"Use")=="候补"&&
+            Field(4,"Use")=="优先","番薯与所有来源统一，简中及简繁优先，繁中候补");
         failRead=true;providers.SelectedIndex=1;
         Check(Rows().Items.Count==0&&Status().Contains("模拟读取失败")&&!Enabled("ApplyCaption"),"读失败不残留上个来源");
         window.Close();

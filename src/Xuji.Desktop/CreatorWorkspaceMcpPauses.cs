@@ -39,8 +39,11 @@ public sealed partial class CreatorWorkspace
             string key = RequiredString(request.Arguments, "key", 128, allowEmpty: true);
             bool value = RequiredBoolean(request.Arguments, "paused");
             db.SetScopePaused(scope, key, value);
+            if(value)RevokeInterruptedFlow();
+            bool uploadOnly=scope=="upload"&&ChangePostingScope(value);
+            InvalidateMembershipAudit();
             Controls();
-            return Reply(true, "ok", value ? "流程范围已暂停。" : "流程范围已恢复。", new
+            return Reply(true, "ok", uploadOnly&&value?UploadOnlyPause:value ? "流程范围已暂停。" : "流程范围已恢复。", new
             {
                 scope, key, paused = value,
                 scopes = db.Pauses().Select(x => new { scope = x.Scope, key = x.Key, paused = x.Paused }).ToArray(),

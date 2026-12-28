@@ -3,7 +3,7 @@ namespace Xuji.Core;
 public sealed partial class Store {
     // A query constraint, not a subtitle attestation. The episode API must
     // subsequently return a distinct explicitly labelled stream for this work.
-    internal const string AniChCatalogLine="AniCh · 仅选简中（逐集待核）";
+    internal const string AniChCatalogLine="AniCh · 简中优先（逐集待核）";
 
     internal SourceCandidate BindAniChCatalog(string show,int season,AniChWatchWork work,Action guard){
         SourceCandidate? result=null;
@@ -47,7 +47,9 @@ public sealed partial class Store {
                PinnedSource(hit.Show,hit.Season) is not ("" or "AniCh"))
                 throw new InvalidOperationException("AniCh 下载授权、选择或暂停状态已变化。");
             InitShelfWatch();
-            return SavePack(hit,AniChCatalogLine,offset,report,true);
+            var saved=SavePack(hit,AniChCatalogLine,offset,report,true);
+            if(saved.Status=="ok")RecordAniChNotes(hit,work,offset,air);
+            return saved;
         });
     }
 }

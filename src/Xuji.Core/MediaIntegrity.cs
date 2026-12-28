@@ -37,18 +37,13 @@ public sealed partial class MediaEngine {
             if(!Complete(info.AudioLength))
                 throw new MediaIntegrityException(right==null?"分段音轨与原片区间时长不符。":"音轨时长与正片加尾段不符。");
             step="双轨全片解码失败，可能存在损坏或截断。";
-            Task<string> Decode(bool resident){
-                string[] decode=gpu?[..NvencPipeline.Device,..NvencPipeline.Decode(info,resident)]:["-threads:v","2","-protocol_whitelist","file"];
+            Task<string> Decode(bool hardware,bool resident,CancellationToken check,Action<double,double>? observe){
+                string[] decode=hardware?[..NvencPipeline.Device,..NvencPipeline.Decode(info,resident)]:["-threads:v","2","-protocol_whitelist","file"];
                 return RunProcess(ffmpeg,["-nostdin","-v","error","-xerror","-err_detect","explode",..decode,"-i",path,
-                    "-map","0:v:0","-map","0:a:0","-f","null","-"],token,EncodeProgress.ForVerification(RenderProgress,expected));
+                    "-map","0:v:0","-map","0:a:0","-f","null","-"],check,EncodeProgress.ForVerification(RenderProgress,expected,observe));
             }
-            string progress;
-            try{progress=await Decode(gpu);}
-            catch(IOException ex)when(gpu&&NvencPipeline.RetryTransfer(ex)){
-                token.ThrowIfCancellationRequested();
-                RenderProgress?.Report("正在用兼容模式重新核验整片…");
-                progress=await Decode(false);
-            }
+            var progress=await VerificationDecoder.Run(gpu,info,expected,Environment.ProcessorCount,
+                token,RenderProgress,Decode).ConfigureAwait(false);
             if(!progress.TrimEnd().EndsWith("progress=end",StringComparison.Ordinal)||Metric(progress,"frame")<1||
                !Complete(Metric(progress,"out_time_us")/1_000_000))
                 throw new MediaIntegrityException(step);

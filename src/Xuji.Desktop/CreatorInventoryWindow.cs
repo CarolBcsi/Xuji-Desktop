@@ -17,6 +17,7 @@ public sealed class CreatorInventoryWindow : Window
     {
         public string FileName => Path.GetFileName(Item.Path);
         public string Episode => Item.Episode > 0 ? Item.Episode.ToString() : "—";
+        public string Work { get; init; } = Item.Show;
     }
 
     readonly Button browse = Action("Browse", "选择目录…"), refresh = Action("Refresh", "刷新"),
@@ -59,6 +60,7 @@ public sealed class CreatorInventoryWindow : Window
         DockPanel.SetDock(filter, Dock.Right);
         search.Children.Add(filter);
         search.Children.Add(new Label { Content = "文件名 / 番名", Target = query });
+        query.ToolTip="按文件名、作品名、旧番名或合集编号查找";
         search.Children.Add(query);
         var title=new DockPanel();
         var tools=new WrapPanel { Children = { browse, refresh } };
@@ -77,7 +79,7 @@ public sealed class CreatorInventoryWindow : Window
             Header = label, Binding = new Binding(property) { Mode = BindingMode.OneWay },
             ElementStyle=MediaSurface.Cell(property),Width = new DataGridLength(width, DataGridLengthUnitType.Star), MinWidth = 62 });
         Column("文件名", "FileName", 4);
-        Column("番名", "Item.Show", 2);
+        Column("番名", "Work", 2);
         Column("集号", "Episode", 0.7);
         Column("本地状态", "Item.Status", 2);
         browse.Click += async (_, _) => {
@@ -133,8 +135,12 @@ public sealed class CreatorInventoryWindow : Window
         {
             if (folder.Length == 0) return;
             summary.Text = "正在读取本地文件名并匹配标题记录…";
-            var files = await Task.Run(() => CreatorInventory.ScanMedia(folder, work.Token)
-                .Select(f=>new Entry(f)).OrderBy(r=>r.FileName,StringComparer.CurrentCultureIgnoreCase).ToArray(),work.Token);
+            var files = await Task.Run(() => {
+                var candidates=CreatorInventory.ScanMedia(folder,work.Token);
+                var names=candidates.Length==0?WorkNames.Empty:CreatorLabels.OfflineNames();
+                return candidates.Select(f=>new Entry(f){Work=names.Resolve(f.Collection,f.Show,f.Title)})
+                    .OrderBy(r=>r.FileName,StringComparer.CurrentCultureIgnoreCase).ToArray();
+            },work.Token);
             work.Token.ThrowIfCancellationRequested();
             rows = files;
             var statuses = rows.Select(r => r.Item.Status).Distinct().Order().Prepend("全部状态").ToArray();
@@ -159,6 +165,7 @@ public sealed class CreatorInventoryWindow : Window
         var value = query.Text.Trim();
         var matches = rows.Where(row => (filter.SelectedIndex <= 0 || row.Item.Status == filter.SelectedItem as string) &&
             (row.FileName.Contains(value, StringComparison.OrdinalIgnoreCase) ||
+             row.Work.Contains(value,StringComparison.OrdinalIgnoreCase)||row.Item.Collection.Contains(value)||
              row.Item.Show.Contains(value, StringComparison.OrdinalIgnoreCase))).ToArray();
         grid.SelectedItem = null;
         grid.ItemsSource = matches;
@@ -173,8 +180,8 @@ public sealed class CreatorInventoryWindow : Window
         rights.IsChecked = false;
         feedback.Text = grid.SelectedItem==null?"":"线上投稿结果请到「B 站投稿与回查」核对。";
         details.Text = grid.SelectedItem is Entry row
-            ? $"{row.Item.Path}\n{row.Item.Show}  ·  合集 {(row.Item.Collection==""?"未绑定":row.Item.Collection)}  ·  集号 {row.Episode}  ·  {row.Item.Status}\n" +
-              (row.Item.CanChoose ? $"本地名称：{row.Item.Title}" : "匹配或回执待核，仅供本机查看。")
+            ? $"{row.Work}  ·  集号 {row.Episode}  ·  {row.Item.Status}  ·  合集 {(row.Item.Collection==""?"未绑定":row.Item.Collection)}\n" +
+              (row.Item.CanChoose ? $"本地名称：{row.Item.Title}" : "匹配或回执待核，仅供本机查看。")+$"\n{row.Item.Path}"
             : "选择一行可查看匹配明细并复制文件名。";
         UpdateActions();
     }

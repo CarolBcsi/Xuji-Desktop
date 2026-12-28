@@ -14,11 +14,16 @@ internal sealed class EncodeProgress(IProgress<string>? target,string label,doub
     long lastAdvance=Environment.TickCount64;
     long lastMediaTime=-1;
     internal long LastAdvance=>Volatile.Read(ref lastAdvance);
+    internal void StartEncoder(){
+        lastMediaTime=-1;
+        Volatile.Write(ref lastAdvance,Environment.TickCount64);
+    }
     internal static EncodeProgress? Create(IProgress<string>? sink,string label,double seconds)=>
         double.IsFinite(seconds)&&seconds>0?new(sink,label,seconds):null;
     // Integrity checks need the final raw progress block even for unattended jobs.
-    internal static EncodeProgress ForVerification(IProgress<string>? sink,double seconds)=>
-        new(sink,"整片音视频检查",seconds,true);
+    Action<double,double>? observe;
+    internal static EncodeProgress ForVerification(IProgress<string>? sink,double seconds,Action<double,double>? observed=null)=>
+        new(sink,"整片音视频检查",seconds,true){observe=observed};
     static string Clock(double seconds){
         long whole=(long)Math.Clamp(seconds,0,3599999);
         return $"{whole/3600:00}:{whole/60%60:00}:{whole%60:00}";
@@ -43,7 +48,7 @@ internal sealed class EncodeProgress(IProgress<string>? target,string label,doub
                 Volatile.Write(ref lastAdvance,Environment.TickCount64);
             }
             if(key=="progress")newBlock=true;
-            if(target==null||!double.IsFinite(total)||total<=0)continue;
+            if(target==null&&observe==null||!double.IsFinite(total)||total<=0)continue;
             if(key=="out_time_us"&&long.TryParse(value,NumberStyles.Integer,CultureInfo.InvariantCulture,out var us)&&us>=0)
                 time=Math.Min(total,us/1_000_000d);
             else if(key=="speed"){
@@ -54,6 +59,8 @@ internal sealed class EncodeProgress(IProgress<string>? target,string label,doub
                 bool end=value=="end";
                 if(!end&&elapsed-reportedAt<1)continue;
                 last=time;reportedAt=elapsed;
+                if(!end)observe?.Invoke(elapsed,time);
+                if(target==null)continue;
                 // A late ffmpeg end block still precedes media checks and publication.
                 double fraction=Math.Min(time/total,.999);
                 string phase=end||time>=total?verification?"核对解码结果":"正在封装":

@@ -3,11 +3,14 @@ using System.Text;
 using System.Text.Json;
 namespace Xuji.Core;
 
-public sealed record SourceProvider(string Id,string Name,string Family,int Rank,bool Enabled,AnimeProfile? Profile){
+public sealed partial record SourceProvider(string Id,string Name,string Family,int Rank,bool Enabled,AnimeProfile? Profile){
     public bool DownloadAllowed {get;init;}
     public string UpstreamVersion {get;init;}="";
     public string UpstreamApi {get;init;}="";
-    public string Format=>UpstreamVersion!=""?(Profile==null?$"AnimeFlow 上游 v{UpstreamVersion} · API {UpstreamApi}（待适配/验证）":$"{(Profile.IsApi?Profile.Method+" JSON":"XPath")} · 上游 v{UpstreamVersion}（使用内置或本地配置）"):Family=="AniCh"?"标准 / 解码搜索 JSON":Family!="AnimeFlow"?"标准结果 JSON":Profile==null?"待导入搜索规则":Profile.IsApi?Profile.Method+" JSON":"XPath";
+    internal AnimeFlowSearchMap? SearchMap{get;init;}
+    public string ActiveSearchVersion=>SearchMap?.Version??"";
+    public bool SupportsDownload=>Family!="Animeko";
+    public string Format=>IsAnimekoRule?AnimekoFormat:Family=="Animeko"?"蜜柑公开目录 · 仅查集，核对 Bangumi ID":Family=="AnimeFlow"?AnimeFlowFormat:Family=="AniCh"?"标准 / 解码搜索 JSON":"标准结果 JSON";
     public string Active=>Enabled?"已启用":"停用";
 }
 public sealed record SourceCandidate(string Show,int Season,string Source,string Provider,string Title,string Link,string Verdict,bool Bound){
@@ -15,7 +18,13 @@ public sealed record SourceCandidate(string Show,int Season,string Source,string
 }
 // Kept out of SourceRoute: a view of today's permissions is not part of a
 // persisted route, a comparison key, or evidence of a successful transfer.
-internal sealed record DownloadPreview(SourceRoute Visible,string Status,string Candidate);
+internal sealed record DownloadPreview(SourceRoute Visible,string Status,string Candidate){
+    // An episode can have a held primary and a usable alternative. Never
+    // infer a catalogue hold from a player-only or CDN-only rejection.
+    internal string PausedCatalogs {get;init;}="";
+    internal bool RefreshRequired {get;init;}
+    internal bool WaitingSimplified {get;init;}
+}
 public sealed record SourceRoute(string Show,int Season,int Episode,string Source,string Provider,string Title,string Revision,int Alternatives,bool Attachment){
     // Absent on legacy/single-route jobs: keep their serialized receipt keys stable.
     [System.Text.Json.Serialization.JsonInclude]
@@ -33,9 +42,9 @@ public sealed record SourceRoute(string Show,int Season,int Episode,string Sourc
 public sealed partial class Store {
     internal static string FlowId(string name)=>"AF"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())))[..16];
     void InitShelf(){
-        if(MigrationTable("source_list")&&MigrationTable("source_page")&&MigrationTable("source_pin")){
-            using var q=Cmd("SELECT count(*) FROM source_list");
-            if(Convert.ToInt32(q.ExecuteScalar())>=AnimeFlowProfiles.KnownNames.Length+2)return;
+        if(MigrationTable("source_list")&&MigrationTable("source_page")&&MigrationTable("source_pin")&&MigrationTable("mikan_observation")){
+            using var q=Cmd("SELECT count(*) FROM source_list WHERE EXISTS(SELECT 1 FROM source_list WHERE id=$0 AND family='Animeko')",MikanId);
+            if(Convert.ToInt32(q.ExecuteScalar())>=AnimeFlowProfiles.KnownNames.Length+3)return;
         }
         Exec("""
           CREATE TABLE IF NOT EXISTS source_list(id TEXT PRIMARY KEY,name TEXT NOT NULL,family TEXT NOT NULL,
@@ -49,6 +58,7 @@ public sealed partial class Store {
         foreach(var name in AnimeFlowProfiles.KnownNames)
             Exec("INSERT OR IGNORE INTO source_list VALUES($0,$1,'AnimeFlow',$2,1,'')",FlowId(name),name,++i);
         Exec("INSERT OR IGNORE INTO source_list VALUES('FSDM','原站 FSDM','原站',0,1,''),('AniCh','AniCh 备选','AniCh',2000,1,'')");
+        InitMikanCatalog();
     }
     void ShelfStopped(){
         if(Control().Intent!="stopped")throw new InvalidOperationException("请先全部停止，再调整来源与追踪配置。");
@@ -65,60 +75,79 @@ public sealed partial class Store {
         using(var q=Cmd("SELECT * FROM source_list ORDER BY rank,id"))
         using(var r=q.ExecuteReader())
             while(r.Read())rows.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt32(3),r.GetBoolean(4),
-                r.GetString(5)==""?AnimeFlowProfiles.OfflineLayout(r.GetString(1)):JsonSerializer.Deserialize<AnimeProfile>(r.GetString(5))));
-        var upstream=new Dictionary<string,(string Version,string Api)>(StringComparer.Ordinal);
-        if(MigrationTable("animeflow_source_directory")){
-            using var directory=Cmd("SELECT id,version,api FROM animeflow_source_directory");
-            using var scan=directory.ExecuteReader();
-            while(scan.Read())upstream[scan.GetString(0)]=(scan.GetString(1),scan.GetString(2));
-        }
+                r.GetString(2)=="Animeko"?null:r.GetString(5)==""?AnimeFlowProfiles.OfflineLayout(r.GetString(1)):JsonSerializer.Deserialize<AnimeProfile>(r.GetString(5))));
+        var animeko=ReadAnimekoRules();
+        var upstream=ReadAnimeFlowDirectory();
+        var application=ReadAnimeFlowApplicationVersions();
+        var maps=ReadAnimeFlowSearchMaps();
         return rows.Select(p=>{
+            if(p.IsAnimekoRule&&animeko.TryGetValue(p.Id,out var rule))
+                return p with{Subscription=rule,UpstreamVersion=rule.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)};
             var tracked=upstream.GetValueOrDefault(p.Id);
-            return p with{DownloadAllowed=grants.GetValueOrDefault(p.Id,PrimaryDownloadProvider(p)),
-                UpstreamVersion=tracked.Version??"",UpstreamApi=tracked.Api??""};
+            var app=application?.GetValueOrDefault(p.Id)??default;
+            return p with{DownloadAllowed=p.SupportsDownload&&grants.GetValueOrDefault(p.Id,PrimaryDownloadProvider(p)),
+                UpstreamVersion=tracked.Current?tracked.Version:"",UpstreamApi=tracked.Current?tracked.Api:"",
+                AppSourceVersion=application==null||p.Family!="AnimeFlow"?null:app.Current?app.Version:"",AppSourceCompatible=app.Current?app.Compatible:null,
+                RetainedUpstreamVersion=tracked.Current||app.Current?"":tracked.Version??app.Version??"",SearchMap=maps?.GetValueOrDefault(p.Id)};
         }).ToArray();
     }
     /// <summary>Publishes inert upstream directory entries in the source list; unknown sources remain disabled and unauthorized.</summary>
     public int RefreshAnimeFlowDirectory(AnimeFlowUpstreamItem[] items)=>Atomic(()=>{
         ShelfStopped();
+        int count=RegisterAnimeFlowDirectory(items);
+        UpdateSourcePoolAfterSync();
+        return count;
+    });
+    int RegisterAnimeFlowDirectory(AnimeFlowUpstreamItem[] items,bool appendOnly=false,AnimeFlowApplicationItem[]? application=null){
         if(items is null||items.Length is 0 or >64||items.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=items.Length)
             throw new InvalidDataException("AnimeFlow 来源目录为空、重复或超过上限。");
         var all=SourceProviders().ToList();
+        bool preserveFactoryOrder=appendOnly&&LegacyFactoryOrder(StoredSourceProviders());
         Exec("CREATE TABLE IF NOT EXISTS animeflow_source_directory(id TEXT PRIMARY KEY,version TEXT NOT NULL,api TEXT NOT NULL,update_time INTEGER NOT NULL,sha256 TEXT NOT NULL)");
         Exec("CREATE TABLE IF NOT EXISTS source_download_grant(provider TEXT PRIMARY KEY,allowed INTEGER NOT NULL CHECK(allowed IN (0,1)))");
         int added=0,changed=0;
+        string Register(string name){
+            string id=FlowId(name);
+            if(all.All(x=>x.Id!=id)){
+                if(all.Count>=160)throw new InvalidDataException("来源数量超过上限");
+                int at=appendOnly?all.Count:all.FindLastIndex(x=>x.Family=="AnimeFlow")+1;
+                all.Insert(at,new SourceProvider(id,name,"AnimeFlow",0,false,null));
+                Exec("INSERT INTO source_list SELECT $0,$1,'AnimeFlow',coalesce(max(rank),0)+1,0,'' FROM source_list",id,name);
+                Exec("INSERT OR IGNORE INTO source_download_grant VALUES($0,0)",id);
+                added++;
+            }
+            return id;
+        }
         foreach(var item in items){
             if(string.IsNullOrWhiteSpace(item.Name)||item.Name.Length>96||item.Name.Any(char.IsControl)||
                 string.IsNullOrWhiteSpace(item.Version)||item.Version.Length>32||!AnimeFlowUpstreamTracker.DirectoryApi(item.Api)||
                 item.Path.Length is 0 or >85||item.Path.Contains("..",StringComparison.Ordinal)||item.Sha256.Length!=64)
                 throw new InvalidDataException("AnimeFlow 来源目录条目无效。");
-            string id=FlowId(item.Name);
-            var previous=all.FirstOrDefault(x=>x.Id==id);
-            if(previous==null){
-                if(all.Count>=160)throw new InvalidDataException("来源数量超过上限");
-                int at=all.FindLastIndex(x=>x.Family=="AnimeFlow")+1;
-                var row=new SourceProvider(id,item.Name,"AnimeFlow",0,false,null);
-                all.Insert(at,row);
-                Exec("INSERT INTO source_list VALUES($0,$1,'AnimeFlow',0,0,'')",id,item.Name);
-                Exec("INSERT OR IGNORE INTO source_download_grant VALUES($0,0)",id);
-                added++;
-            }
+            string id=Register(item.Name);
             using var existing=Cmd("SELECT 1 FROM animeflow_source_directory WHERE id=$0 AND version=$1 AND api=$2 AND update_time=$3 AND sha256=$4",id,item.Version,item.Api,item.UpdateTime,item.Sha256);
             if(existing.ExecuteScalar()==null){
                 Exec("INSERT OR REPLACE INTO animeflow_source_directory VALUES($0,$1,$2,$3,$4)",id,item.Version,item.Api,item.UpdateTime,item.Sha256);
                 changed++;
             }
         }
-        if(added>0)RankSources(all);
+        SaveAnimeFlowMembership(items);
+        if(application!=null){
+            foreach(var item in application)Register(item.Name);
+            SaveAnimeFlowApplication(application);
+        }
+        if(added>0&&(!appendOnly||preserveFactoryOrder))RankSources(all);
         if(added>0||changed>0)Event("ANIMEFLOW_DIRECTORY",$"已显示 {items.Length} 个上游来源；新增 {added} 个，未适配来源保持停用且禁止下载");
         return added;
-    });
+    }
     public bool SourceDownloadAllowed(string source)=>SourceProviders().Any(p=>p.Id==source&&p.Enabled&&p.DownloadAllowed);
     public void SetSourceDownload(string id,bool allow)=>Atomic(()=>{
         ShelfStopped();
         var provider=Provider(id);
+        if(allow&&!provider.SupportsDownload)
+            throw new InvalidOperationException("此来源仅核对更新进度，无可下载的正片。");
         if(allow&&provider.Family=="AnimeFlow"&&provider.Profile==null)
             throw new InvalidOperationException("此 AnimeFlow 来源尚未适配搜索与线路，不能开启下载授权。");
+        RememberSourceSwitch(id,"download",allow);
         if(provider.DownloadAllowed==allow)return false;
         WriteSourceDownload(id,allow);
         return true;
@@ -127,6 +156,7 @@ public sealed partial class Store {
         Exec("CREATE TABLE IF NOT EXISTS source_download_grant(provider TEXT PRIMARY KEY,allowed INTEGER NOT NULL CHECK(allowed IN (0,1)))");
         Exec("INSERT OR REPLACE INTO source_download_grant VALUES($0,$1)",id,allow);
         Event("SOURCE_DOWNLOAD",id+(allow?" · 允许下载":" · 禁止下载"));
+        if(allow)WakeChangedSource(id);
     }
     SourceProvider Provider(string id)=>SourceProviders().SingleOrDefault(x=>x.Id==id)??throw new ArgumentException("来源不存在");
     public int ImportAnimeProfiles(string json){
@@ -171,11 +201,16 @@ public sealed partial class Store {
     public void EnableSource(string id,bool enabled)=>Atomic(()=>{
         ShelfStopped();
         var provider=Provider(id);
+        if(enabled&&provider.IsAnimekoRule&&!provider.CanLookup)
+            throw new InvalidOperationException("Animeko 此条订阅不可用 · "+provider.SubscriptionState);
         if(enabled&&provider.Family=="AnimeFlow"&&provider.Profile==null)
             throw new InvalidOperationException("此 AnimeFlow 来源尚未适配搜索规则，暂不能启用。");
+        RememberSourceSwitch(id,"search",enabled);
         if(provider.Enabled==enabled)return false;
         Exec("UPDATE source_list SET enabled=$0 WHERE id=$1",enabled,id);
-        Event("SOURCE_ENABLE",id+" · "+(enabled?"启用":"停用"));return true;
+        Event("SOURCE_ENABLE",id+" · "+(enabled?"启用":"停用"));
+        if(enabled)WakeChangedSource(id);
+        return true;
     });
     ShowRow ShelfShow(string show,int season){
         if(season is <1 or >9999)throw new ArgumentException("季号须为 1–9999");
@@ -185,10 +220,13 @@ public sealed partial class Store {
     }
     public void PinSource(string show,int season,string id)=>Atomic(()=>{
         ShelfStopped();ShelfShow(show,season);InitShelf();
+        if(id!=""&&!Provider(id).SupportsDownload)throw new InvalidOperationException("目录仅作更新参考，不能固定为收片来源。");
         if(id!=""&&!Provider(id).Enabled)throw new InvalidOperationException("请先启用该来源");
         if(PinnedSource(show,season)==id)return false;
         Exec("INSERT OR REPLACE INTO source_pin VALUES($0,$1,$2)",show,season,id);
-        Event("SOURCE_PIN",$"{show} S{season} · {(id==""?"按优先顺序":id)}");return true;
+        Event("SOURCE_PIN",$"{show} S{season} · {(id==""?"按优先顺序":id)}");
+        WakeChangedSource(id,show,season);
+        return true;
     });
     long SourcePolicyEpoch(){
         using var query=Cmd("""
@@ -206,6 +244,7 @@ public sealed partial class Store {
     public int ImportSourcePage(string id,string show,int season,string content){
         var p=Provider(id);
         if(!p.Enabled)throw new InvalidOperationException("来源已停用");
+        if(!p.SupportsDownload)throw new InvalidOperationException("此目录按 Bangumi 条目核对，不导入下载规则。");
         var hits=ReadSourceHits(p,content);
         return Atomic(()=>{
             ShelfStopped();ShelfShow(show,season);
@@ -216,7 +255,7 @@ public sealed partial class Store {
     }
     internal static AnimeSearchHit[] ReadSourceHits(SourceProvider p,string content){
         var hits=p.Family=="AnimeFlow"
-            ?AnimeFlowProfiles.ReadResults(p.Profile??throw new InvalidOperationException("请先导入这一源的搜索规则"),content)
+            ?ReadAnimeFlowResults(p,content)
             :p.Id=="AniCh"&&content.TrimStart('\uFEFF').TrimStart().StartsWith('{')
                 ?AniChSnapshots.Search(content):SourcePage.Parse(content);
         if(hits.Length>500)throw new InvalidDataException("请将搜索结果限制在 500 条以内。");
@@ -288,9 +327,10 @@ public sealed partial class Store {
         .GroupBy(x=>x.Episode).OrderBy(g=>g.Key).Select(g=>g.First() with{Alternatives=g.Count()-1}).ToArray();
     public SourceRoute[] SourceOptions(string show,int season)=>
         ApplyEdition(RawSourceOptions(show,season),CurrentEdition(show,season));
-    internal string DownloadRestriction(SourceProvider p)=>!p.Enabled?"已停用":
+    internal string DownloadRestriction(SourceProvider p)=>DownloadRestriction(p,null);
+    internal string DownloadRestriction(SourceProvider p,IReadOnlyCollection<string>? heldHosts)=>!p.Enabled?"已停用":
         !p.DownloadAllowed?"仅搜索":!WatchSupported(p.Id)?"未适配自动下载":
-        WatchProviderPaused(p)?"站点暂停待复核":"";
+        (heldHosts==null?WatchProviderPaused(p):WatchCatalogHost(p) is {} host&&WatchHostPaused(heldHosts,host))?"站点暂停待复核":"";
 
     // Project the visible search route and the first permitted playback candidate
     // separately. Do not consult the network, probe files, claim jobs, or replace
@@ -300,7 +340,8 @@ public sealed partial class Store {
         ReadHome(()=>preview=ReadDownloadPreview(show,season));
         return preview;
     }
-    DownloadPreview[] ReadDownloadPreview(string show,int season){
+    DownloadPreview[] ReadDownloadPreview(string show,int season,IReadOnlyCollection<string>? heldHosts=null,
+        Func<SourceRoute,bool>? current=null){
         var options=SourceOptions(show,season);
         if(options.Length==0)return [];
         var owner=ShelfShow(show,season);
@@ -308,9 +349,9 @@ public sealed partial class Store {
         var entry=BangumiEntries().FirstOrDefault(x=>x.Id==subject);
         var reason=!owner.Download?"本番未开下载":entry==null?"待关联 Bangumi":
             WatchSeason(owner,entry)!=season?"季号待核对":!WatchAllowed(owner,entry.Id,season)?"本番已暂停":"";
-        var access=SeasonProviders(show,season).ToDictionary(x=>x.Id,DownloadRestriction);
+        var holds=heldHosts??OnlineWatchHolds();
+        var access=SeasonProviders(show,season).ToDictionary(x=>x.Id,x=>DownloadRestriction(x,holds));
         var exact=SourceCandidates(show,season).Where(x=>x.Bound&&x.Verdict=="精确").Select(x=>x.Source).ToHashSet();
-        var holds=OnlineWatchHolds();
         var rule=ReceptionRule(show,season);
         var review=ReviewBlocks().Where(x=>x.Show==show&&x.Season==season).Select(x=>x.Episode).ToHashSet();
         var edition=CurrentEdition(show,season);
@@ -320,6 +361,10 @@ public sealed partial class Store {
             if(!captions.TryGetValue(key,out var mark))captions[key]=mark=PlaybackMark(route);
             return mark;
         }
+        var now=DateTimeOffset.UtcNow;
+        var declared=ProgrammeTotal(owner,subject??0,season,now).Total;
+        var window=new EpisodeWindow(PriorSchedule(show,subject??0,season),
+            DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime));
         string Restriction(SourceRoute route,NativeRepairItem? repair){
             var gate=access[route.Source];
             if(gate!="")return gate;
@@ -327,24 +372,36 @@ public sealed partial class Store {
             if(route.Attachment)return "走附件队列";
             if(route.Original<=0)return "待联网读集";
             if(reason!="")return reason;
+            if(!window.Allows(route.Episode))return "排期待核";
+            if(route.Episode>declared)return "超过同季核实集数";
             if(!rule.Includes(route.Episode))return "本集已跳过";
             if(review.Contains(route.Episode)||repair is {Ready:false})return "本集待复核";
-            if(WatchHostPaused(holds,WatchHost(route)))return "站点暂停待复核";
+            if(WatchHostPaused(holds,WatchHost(route)))return current==null?"站点暂停待复核":"播放线路暂停";
             var mark=Caption(route);
-            if(repair!=null&&!RepairLine(route))return "补档限三源简中";
-            if(!AutoLine(route.Source,mark)||!edition.Accepts(mark))
+            if(!CanStageLine(route.Source,mark)||!edition.Accepts(mark))
                 return mark.Language=="未知"?"字幕待核对":"字幕版本不符";
             return "";
         }
+        int? pending=null;
         return options.GroupBy(x=>x.Episode).OrderBy(g=>g.Key).Select(g=>{
             var repair=ReadRepair(show,season,g.Key);
             var choices=g.Select(r=>(Route:r,Reason:Restriction(r,repair))).ToArray();
             var first=choices[0];
             var candidate=choices.Where(x=>x.Reason=="").Select(x=>x.Route)
-                .OrderBy(r=>WatchRank(Caption(r))).ThenBy(r=>r.Source=="AniCh"?1:0).FirstOrDefault();
+                .OrderBy(r=>InspectionRank(Caption(r)))
+                .FirstOrDefault(r=>current==null||current(r));
+            bool wait=candidate!=null&&Caption(candidate).Language=="繁中"&&entry!=null&&
+                (pending??=PendingSimplifiedSearch(owner,entry.Id,season))>0&&AwaitSimplified(owner,entry.Id,season,g.Key,now,false);
             return new DownloadPreview(first.Route with{Alternatives=choices.Length-1},
-                first.Reason!=""?first.Reason:first.Route.Source=="AniCh"?"逐集核对简中":"已授权 · 待验片",
-                candidate?.Provider??"");
+                wait?$"繁中候补，先查简中（最多 {CaptionWaitMinutes} 分钟）":
+                    first.Reason!=""?first.Reason:first.Route.Source=="AniCh"?"逐集核对字幕":Caption(first.Route).Language=="未知"?"需核实实片字幕":"已授权 · 待验片",
+                wait?"":candidate?.Provider??""){
+                WaitingSimplified=wait,
+                RefreshRequired=current!=null&&candidate==null&&choices.Any(x=>x.Reason==""),
+                PausedCatalogs=current==null||candidate!=null?"":string.Join("、",choices
+                    .Where(x=>x.Reason=="站点暂停待复核"&&exact.Contains(x.Route.Source)&&!x.Route.Attachment)
+                    .Select(x=>WatchOutcome.Provider(x.Route.Provider)).Distinct())
+            };
         }).ToArray();
     }
     SourceRoute[] RawSourceOptions(string show,int season){

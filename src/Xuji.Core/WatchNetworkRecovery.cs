@@ -157,14 +157,18 @@ public sealed partial class Store {
         }
         try{
             if(!Allowed())return "番薯未获本季授权，未请求。";
-            using var client=new HttpClient(new WatchHandler(this,Guard,transport)){Timeout=TimeSpan.FromSeconds(12)};
+            using var client=new HttpClient(new WatchHandler(this,Guard,transport,catalogRequest:true)){Timeout=TimeSpan.FromSeconds(12)};
             var body=await ReadLookupAsync(client,LookupAddress(Provider("FSDM"),"")!,false,token).ConfigureAwait(false);
             Guard();
             _=WeekTitles(body,[row.Site],state.Season,0);
+            Event("ONLINE_WATCH_RECHECK",FsdmHost+" · 公开周表可读");
             return "番薯官方周表可读，按原顺序查集。";
         }catch(Exception e)when(!token.IsCancellationRequested&&WatchFailure(e)){
-            if(WatchHold(e))PauseWatchHost(FsdmHost);
-            return Held()?held:"番薯官方周表暂未核实，保留其他可用来源。";
+            if(WatchHold(e))PauseWatchHost(FsdmHost,e);
+            bool paused=Held();
+            if(paused||e is not InvalidOperationException)
+                Event("ONLINE_WATCH_RECHECK",FsdmHost+" · "+(paused?"站点暂停":"公开周表未核实"));
+            return paused?held:"番薯官方周表暂未核实，保留其他可用来源。";
         }
     }
 }

@@ -21,9 +21,13 @@ public sealed partial class Store {
                saved.Digest is not {Length:64}||!saved.Digest.All(char.IsAsciiHexDigit)||
                sourceDigest!=null&&sourceDigest!=saved.Digest)
                 return new("冲突",false,"接收记录变化");
-            PlaybackLineBlocklist.Check(route.Source,saved.Line);
-            return tag.Language!="未知"?tag:PlaybackMark(route,saved.Line);
+            if(ReceiptLineBlocked(saved))throw new InvalidDataException(PlaybackLineBlocklist.Rejected);
+            var verified=VerifiedCaption(saved);
+            if(tag.Language=="冲突"||verified.Language=="冲突"||verified.Extra)return tag.Language=="冲突"?tag:verified;
+            return verified.Reason=="实片字幕"||tag.Language=="未知"?verified:tag;
         }
+        if(tag.Language!="冲突"&&ProgrammeAdGuard.ScreenCaption(sourceDigest) is {} actual)
+            return new(actual,false,"实片字幕");
         if(tag.Language!="未知")return tag;
         string path=raw.Path+".download.json";
         try{

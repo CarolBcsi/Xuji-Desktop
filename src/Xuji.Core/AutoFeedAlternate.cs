@@ -22,6 +22,8 @@ public sealed partial class Store {
         var grants=AutoFeeds(show).Where(x=>x.Season==season&&x.Download&&x.Url!="").ToArray();
         var health=HealthSnapshot().Rows.Where(x=>x.Show==show&&x.Season==season)
             .GroupBy(x=>x.Source).ToDictionary(g=>g.Key,g=>g.MaxBy(x=>x.Id)!.Result);
+        var edition=CurrentEdition(show,season);
+        AutoFeedRoute? traditional=null;
         foreach(var candidate in options.Skip(1)){
             if(!SourceDownloadAllowed(candidate.Source))continue;
             if(!candidate.Attachment||candidate.Source=="FSDM"||health.GetValueOrDefault(candidate.Source)=="待复核")continue;
@@ -33,13 +35,15 @@ public sealed partial class Store {
             var entry=matches.Single();
             if(!FeedMonitor.IsDirectMp4(entry.Mp4)||!AutoFeedAllowed(bound,entry,candidate.Revision,DateTimeOffset.UtcNow))continue;
             var mark=AutomaticEdition(candidate.Source,EditionTags.ForAttachment(candidate.Title,entry.Title,entry.Mp4));
-            if(!AutomaticEligible(mark))continue;
+            if(!AutomaticEligible(mark)||!edition.Accepts(mark))continue;
             if(UsedFsdmAddress(entry.Mp4)||entries.Any(x=>x.Mp4==entry.Mp4&&(x.Show,x.Season,x.Episode)!=(show,season,a.Episode)))return null;
             var route=candidate with{BatchPolicy=BatchPolicy(show,season)};
             var stamp=FeedKey(new{primary.Stamp,route,entry,bound,grant.Key});
-            return new(route,entry.Mp4,primary.Ticket,mark.Language,stamp){PrimaryStamp=primary.Stamp};
+            var alternate=new AutoFeedRoute(route,entry.Mp4,primary.Ticket,mark.Language,stamp){PrimaryStamp=primary.Stamp};
+            if(WatchRank(mark)==0)return alternate;
+            traditional??=alternate;
         }
-        return null;
+        return traditional;
     }
     bool CurrentAlternate(AutoFeedRoute choice){
         var route=choice.Route;

@@ -37,6 +37,12 @@ internal static class AniChToken {
         }
     }
 
+    static byte[] Transform(byte[] bytes,string user,bool protect)=>
+        CurrentUserData.Transform(bytes,"Xuji.Studio.AniCh.CurrentUser.v1/"+user,protect,
+            protect?"Windows 无法加密 AniCh 登录记录。":Unreadable);
+}
+
+internal static class CurrentUserData {
     [StructLayout(LayoutKind.Sequential)]
     struct Blob { public int Length; public IntPtr Data; }
     [DllImport("crypt32.dll",ExactSpelling=true)]
@@ -50,9 +56,9 @@ internal static class AniChToken {
     [DllImport("kernel32.dll",ExactSpelling=true)]
     static extern IntPtr LocalFree(IntPtr block);
 
-    static byte[] Transform(byte[] bytes,string user,bool protect){
+    internal static byte[] Transform(byte[] bytes,string context,bool protect,string failure){
         const uint UiForbidden=1; // Current account only, never CRYPTPROTECT_LOCAL_MACHINE.
-        byte[] purpose=Utf8.GetBytes("Xuji.Studio.AniCh.CurrentUser.v1/"+user);
+        byte[] purpose=new UTF8Encoding(false,true).GetBytes(context);
         GCHandle dataPin=default,purposePin=default;
         Blob output=default;
         try{
@@ -64,7 +70,7 @@ internal static class AniChToken {
                 ?CryptProtectData(ref input,0,ref entropy,0,0,UiForbidden,out output)
                 :CryptUnprotectData(ref input,0,ref entropy,0,0,UiForbidden,out output);
             if(!ok||output.Data==0||output.Length is <=0 or >24000)
-                throw new InvalidDataException(protect?"Windows 无法加密 AniCh 登录记录。":Unreadable);
+                throw new InvalidDataException(failure);
             byte[] result=new byte[output.Length];
             Marshal.Copy(output.Data,result,0,result.Length);
             return result;

@@ -37,13 +37,18 @@ public sealed partial class CreatorWorkspace {
         reconnect.Start();
         RecordIssue(failure,true);
         var action=reconnectUid==0?"核验本机登录":"核对目录";
-        status.Text=$"{step.Stage} · {step.Explain(failure)}。{reconnectAt.Value.ToLocalTime():HH:mm:ss} 自动{action}，不会投稿。";
+        var next=resumeOnStartup&&!resumeRevoked&&CreatorProfile.HasInterruptedFlow?"完成后核验一次性接续许可":"不会投稿";
+        status.Text=$"{step.Stage} · {step.Explain(failure)}。{reconnectAt.Value.ToLocalTime():HH:mm:ss} 自动{action}，{next}。";
         if(CurrentUid>0)summary.Text="等待重新同步，保留回执和本地任务。";
         return true;
     }
     Task ReadOnlySync(CancellationToken ct)=>RefreshAccount(ct,false,false,false,readOnlyLogin:true);
     async Task ReconnectReadOnly(){
         if(reconnectAt==null)return;
+        if(VerificationPending){
+            reconnect.Interval=verification.WakeIn(DateTimeOffset.UtcNow);
+            return;
+        }
         bool stillHere=!closed&&!waitingForFlow&&!controlling&&slot==null&&running==null&&
             !CreatorProfile.Paused&&CurrentUid==reconnectUid;
         var login=reconnectUid==0;
@@ -74,6 +79,7 @@ public sealed partial class CreatorWorkspace {
     internal Task ResumeIfAvailable(){
         if(attemptedResume||closed||running!=null||client!=null||!CreatorProfile.Exists||CreatorProfile.Paused)return Task.CompletedTask;
         attemptedResume=true;
+        resumeOnStartup=Application.Current is App {LocalStart:false}&&flowOwner!=null&&CreatorProfile.HasInterruptedFlow;
         return Run(Restore);
     }
     void AcquireProfile(){
@@ -111,6 +117,7 @@ public sealed partial class CreatorWorkspace {
         status.Text="正在核对已保存的登录，不请求新二维码…";
         loginHint.Visibility=Visibility.Collapsed;
         var active=client=new NativeCreator();
+        CheckSavedWait(active);
         NativeIdentity identity;
         try{identity=await active.RestoreRemembered(profile,ct);}
         catch(Exception ex)when(ex is System.Security.Cryptography.CryptographicException or FileNotFoundException

@@ -1,6 +1,10 @@
 namespace Xuji.Core;
 
 public sealed record SourceCheck(string Provider,string Search,string Detail,int Episodes=0){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ProgrammeTotal {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ProgrammeComplete {get;init;}
     internal bool NeedsVerification=>Search.Contains("验证")||Detail.Contains("需要验证")||
         Detail.StartsWith("站点要求验证",StringComparison.Ordinal)||
         Detail.StartsWith("站点要求滑块验证",StringComparison.Ordinal)||Detail.StartsWith("HTTP 456，站点要求验证",StringComparison.Ordinal);
@@ -12,10 +16,21 @@ public sealed record SourceCheck(string Provider,string Search,string Detail,int
     public string ExactTitle {get;init;}="";
     public int Shift {get;init;}
     public int[] Simplified {get;init;}=[];
+    // A read-only public catalogue check has no authority over media or bindings.
+    public string CatalogSource {get;init;}="";
+    public string CatalogWork {get;init;}="";
+    public DateTimeOffset? ObservedAt {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? AniChMatchAt {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? AniChGeneration {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AniChScreened {get;init;}
 }
 internal sealed class SourceInspection {
     internal readonly Dictionary<string,SourceCandidate> Hits=new();
     internal string? LegacyPage;
+    internal readonly Dictionary<string,AnimekoObservation> Subscriptions=new();
 }
 public sealed partial class Store {
     public static bool SupportsPublicEpisodes(string name)=>SupportsFlowPage(name)||AnimeFlowProfiles.HasApiChapters(name)||
@@ -30,7 +45,8 @@ public sealed partial class Store {
     }
 
     internal async Task<SourceCheck[]> InspectSourcesCore(string show,int season,Func<HttpMessageHandler> create,
-        IProgress<string>? progress=null,CancellationToken token=default,CalendarEpisode[]? air=null,bool includeSignedIn=false){
+        IProgress<string>? progress=null,CancellationToken token=default,CalendarEpisode[]? air=null,bool includeSignedIn=false,
+        string? onlySource=null){
         token.ThrowIfCancellationRequested();
         CheckInspectionMode(show);
         var order=SeasonProviders(show,season);
@@ -48,21 +64,33 @@ public sealed partial class Store {
                !order.SequenceEqual(SeasonProviders(show,season)))
                 throw new InvalidOperationException("来源、绑定或名单已变，请重新检测。");
         }
-        OnlineSourceResult[] results=order.Any(x=>x.Enabled&&(pin==""||pin==x.Id))?
-            await SearchOnlineCoreAsync(show,season,create(),progress,token,probe).ConfigureAwait(false):[];
+        var selected=onlySource==null?order:order.Where(p=>p.Id==onlySource).ToArray();
+        OnlineSourceResult[] results=selected.Any(x=>x.Enabled&&(pin==""||pin==x.Id))?
+            await SearchOnlineCoreAsync(show,season,create(),progress,token,probe,onlySource).ConfigureAwait(false):[];
         var rows=new List<SourceCheck>();
-        foreach(var p in order){
+        foreach(var p in selected){
             Guard();
             string local=$"本机候选 {prior.Count(h=>h.Source==p.Id)} 条，已绑定 {prior.Count(h=>h.Source==p.Id&&h.Bound)} 条。";
             var result=results.SingleOrDefault(x=>x.Source==p.Id);
             if(result==null){
                 rows.Add(new(p.Name,p.Enabled?"本季已固定其他来源":"已停用","未发起请求。"+local));continue;
             }
+            if(p.IsAnimekoRule){
+                var sight=probe.Subscriptions.GetValueOrDefault(p.Id);
+                var episodes=sight?.Episodes??[];
+                rows.Add(new(p.Name,result.Status,episodes.Length==0?"此目录没有可用的正片集数。":
+                    "订阅仅用于核对进度，不授予下载权限。",episodes.Length){Numbers=episodes,ObservedAt=sight?.ObservedAt});
+                continue;
+            }
             if(includeSignedIn&&p.Id=="AniCh"&&result.Status=="仅本地导入"){
+                if(AniChCatalogPause() is {Length:>0} pause){
+                    rows.Add(new(p.Name,"站点暂停待复核",pause+local));continue;
+                }
                 progress?.Report($"正在核对 {p.Name} 搜索与分集…");
                 try{
                     if(AniChAccount() is not {} account){rows.Add(new(p.Name,"请先登录 AniCh",local));continue;}
-                    var hits=await AniChClient.SearchAsync(owner.Site,account.Token,token).ConfigureAwait(false);
+                    var hits=await ReadManualAniChMetadata(()=>AniChClient.SearchAsync(owner.Site,account.Token,token),
+                        account.Token,token,Guard).ConfigureAwait(false);
                     Guard();
                     var exact=hits.Where(x=>x.Title==owner.Site&&x.Id>0).DistinctBy(x=>x.Id).ToArray();
                     if(exact.Length!=1){rows.Add(new(p.Name,"未唯一匹配",$"找到 {hits.Length} 条候选，请在 AniCh 窗口核对番名和季号。"));continue;}
@@ -71,15 +99,18 @@ public sealed partial class Store {
                         rows.Add(new(p.Name,"原绑定冲突",local));continue;
                     }
                     if(AniChAccount()?.Token!=account.Token)throw new InvalidDataException();
-                    var episodes=await AniChClient.EpisodesAsync(work.Id,account.Token,token).ConfigureAwait(false);
+                    var episodes=await ReadManualAniChMetadata(()=>AniChClient.EpisodesAsync(work.Id,account.Token,token),
+                        account.Token,token,Guard).ConfigureAwait(false);
                     if(AniChAccount()?.Token!=account.Token)throw new InvalidDataException();
-                    var numbers=episodes.Where(e=>e.Number is >0 and <=99999).Select(e=>(int)e.Number).Distinct().Order().ToArray();
-                    rows.Add(new(p.Name,"同名作品，季号待核",numbers.Length==0?"未返回可识别的分集。":
-                        $"共 {numbers.Length} 集，最高第 {numbers[^1]} 集。选择分集后可逐条检查线路。",numbers.Length){
+                    var catalog=AniChEpisode.Index(episodes,DateTimeOffset.UtcNow);
+                    var numbers=catalog.Numbers;
+                    var detail=numbers.Length==0?"暂无可核对的正片。":$"可查线路 {numbers.Length} 集，最高第 {numbers[^1]} 集。";
+                    rows.Add(new(p.Name,"同名作品，季号待核",detail+catalog.Summary,numbers.Length){
                         Numbers=numbers,ExactTitle=work.Title});
                 }catch(OperationCanceledException)when(!token.IsCancellationRequested){rows.Add(new(p.Name,"超时",local));}
                 catch(Exception ex)when(ex is IOException or InvalidDataException or HttpRequestException){
-                    rows.Add(new(p.Name,"请核对 AniCh 登录与连接",local));
+                    if(AniChCatalogPause() is {Length:>0} why)rows.Add(new(p.Name,"站点暂停待复核",why+local));
+                    else rows.Add(new(p.Name,"请核对 AniCh 登录与连接",local));
                 }
                 continue;
             }
@@ -130,11 +161,17 @@ public sealed partial class Store {
                 }
                 catch(InvalidDataException ex){choice=ex.Message;}
                 if(shift!=0)choice+=$"；已按 Bangumi 普通集映射（{shift:+0;-0}）";
+                // A successful search without an existing matching binding is
+                // catalogue evidence only, even when checking every source.
+                bool bound=prior.Any(c=>c.Source==p.Id&&c.Bound&&c.Verdict=="精确"&&c.Link==hit.Link&&c.Title==hit.Title);
+                var heading=ProgrammeHeading(page,hit.Title,shift);
                 rows.Add(new(p.Name,result.Status,$"去重 {eps.Length} 集，最高第 {eps[^1]} 集。共 {pack.Lines.Length} 条线路：{lines}。{choice}。仅分集信息。",eps.Length){
                     Numbers=eps,Selected=selectedLines.Count==0?pick?.Episodes.ToArray()??[]:selectedLines.Keys.Order().ToArray(),
                     Line=pick?.Name??"",Lines=selectedLines,
+                    CatalogSource=onlySource==null&&bound?"":p.Id,CatalogWork=CatalogWorkKey(hit.Link),ObservedAt=DateTimeOffset.UtcNow,
                     Work=hit.Provider=="girigiri愛動漫"&&int.TryParse(hit.Link,out int work)?work:0,
                     ExactTitle=hit.Title,Shift=shift,
+                    ProgrammeTotal=heading.Total,ProgrammeComplete=heading.Complete,
                     Simplified=pack.Lines.Where(l=>WatchRank(PlaybackMark(hit,l.Name))==0)
                         .SelectMany(l=>l.Episodes).Distinct().Order().ToArray()
                 });

@@ -105,8 +105,8 @@ public sealed partial class CreatorWorkspace {
                 started=true;
                 await remove(selected[i],i);
                 notes[i]="已发出删除操作，等待目录回读。";
-            }catch(Exception ex)when(ex is not OutOfMemoryException){
-                notes[i]=(started?"结果未明：":"未提交：")+
+            }catch(Exception ex)when(ex is not OutOfMemoryException&&!NativeCreator.RequiresPause(ex)&&!NativeCreator.NeedsLogin(ex)){
+                notes[i]=(ex.Data["ArchiveRemovalDenied"] is long?"平台拒绝：":started?"结果未明：":"未提交：")+
                     (ex is InvalidDataException?ex.Message:ex is OperationCanceledException?"已停止。":"本条未完成，不会重发。");
                 break;
             }
@@ -126,7 +126,8 @@ public sealed partial class CreatorWorkspace {
         if(!ArchiveRemoval.MatchesBatch(targets,user.Uid,data)||data.Seasons.Any(g=>!g.Complete||g.Members.Length!=g.Count)){
             ShowData();status.Text="锁定状态或合集归属已变化，请重新选稿。";return;
         }
-        var notes=Enumerable.Repeat("本批尚未核实，请按编号核对。",targets.Length).ToArray();
+        string[] notes;
+        step=new("删除所选稿件");
         bool submitting=true;
         try{
             if(approval.Mode==RemovalMode.OpenPlatform){
@@ -140,28 +141,24 @@ public sealed partial class CreatorWorkspace {
                         $"{target.Row.Title}\n{target.Row.Bvid} · av{target.Row.Aid}\n{target.Row.Label} · {target.Row.Membership}\n确认后不可恢复。","确认删除这一条",true,ct)!=0)
                         throw new InvalidDataException("已取消，本条未提交。");
                     Guard();
-                    status.Text=$"正在核对当前账号 · {index+1}/{targets.Length} · {target.Row.Bvid}";
+                    status.Text=$"正在核对当前账号 · {index+1}/{targets.Length} · {target.Row.Title} · {target.Row.Bvid}";
                     await active.DeleteOwnAsync(target,data,Guard,ct);
                 }
                 notes=await ProcessSelectedAsync(targets,user.Uid,data,Guard,Remove,ct);
             }else throw new InvalidDataException("没有收到本批删除授权。");
-        }finally{
-            approval.Dispose();submitting=false;
-            if(!closed&&!ct.IsCancellationRequested&&client==active&&client.Account==user&&!CreatorProfile.Paused){
-                var since=DateTimeOffset.UtcNow;
-                status.Text="正在回读账号与合集，核对删除结果…";
-                try{await RefreshDirectory(ct,false);}
-                finally{
-                    if(!closed&&!ct.IsCancellationRequested&&client==active&&client.Account==user){
-                        var outcomes=targets.Select((target,i)=>RemovalReadback(target,user.Uid,client.Directory,since,
-                            !notes[i].StartsWith("未轮到",StringComparison.Ordinal))).ToArray();
-                        var summary=$"回读成功 {outcomes.Count(t=>t.State=="回读成功")} · 未删 {outcomes.Count(t=>t.State=="未删")} · 未核实 {outcomes.Count(t=>t.State=="未核实")}";
-                        status.Text=summary;
-                        var lines=targets.Select((t,i)=>$"{i+1}. 【{outcomes[i].State}】{t.Row.Title} · {t.Row.Bvid}\n{notes[i]} {outcomes[i].Detail}");
-                        await ReviewInlineAsync("稿件批量处理结果",summary+"\n\n"+string.Join("\n\n",lines),null,false,ct);
-                    }
-                }
-            }
-        }
+        }finally{approval.Dispose();submitting=false;}
+        // A challenge or expired login must reach Run before any more requests.
+        // Keep both the directory read and its result dialog out of finally.
+        Guard();
+        var since=DateTimeOffset.UtcNow;
+        status.Text="正在回读账号与合集，核对删除结果…";
+        await RefreshDirectory(ct,false);
+        if(closed||ct.IsCancellationRequested||client!=active||client.Account!=user||CreatorProfile.Paused)return;
+        var outcomes=targets.Select((target,i)=>RemovalReadback(target,user.Uid,client.Directory,since,
+            !notes[i].StartsWith("未轮到",StringComparison.Ordinal))).ToArray();
+        var summary=$"回读成功 {outcomes.Count(t=>t.State=="回读成功")} · 未删 {outcomes.Count(t=>t.State=="未删")} · 未核实 {outcomes.Count(t=>t.State=="未核实")}";
+        status.Text=summary;
+        var lines=targets.Select((t,i)=>$"{i+1}. 【{outcomes[i].State}】{t.Row.Title} · {t.Row.Bvid}\n{notes[i]} {outcomes[i].Detail}");
+        await ReviewInlineAsync("稿件批量处理结果",summary+"\n\n"+string.Join("\n\n",lines),null,false,ct);
     }
 }

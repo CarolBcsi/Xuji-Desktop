@@ -11,10 +11,13 @@ namespace Xuji.Desktop;
 public sealed class NativeMapPanel:UserControl {
     sealed record Row(NativeDetail Video,string Group,string Owner,string Names,string Switches,string Result,bool Linked){
         public CreatorEpisodeTarget? Target{get;init;}
+        public string Work{get;init;}="";
         public string DescriptionState=>!Video.DescriptionReceived?"未返回":string.IsNullOrWhiteSpace(Video.Description)?"已确认空白":"已返回";
         public string State=>string.IsNullOrWhiteSpace(Video.Status)?$"状态码 {Video.State}":$"{Video.Status} ({Video.State})";
+        public string StateText=>string.IsNullOrWhiteSpace(Video.Status)?CreatorLabels.State(Video.State.ToString()):Video.Status;
+        public string GroupName=>string.Join(" / ",Group.Split(" / ").Select(CreatorTableLayout.WithoutId));
         public string Category=>Text(Video.Category);
-        public string Rights=>Video.Copyright switch{1=>"自制",2=>"转载",null=>"—",_=>"类型 "+Video.Copyright};
+        public string Rights=>Video.Copyright switch{1=>"自制",2=>"转载",3=>"未选择",null=>"—",_=>"类型 "+Video.Copyright};
         public string Duration=>Video.Duration is long n and >=0?$"{n/3600}:{n/60%60:00}:{n%60:00}":"—";
         public string Created=>At(Video.Created);
         public string Published=>At(Video.Published);
@@ -24,15 +27,22 @@ public sealed class NativeMapPanel:UserControl {
         public bool Match(string query)=>query==""||
             new[]{Video.Title,Video.Bvid,"av"+Video.Aid,Group,Owner,Names,Result,State,Video.Reason,Category,
                 Rights,Video.Description,Switches}.Any(value=>value.Contains(query,StringComparison.OrdinalIgnoreCase));
-        public string Summary()=>
-            $"{Video.Title}　·　AV{Video.Aid} / {Text(Video.Bvid)}　·　{State}\n"+
-            $"稿件简介：{CreatorEpisodeTarget.OnlineText(Video)}\n"+
-            $"平台原因：{Text(Video.Reason)}\n"+
-            $"合集：{Group}　　名单：{Owner}　　{Result}　　{Switches}\n"+
-            $"可用名称：{Names}\n"+
-            $"分区：{Category}　　平台版权字段：{Rights}　　分 P：{Video.Parts?.ToString()??"—"}　　时长：{Duration}\n"+
-            $"创建：{Created}　　发布：{Published}　　定时：{Scheduled}\n"+
-            $"播放：{Video.Views?.ToString("N0")??"—"}　　点赞：{Video.Likes?.ToString("N0")??"—"}";
+        public string Summary(){
+            var lines=new List<string>{$"{Video.Title} · {StateText} · {Result}"};
+            void Line(params (string Label,string? Value)[] fields){
+                var line=string.Join("　",fields.Where(f=>CreatorTableLayout.Meaningful(f.Value)).Select(f=>$"{f.Label} {f.Value}"));
+                if(line!="")lines.Add(line);
+            }
+            Line(("平台原因",Video.Reason));
+            Line(("稿件简介",CreatorEpisodeTarget.OnlineText(Video)));
+            Line(("合集",Group),("名单",Owner),("流程",Switches));
+            Line(("可用名称",Names));
+            Line(("分区",Category),("版权声明",Rights),("分 P",Video.Parts?.ToString()),("时长",Duration));
+            Line(("创建",Created),("发布",Published),("定时",Scheduled));
+            Line(("播放",Video.Views?.ToString("N0")),("点赞",Video.Likes?.ToString("N0")));
+            Line(("AID",Video.Aid>0?Video.Aid.ToString():null),("BVID",Video.Bvid),("状态码",Video.State.ToString()));
+            return string.Join("\n",lines);
+        }
     }
     static string Text(string value)=>string.IsNullOrWhiteSpace(value)?"—":value;
     static string At(long? timestamp)=>timestamp is >0 and <=253402300799
@@ -46,7 +56,7 @@ public sealed class NativeMapPanel:UserControl {
     readonly ComboBox filter=new(){Width=138,SelectedIndex=0,ItemsSource=new[]{
         "全部数据","同编号对照","待核对","锁定或退回","多名称","统计未返回","可核对中文简介","简介未返回","简介已确认空白"}};
     readonly Button preview=new(){Name="PreviewEpisodeChinese",Content="核对中文简介…",IsEnabled=false,Margin=new Thickness(8,0,0,0)};
-    Func<CreatorEpisodeTarget,bool>? current;
+    Func<CreatorEpisodeTarget,bool>? current,locateOriginal;
     CreatorEpisodeWindow? dialog;
     readonly TextBlock note=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4,8,4,8)};
     readonly TextBox detail=new(){IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Height=154,
@@ -66,14 +76,24 @@ public sealed class NativeMapPanel:UserControl {
         DockPanel.SetDock(header,Dock.Top);panel.Children.Add(header);
         DockPanel.SetDock(detail,Dock.Bottom);panel.Children.Add(detail);
         foreach(var (caption,key,width) in new[]{
-            ("稿件标题","Video.Title",252),("平台状态","State",126),("稿件简介","DescriptionState",104),("档案对照","Result",152),("本地名单","Owner",174),
-            ("合集与编号","Group",218),("开关","Switches",144),("可用名称","Names",225),("分区","Category",125),
+            ("稿件标题","Video.Title",252),("平台状态","StateText",126),("稿件简介","DescriptionState",104),("档案对照","Result",152),("本地名单","Work",174),
+            ("所属合集","GroupName",218),("开关","Switches",144),("可用名称","Names",225),("分区","Category",125),
             ("版权字段","Rights",85),("播放","Video.Views",94),("点赞","Video.Likes",86),("分 P","Video.Parts",64),
             ("时长","Duration",90),("创建时间","Created",166),("发布时间","Published",166),("定时","Scheduled",166),
             ("原因","Video.Reason",220),("AID","Video.Aid",125),("BVID","Video.Bvid",141)}){
-            table.Columns.Add(new DataGridTextColumn{Header=caption,Width=width,Binding=new Binding(key){
+            table.Columns.Add(new DataGridTextColumn{Header=caption,Width=width,ElementStyle=CreatorLabels.Cell(),Binding=new Binding(key){
                 Mode=BindingMode.OneWay,TargetNullValue="—"}});
         }
+        CreatorTableLayout.Fit<Row>(table,
+            [(-4,0),(120,0),(100,0),(138,0),(-3,778),(-3,1000),(148,1300),(-3,1900),
+             (115,1650),(90,1760),(98,1425),(93,1530),(64,935),(92,1175),(166,2400),(166,2100),
+             (166,2300),(-3,2680),(144,2820),(141,3000)],
+            (i,r)=>i switch{4=>CreatorTableLayout.Meaningful(r.Work),5=>CreatorTableLayout.Meaningful(r.Group),
+                6=>CreatorTableLayout.Meaningful(r.Switches),7=>CreatorTableLayout.Meaningful(r.Names),
+                8=>CreatorTableLayout.Meaningful(r.Category),9=>r.Video.Copyright.HasValue,10=>r.Video.Views.HasValue,
+                11=>r.Video.Likes.HasValue,12=>r.Video.Parts>1,13=>r.Video.Duration>0,14=>r.Video.Created>0,
+                15=>r.Video.Published>0,16=>r.Video.Scheduled>0,17=>CreatorTableLayout.Meaningful(r.Video.Reason),_=>true});
+        CreatorLabels.CopyDetails<Row>(table,"复制当前稿件详情与编号",r=>r.Summary());
         panel.Children.Add(CreatorVisual.Table(table,"暂无可对照的稿件详情"));Content=panel;
         note.FontSize=13;note.Foreground=CreatorVisual.Muted;
         SizeChanged+=(_,e)=>{
@@ -100,15 +120,16 @@ public sealed class NativeMapPanel:UserControl {
     void OpenPreview(){
         if(dialog!=null||SelectedTarget is not {} target||current==null)return;
         bool Current()=>ReferenceEquals(SelectedTarget,target)&&current?.Invoke(target)==true;
-        dialog=new CreatorEpisodeWindow(target,Current){Owner=Window.GetWindow(this)};
+        dialog=new CreatorEpisodeWindow(target,Current,locateOriginal:locateOriginal){Owner=Window.GetWindow(this)};
         try{dialog.ShowDialog();}finally{dialog=null;}
     }
     public void SetData(NativeDetail[] details,CreatorDirectory? directory,ShowRow[] shows,Dictionary<string,string[]> aliases)
         =>SetData(details,directory,shows,aliases,0,[],new(),null);
     internal void SetData(NativeDetail[] details,CreatorDirectory? directory,ShowRow[] shows,Dictionary<string,string[]> aliases,
-        long uid,NativePost[] posts,Dictionary<string,int> subjects,Func<CreatorEpisodeTarget,bool>? isCurrent){
+        long uid,NativePost[] posts,Dictionary<string,int> subjects,Func<CreatorEpisodeTarget,bool>? isCurrent,
+        Func<CreatorEpisodeTarget,bool>? locate=null){
         dialog?.Close();
-        current=isCurrent;
+        current=isCurrent;locateOriginal=locate;
         var archive=(directory?.Videos??[]).ToLookup(v=>v.Aid);
         var members=(directory?.Seasons??[]).SelectMany(g=>g.Members.Select(a=>(Aid:a,Group:g))).ToLookup(g=>g.Aid,g=>g.Group);
         var owners=shows.Where(s=>s.Season!="").ToLookup(s=>s.Season);
@@ -134,8 +155,9 @@ public sealed class NativeMapPanel:UserControl {
             var s=owners[id].Single();
             var names=aliases.GetValueOrDefault(id)??[];
             string flags=!s.Tracking?"未追踪":!s.Download?"仅追踪":!s.Upload?"追踪 · 下载":"追踪 · 下载 · 投稿";
-            return new(v,groupText,$"{Text(s.Local==""?s.Site:s.Local)} · {s.Id}",Text(string.Join("、",names)),
-                flags,names.Length==0?"名称待核":"同编号对照",names.Length>0);
+            var name=new[]{s.Local,s.Site,group.Title}.FirstOrDefault(x=>CreatorTableLayout.Meaningful(x)&&!long.TryParse(x,out _))??"番名待核";
+            return new(v,groupText,$"{Text(name)} · {s.Id}",Text(string.Join("、",names)),
+                flags,names.Length==0?"名称待核":"同编号对照",names.Length>0){Work=name};
         }
         var targets=full&&isCurrent!=null?CreatorEpisodeTarget.Index(uid,directory!,details,posts,shows,subjects,aliases):[];
         rows=details.Select(v=>{

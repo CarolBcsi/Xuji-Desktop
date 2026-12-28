@@ -45,7 +45,7 @@ public sealed class MigrationReviewWindow:Window {
         head.Children.Add(bar);
         state.ItemsSource=new[]{"全部进度","待复核","保留隔离","依据异常"};
         state.SelectedIndex=0;
-        head.Children.Add(Line(reason,kind,state,Label("查找"),search));
+        head.Children.Add(Line(reason,kind,state,Line(Label("查找"),search)));
         panel.Children.Add(head);
         var bottom=new StackPanel();
         DockPanel.SetDock(bottom,Dock.Bottom);

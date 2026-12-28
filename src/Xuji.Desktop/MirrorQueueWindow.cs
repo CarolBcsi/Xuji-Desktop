@@ -10,7 +10,7 @@ namespace Xuji.Desktop;
 
 public sealed class MirrorQueueWindow : Window {
     sealed record Row(MirrorJob Item){
-        public string Episode=>$"{Item.Offer.Route.Title} · S{Item.Offer.Route.Season} E{Item.Offer.Route.Episode}";
+        public string Episode=>$"第 {Item.Offer.Route.Season} 季 {Item.Offer.Route.Episode} 集 · {Item.Offer.Route.Title}";
         public string Progress=>Item.Offer.Bytes>0?$"{(double)Item.Received/Item.Offer.Bytes:P1} · {Size(Item.Received)}":"—";
         public string Retry=>Item.Retry?.ToLocalTime().ToString("MM-dd HH:mm:ss")??"—";
         public string Target=>Item.Bind?"模拟投递":"仅出片";
@@ -56,9 +56,9 @@ public sealed class MirrorQueueWindow : Window {
         void Add(FrameworkElement item,Dock edge=Dock.Top){DockPanel.SetDock(item,edge);root.Children.Add(item);}
         Add(Note("仅从本机 MP4 复制并校验，不访问附件地址、不实际投稿。已交接的任务请在素材接收记录中查看。"));
         if(route is {Attachment:true}){
-            var title=Note($"{route.Title}  ·  第 {route.Season} 季 第 {route.Episode} 集  /  {route.Provider}  ·  {route.Show}");
+            var title=Note($"第 {route.Season} 季 第 {route.Episode} 集 · {route.Title}  /  {SourceWorkspace.Friendly(route.Provider)}");
             title.FontWeight=FontWeights.SemiBold;title.FontSize=16;
-            title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;title.ToolTip=title.Text;
+            title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;title.ToolTip=title.Text+"\n番库 ID "+route.Show;
             editor.Children.Add(title);
             PathRow("附件样片",file);PathRow("片尾素材",tail);
             editor.Children.Add(Line(preview,bind));

@@ -25,7 +25,7 @@ public sealed class ResumePanel:UserControl {
         foreach(var item in new FrameworkElement[]{reload,save,new TextBlock{Text="查找 ",VerticalAlignment=VerticalAlignment.Center},query,changed})actions.Children.Add(item);
         info.Children.Add(actions);info.Children.Add(summary);
         DockPanel.SetDock(info,Dock.Top);root.Children.Add(info);
-        var hint=new TextBlock{Text="这里只核对本机收件、渲染和模拟投稿。关闭窗口会收起到托盘。退出后如需继续真实投稿，请在 B 站工作台重新确认全流程。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0)};
+        var hint=new TextBlock{Text="这里只核对本机收件、渲染和模拟投稿。关闭窗口会停止后台。退出后如需继续真实投稿，请在 B 站工作台重新确认全流程。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(hint,Dock.Bottom);root.Children.Add(hint);
         void Add(string title,string name,int width){
             var style=new Style(typeof(TextBlock));

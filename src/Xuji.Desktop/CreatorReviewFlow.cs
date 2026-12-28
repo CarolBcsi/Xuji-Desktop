@@ -8,26 +8,51 @@ using Xuji.Core;
 namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace {
+    // RenderNextReview performs the FFmpeg work in a background task, but it is
+    // still part of the main workflow. Keep this flag separate from the
+    // optional parallel renderer so live monitoring never reports render=idle
+    // while a review revision is actually being encoded.
+    bool reviewRenderRunning;
     sealed class ReviewTailLabel : IValueConverter {
         readonly Dictionary<string,string> labels=new(StringComparer.OrdinalIgnoreCase);
         public void Reset()=>labels.Clear();
         public object Convert(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture){
-            if(value is not string name||name.Length==0)return "—";
+            if(value is NativeReview review){
+                if(review.Split!=null)return "分 P · "+EpisodeSplitEditor.Describe(review.Split,true);
+                value=review.Tail;
+            }
+            if(value is not string name||name.Length==0)return "";
             if(!labels.TryGetValue(name,out var label))labels[name]=label=AutoTailOverview.ReviewLabel(name);
             return label;
         }
         public object ConvertBack(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>Binding.DoNothing;
     }
     readonly ReviewTailLabel displayTail=new();
+    WorkNames reviewWorks=WorkNames.Empty;
+    string ReviewName(NativeReview row)=>reviewWorks.Resolve(row.Collection.ToString(),title:row.Title);
     readonly Button chooseReviewSource=Button("选择正片并出片…");
     static bool SourceLocked(NativeReview row)=>row.RestartAid>0||row.Action==NativeReview.ReplacedAction;
     readonly DataGrid reviewGrid=new(){IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=false,SelectionMode=DataGridSelectionMode.Single};
     readonly TextBlock reviewNote=Note("同步后显示本机投稿的审核进度。");
     FrameworkElement ReviewTab(){
-        foreach(var (header,property,width) in new[]{("下一步","Summary",230),("集号","Episode",62),("稿件","Title",295),
-                ("原稿 BV","Bvid",150),("当前拼接素材","Tail",176),("说明","Reason",290),("成片位置","Output",350)})
-            reviewGrid.Columns.Add(new DataGridTextColumn{Header=header,Width=width,
-                Binding=new Binding(property){Mode=BindingMode.OneWay,Converter=property=="Tail"?displayTail:null}});
+        CreatorLabels.CopyDetails<NativeReview>(reviewGrid,"复制所选审核记录与编号",row=>
+            $"{row.Title}\n{ReviewName(row)} · 第 {row.Episode} 集 · 合集 {row.Collection}\n"+
+            $"av{row.Aid} · {row.Bvid}\n{row.Summary} · {row.Reason}"+
+            (row.Split!=null?"\n分 P "+EpisodeSplitEditor.Describe(row.Split):
+                CreatorTableLayout.Meaningful(row.Tail)?"\n拼接素材 "+row.Tail:"")+
+            (CreatorTableLayout.Meaningful(row.Output)?"\n成片 "+row.Output:""));
+        reviewGrid.Columns.Add(CreatorLabels.Column<NativeReview>("作品",202,ReviewName,
+            row=>$"{ReviewName(row)} · 合集 {row.Collection}\n{row.Title} · {row.Bvid}"));
+        foreach(var (header,property,width) in new[]{("集号","Episode",58),("下一步","Summary",240),("说明","Reason",248),
+                ("当前拼接素材","Tail",174),("稿件标题","Title",275),("原稿 BV","Bvid",150),("成片位置","Output",350)})
+            reviewGrid.Columns.Add(new DataGridTextColumn{Header=header,Width=width,SortMemberPath=property,
+                ElementStyle=CreatorLabels.Cell(property=="Summary"?CreatorLabels.Display<NativeReview>(r=>
+                    CreatorLabels.Review(r)==r.Summary?r.Summary:$"{CreatorLabels.Review(r)}\n记录 · {r.Summary}"):null),
+                Binding=property=="Summary"?CreatorLabels.Display<NativeReview>(CreatorLabels.Review):
+                    property=="Tail"?new Binding{Mode=BindingMode.OneWay,Converter=displayTail}:new Binding(property){Mode=BindingMode.OneWay}});
+        CreatorTableLayout.Fit<NativeReview>(reviewGrid,
+            [(-3,0),(58,0),(-3,0),(-4,0),(-3,872),(-4,1110),(142,1380),(-4,1650)],
+            (i,r)=>i switch{4=>r.Split!=null||CreatorTableLayout.Meaningful(r.Tail),7=>CreatorTableLayout.Meaningful(r.Output),_=>true});
         var chooseTails=Button("自动拼接素材…");
         chooseTails.Click+=(_,_)=>{
             AutoTailOverview.Edit(Window.GetWindow(this));
@@ -47,9 +72,9 @@ public sealed partial class CreatorWorkspace {
         second.Click+=async(_,_)=>await ReviewAction("second");
         load.Click+=async(_,_)=>await ReviewAction("load");
         var rules=new StackPanel{Children={
-            Note("初审退回后依次使用两档加长片尾。第二档仍退回时，最长版再单独投稿一次，仍未通过则本集停投。连续三集停投只关闭投稿，保留追踪和下载。"),
+            Note("曾公开的集按基础版、第一次加长、第二次加长依次修订，最长版再退回则回到基础版，不计入初审失败。仅从未通过的集用尽两档后停投，累计 3 个不同集才暂停整部上传。平台限制和手动停投仍有效。"),
             Note("公开后退回从短版补档。请选择已核对的原始正片，避免叠加旧片尾。已登记的回执不会重复计数。"),
-            Note("公开限流 · 手动模式只备片。全流程优先在原稿换源，30 分钟后复查。若仍受影响，最多再提交一条关联修订稿。")}};
+            Note("公开限流时，手动模式只准备成片。全流程优先在原稿换源，30 分钟后复查。仍受影响且允许另投时，最多提交一条关联修订稿。")}};
         var actions=new WrapPanel{Children={initial,later,automatic,edit,second,load,chooseTails}};
         var instructions=new Expander{Header="查看审核与修订规则",Content=new ScrollViewer{MaxHeight=100,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=rules}};
         var head=new StackPanel{Children={instructions,actions,reviewNote}};
@@ -77,6 +102,7 @@ public sealed partial class CreatorWorkspace {
         displayTail.Reset();
         var posts=db.NativePosts(uid).Where(x=>x.Aid>0).Select(x=>x.Aid).ToHashSet();
         var rows=db.NativeReviews(uid).Where(x=>posts.Contains(x.Aid)).OrderBy(x=>x.Restricted).ToArray();
+        reviewWorks=CreatorLabels.Names(db,client?.Account?.Uid==uid?client.ObservedDirectory:null);
         reviewGrid.ItemsSource=rows;
         RefreshPostingHolds(db,uid);
         reviewNote.Text=$"本机回执 {rows.Length} · 待修订 {rows.Count(x=>x.CanSubmitRevision)} · 公开限流 {rows.Count(x=>x.Restricted)} · 单集停投 {rows.Count(x=>x.Action is NativeReview.Stop or NativeReview.SexualHold)}";
@@ -103,28 +129,47 @@ public sealed partial class CreatorWorkspace {
            directory.Captured>DateTimeOffset.UtcNow||DateTimeOffset.UtcNow-directory.Captured>TimeSpan.FromMinutes(40)||
            directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50))return false;
         using var db=new Store(RuntimePaths.Database);
+        await Task.Run(()=>db.PrepareSeriesReturnsAsync(uid,directory,slot,(collection,ep)=>allowed.Contains((collection,ep)),
+            ()=>!closed&&!CreatorProfile.Paused&&client?.Account==user&&client.Directory==directory,ct),ct);
         foreach(var row in db.ReviewCandidates(uid,allowed)){
+            if(!db.CurrentRevisionMode(row))continue;
             ct.ThrowIfCancellationRequested();
             bool Current()=>!closed&&!CreatorProfile.Paused&&client?.Account==user&&client.Directory==directory&&allowed.Contains((row.Collection,row.Episode));
             if(!Current())return false;
-            var tail=ResolveReviewTail(row.Tail);
-            if(tail.Length==0)continue;
+            var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
+            if(row.Split==null&&tail.Length==0)continue;
             if(!Store.AutomaticReview(row,directory))continue;
             step=new("核验原片并生成修订成片",0,row.Episode);
             reviewGrid.SelectedItem=row;
-            reviewNote.Text=$"正在核对第 {row.Episode} 集 · {row.Action} · {row.Bvid}";
+            var work=$"{ReviewName(row)} · 第 {row.Episode} 集";
+            reviewNote.Text=$"正在核对 · {work} · {row.Action} · {row.Bvid}";
             using var progress=new RenderStatusProgress(status,bar,
-                ()=>!closed&&running?.Token==ct&&!ct.IsCancellationRequested,$"第 {row.Episode} 集 · 修订");
-            var result=await Task.Run(()=>NativeReviewMedia.RenderAsync(RuntimePaths.Database,row,directory,tail,progress,ct,Current),ct);
+                ()=>!closed&&running?.Token==ct&&!ct.IsCancellationRequested,$"{work} · 修订");
+            CutResult? result;
+            reviewRenderRunning=true;
+            try{
+                result=await Task.Run(()=>NativeReviewMedia.RenderAsync(RuntimePaths.Database,row,directory,tail,progress,ct,Current),ct);
+            }finally{
+                reviewRenderRunning=false;
+            }
             string duration=progress.Finish();
             ct.ThrowIfCancellationRequested();
             if(!Current())return false;
-            if(result==null){status.Text=$"第 {row.Episode} 集未生成新成片。";continue;}
+            if(result==null){status.Text=$"{work} · 未生成新成片。";continue;}
+            var queued=db.NativeReviews(uid).Single(x=>x.Aid==row.Aid);
+            if(queued.Output!=result.Output||queued.Digest!=result.Sha256)
+                throw new InvalidDataException("成片与最新修订记录不一致，已保留原稿。");
             UpdateReviews(db,user.Uid);
-            reviewGrid.SelectedItem=((NativeReview[])reviewGrid.ItemsSource).Single(x=>x.Aid==row.Aid);
-            status.Text=$"第 {row.Episode} 集本地修订完成 · {duration}";
-            finishedReview=row;
+            reviewGrid.SelectedItem=((NativeReview[])reviewGrid.ItemsSource).Single(x=>x.Aid==queued.Aid);
+            status.Text=$"{work} · 本地修订完成 · {duration}";
+            finishedReview=queued;
             reviewNote.Text=$"已完成本地修订，未投稿。{duration} · {result.Output}";
+            // A completed revision changes the executable queue immediately.
+            // Wake the full-flow scanner instead of waiting for its two-minute
+            // periodic tick; the existing running/controlling guards prevent
+            // re-entrant scans.
+            if(slot is {Continuous:true}&&running==null&&!controlling)
+                ScheduleDirectoryRetry(DateTimeOffset.UtcNow.AddSeconds(1));
             return true;
         }
         return false;
@@ -155,7 +200,7 @@ public sealed partial class CreatorWorkspace {
             if(!row.CanEdit&&!(action=="load"&&row.FinalSubmission&&row.CanSubmitRevision)){reviewNote.Text="当前回执没有可执行的修订任务。";return;}
             if(row.Restricted&&action=="load"){reviewNote.Text="原稿仍公开，仅支持本地出片，不能载入新稿投稿。";return;}
             var show=db.Shows().SingleOrDefault(x=>x.Season==row.Collection.ToString());
-            if(show==null||!show.Upload||!show.Tracking||!show.Download||db.IsShowRemoved(show.Id)||db.MigrationExcluded(show.Id)||
+            if(show==null||(!show.Upload&&!db.SingleSplitAuthorized(row.Uid,row))||!show.Tracking||!show.Download||db.IsShowRemoved(show.Id)||db.MigrationExcluded(show.Id)||
                 db.IsReviewBlocked(show.Id)||db.ReviewBlocks().Any(x=>x.Show==show.Id&&x.Episode==row.Episode))
                 throw new InvalidDataException("名单或合集绑定不允许投稿。");
             if(action=="second"){
@@ -172,14 +217,15 @@ public sealed partial class CreatorWorkspace {
             if(action=="edit"){
                 var picker=new OpenFileDialog{Title="选择无片尾正片 · "+row.Title,Filter="正片|*.mp4;*.mkv",AddToRecent=false};
                 if(picker.ShowDialog(owner)!=true)return;
-                var tail=ResolveReviewTail(row.Tail);
-                if(tail.Length==0){
+                var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
+                if(row.Split==null&&tail.Length==0){
                     var choose=new OpenFileDialog{Title="定位 "+row.Tail,Filter="片尾|"+row.Tail,AddToRecent=false};
                     if(choose.ShowDialog(owner)!=true||Path.GetFileName(choose.FileName)!=row.Tail)return;
                     tail=choose.FileName;
                 }
                 var folder=Path.Combine(NativeReviewMedia.OutputFolder(row.Uid),"手动");
-                var selected=tail==row.Tail?AutoTailOverview.ReviewLabel(row.Tail):tail;
+                var selected=row.Split!=null?EpisodeSplitEditor.Describe(row.Split):
+                    tail==row.Tail?AutoTailOverview.ReviewLabel(row.Tail):tail;
                 if(MessageBox.Show(owner,$"{row.Title}\n正片 {picker.FileName}\n片尾 {selected}\n输出目录 {folder}\n将另存新文件。"+
                     (row.Restricted?"原稿仍公开，仅保留本地草稿。":"完成后可载入投稿页核对。"),
                     "确认修订出片",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
@@ -187,7 +233,7 @@ public sealed partial class CreatorWorkspace {
                 MediaLibraryPaths.PrepareFolder(folder);
                 var output=Path.Combine(folder,$"{row.Aid}-{row.Action}-{Guid.NewGuid():N}.mp4");
                 using var progress=new RenderStatusProgress(status,bar,
-                    ()=>!closed&&running?.Token==ct&&!ct.IsCancellationRequested,$"第 {row.Episode} 集 · 手动修订");
+                    ()=>!closed&&running?.Token==ct&&!ct.IsCancellationRequested,$"{ReviewName(row)} · 第 {row.Episode} 集 · 手动修订");
                 using var source=File.OpenRead(NativeReviewMedia.SourceFile(picker.FileName));
                 var number=LocalEpisodeIndex.Episode(source.Name,out _);
                 if(number!=0&&number!=row.Episode)throw new InvalidDataException("所选正片集号与回执不符。");
@@ -210,7 +256,7 @@ public sealed partial class CreatorWorkspace {
                 return;
             }
             if(!File.Exists(row.Output)){reviewNote.Text="请先完成修订出片。";return;}
-            var item=new CreatorQueueItem(0,row.Collection.ToString(),show.Site,row.Episode,row.Title,row.Output,
+            var item=new CreatorQueueItem(0,row.Collection.ToString(),show.Site,row.Episode,row.SubmittedTitle,row.Output,
                 "done","pending",false,false,false,false,null,true){Revision=row,Parts=Store.ReviewParts(row)};
             var plan=CreatorDirectoryPlan.Evaluate(db.RevisionDirectory(row.Uid,directory,row.Collection),item,aliases:NativeAlias.For(db,item.Collection));
             if(plan.Action!="已匹配")throw new InvalidDataException(plan.Message);

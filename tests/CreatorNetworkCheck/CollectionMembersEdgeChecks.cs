@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 using Xuji.Core;
 using Xuji.Desktop;
 
-internal static class CollectionMembersEdgeChecks
+internal static partial class CollectionMembersEdgeChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
@@ -39,6 +39,7 @@ internal static class CollectionMembersEdgeChecks
         }
         try
         {
+            await Case("member-titles",fixture=>MemberTitleChecks(fixture,check));
             await Case("matching-receipt", async fixture =>
             {
                 fixture.Save(fixture.Receipt);

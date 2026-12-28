@@ -9,8 +9,8 @@ using Xuji.Core;
 
 namespace Xuji.Desktop;
 public sealed class EpisodePanel:UserControl {
-    sealed record Choice(DiscoveryRow Row){
-        public override string ToString()=>$"{Row.Title} · S{Row.Season} · {Row.Site}/{Row.Id}";
+    sealed record Choice(DiscoveryRow Row,string Name){
+        public override string ToString()=>$"{Name} · 第 {Row.Season} 季 · {SourceWorkspace.Friendly(Row.Site)} · 编号 {Row.Id}";
     }
     public sealed record Line(EpisodeCell Cell,bool Ready,string Intake,string Plan);
     readonly ComboBox shows=new(){Name="EpisodeShows",Width=292};
@@ -128,7 +128,10 @@ public sealed class EpisodePanel:UserControl {
         try{
             if(refresh){
                 var list=await Task.Run(()=>{using var db=new Store(RuntimePaths.Database);
-                    return db.Discoveries(DateTimeOffset.UtcNow).Select(r=>new Choice(r)).ToArray();});
+                    var records=db.Discoveries(DateTimeOffset.UtcNow);
+                    var names=records.Any(r=>r.Bound&&!WorkNames.IsName(r.Title,r.Id))?WorkNames.Read(db):WorkNames.Empty;
+                    return records.Select(r=>new Choice(r,WorkNames.IsName(r.Title,r.Id)?r.Title:
+                        r.Bound?names.ForShow(r.Id):"番名待核")).ToArray();});
                 if(read!=version)return;
                 loading=true;
                 try{

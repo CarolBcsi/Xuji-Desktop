@@ -10,7 +10,7 @@ using Microsoft.Data.Sqlite;
 using Xuji.Core;
 using Xuji.Desktop;
 
-static class Program {
+static partial class Program {
     sealed class EpisodePage(string body):HttpMessageHandler{
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)=>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(body,System.Text.Encoding.UTF8,
@@ -31,6 +31,8 @@ static class Program {
     [STAThread]
     static void Main(string[] args){
         RuntimePaths.TestDirectory=Directory.CreateTempSubdirectory("Xuji-WatchLibrary-").FullName;
+        if(args is ["--dialogs",..]){DialogCheck(RuntimePaths.TestDirectory,args.Skip(1).ToArray());return;}
+        if(args is ["--shell"]){ShellCheck(RuntimePaths.TestDirectory);return;}
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
@@ -82,6 +84,18 @@ static class Program {
             Memory("watch");
             Screenshot("watch");
             Check(grid.Items.Count==3&&db.BangumiWatchlist().Length==4,"只列三部本地番剧，保留未关联手填项，日历候选不重复");
+            var splitButton=Find<Button>("WatchSeriesSplit");
+            var mode=Children<Button>(grid.Columns[2].GetCellContent(grid.Items[0])).Single();
+            Check(splitButton.IsVisible&&mode.IsVisible&&mode.ActualWidth>=56&&grid.FrozenColumnCount>=3,
+                "追番页直接显示分 P 名单及投稿开关旁的模式按钮");
+            mode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Settle();
+            var modeMenu=mode.ContextMenu!;
+            Check(modeMenu.IsOpen&&modeMenu.Items.OfType<MenuItem>().Where(m=>m.Name is "PostingSplit" or "PostingNormal")
+                .Count(m=>!m.IsEnabled)==2,"独立追番窗口没有已验证账号，菜单不允许扩大授权");
+            modeMenu.IsOpen=false;
+            splitButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Settle();
+            Check(!Application.Current.Windows.OfType<SeriesSplitWindow>().Any()&&db.SeriesSplitSettings(99).Length==0,
+                "独立追番窗口未核实投稿账号，拒绝设置分 P 名单");
             Check(grid.Columns.Any(c=>c.Header as string=="Bangumi ID")&&!grid.Columns.Any(c=>c.Header as string=="原名单 ID"),"主表不暴露历史来源键");
             Check(!Find<WrapPanel>("SourceContext").IsVisible,"追番页隐藏无关操作来源和季号");
             Check(Find<TextBlock>("WatchCounts").Text.Contains("追踪 2 · 下载 1 · 投稿 1")&&Find<TextBlock>("WatchCounts").Text.Contains("待关联 1"),"统计全库开关，待关联单独显示");
@@ -210,7 +224,8 @@ static class Program {
                 hold.CommandText="INSERT INTO online_watch_hold(host,since) VALUES('www.fsdm03.com',0)";
                 hold.ExecuteNonQuery();
                 tabs.SelectedIndex=2;Settle();tabs.SelectedIndex=3;Settle();
-                Check(Cell(2).Contains("暂停")&&Cell(3).Contains("稀饭"),"保留暂停站点的已查分集，自动候选跳过待复核来源");
+                Check(db.OnlineWatchHolds().Contains("www.fsdm03.com")&&Cell(2).Contains("暂不可用")&&Cell(3).Contains("稀饭"),
+                    "保留暂停站点的已查分集，原因缺失显示暂不可用，自动候选跳过待复核来源");
                 hold.CommandText="DELETE FROM online_watch_hold WHERE host='www.fsdm03.com'";
                 hold.ExecuteNonQuery();
             }

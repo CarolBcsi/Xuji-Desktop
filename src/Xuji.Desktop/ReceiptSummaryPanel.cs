@@ -22,7 +22,7 @@ public sealed class ReceiptSummaryPanel : UserControl {
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,Foreground=MediaSurface.Muted,Margin=new Thickness(2,6,2,6)};
     readonly ComboBox day=new(){MinWidth=132,VerticalAlignment=VerticalAlignment.Center};
     readonly TextBlock empty=new(){TextWrapping=TextWrapping.Wrap};
-    readonly DataGrid grid=new(){IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,MinHeight=86,HeadersVisibility=DataGridHeadersVisibility.Column};
+    readonly DataGrid grid=new(){Name="DailySummaryGrid",IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,MinHeight=86,HeadersVisibility=DataGridHeadersVisibility.Column};
     static readonly string[] labels=["全部","受理","在审","公开","入集","顺序正确","异常或待核"];
     readonly Button[] metrics=labels.Select(_=>new Button{Margin=new Thickness(2),Padding=new Thickness(2,6,2,6)}).ToArray();
     string? file,clearance;

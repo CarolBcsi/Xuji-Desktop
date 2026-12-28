@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Xuji.Core;
@@ -36,6 +37,7 @@ static NativePost Multi(Store db,int head,bool split=false){
     return post;
 }
 try{
+    await DeletedReceiptChecks.Run(Path.Combine(root,"removed.db"),Check);
     NativePost first;
     using(var seed=new Store(path)){
         seed.UpsertLibraryShow("90312","星港","星港",[],"72");
@@ -61,6 +63,32 @@ try{
         return db.RecoverUnsubmitted(active,uid,data,slot);
     }
     int Events()=>db.Events().Count(x=>x.Kind=="NATIVE_TRANSFER_RECOVERED");
+    var splitMember=snapshot with{Videos=[snapshot.Videos[0] with{Title="『星港！』第3话【中文字幕】"}]};
+    string? Extra(CreatorDirectory data)=>db.VerifiedSplitTemplate(["星港"],NativeAlias.Index(db,data),
+        data,data.Seasons.Single(),"『星港!』第2话【中文字幕】",2);
+    Check(Extra(splitMember)=="星港!"&&Extra(snapshot)==null&&
+        Extra(splitMember with{Videos=[splitMember.Videos[0] with{State=-4}]})==null&&
+        Extra(splitMember with{Videos=[splitMember.Videos[0] with{Title="『星港！』第2话【中文字幕】"}]})==null,
+        "单集分 P 旧别名仅接受同合集另一公开集的完整模板，拒绝同集、非公开或模板不同");
+    var splitChoice=new FreshSingleSplit(new(user,72,"90312",100,"星港","停投",DateTimeOffset.UtcNow,0),
+        1,new("90312",2,"fixture",1000,DateTime.UtcNow),2.ToString("X64"),new(1,AutoTailKind.First),Guid.NewGuid());
+    var probeItem=new CreatorQueueItem(0,"72","星港",2,"『星港！』第2话【中文字幕】","fixture","done","pending",
+        false,false,false,false,null,true);
+    var splitIndex=NativeAlias.Index(db,splitMember);
+    string? RecoverAlias(CreatorDirectory data,string badge)=>db.SelectedSplitAlias(["星港"],splitIndex,
+        data,data.Seasons.Single(),$"『星港!』第2话【{badge}】",2);
+    Check(RecoverAlias(splitMember,"简中字幕")=="星港!"&&RecoverAlias(splitMember,"繁中字幕")=="星港!"&&
+        RecoverAlias(splitMember,"字幕未知")==null&&
+        RecoverAlias(splitMember with{Videos=[splitMember.Videos[0] with{State=-4}]},"简中字幕")==null&&
+        RecoverAlias(splitMember with{Videos=[splitMember.Videos[0] with{Title="『星港！』第3话【繁中字幕】"}]},"简中字幕")==null,
+        "指定分 P 中断恢复允许同模板通用字幕升级，拒绝异语、未公开和未知标签");
+    var otherSplit=splitMember with{Videos=[..splitMember.Videos,new(1024,"BV0000001024","第2话『星港！』【繁中字幕】",-30,"")]};
+    Check(db.CheckSelectedSplit(splitMember,probeItem,splitIndex,splitChoice).Action=="已匹配"&&
+        db.CheckSelectedSplit(splitMember,probeItem with{Title="『星港！』第2话【简中字幕】"},splitIndex,splitChoice).Action=="已匹配"&&
+        db.CheckSelectedSplit(splitMember,probeItem,splitIndex,splitChoice with{Token=Guid.Empty}).Action!="已匹配"&&
+        db.CheckSelectedSplit(otherSplit,probeItem,splitIndex,splitChoice).Action!="已匹配"&&
+        db.CheckSelectedSplit(otherSplit,probeItem with{Title="『星港』第2话【简中字幕】"},splitIndex,splitChoice).Action!="已匹配"&&
+        !splitIndex["72"].Contains("星港!"),"指定分 P 仅以独立成员证明的旧名加严防重，拒绝失效选择与合集外的异序同集，不改通用别名");
     var before=db.NativePosts(user);
     Check(Recover(snapshot,100)==0&&db.NativePosts(100).Length==1,"当前登录与占位账号不同，保留该账号回执");
     Check(db.RecoverUnsubmitted(active,user,snapshot with{})==0,"相同内容的旧快照不替代当前同步对象");
@@ -143,6 +171,142 @@ try{
     })));
     Check(outcomes.Sum()==1&&outcomes.Count(n=>n==1)==1&&!db.NativePosts(user).Contains(interrupted)&&
         !db.PartCoverage(user).Contains((72L,41)),"并发核对只释放同一条一次");
+
+    // Reconstruct both pre-route and route-aware versions of the final-add
+    // failure event. The refusal, not elapsed time or absence, is the proof.
+    void Legacy(int ep,string route="",bool paused=false,int subject=100,int delay=1,int account=99,int code=137022){
+        var time=DateTimeOffset.UtcNow.AddDays(-2);
+        string prefix=$"传输与平台提交，先查回执 · Bangumi {subject} · 第 {ep} 集 · ";
+        string detail=prefix+route+$"平台返回 {code} · InvalidDataException · NativeCreator.Data";
+        Sql($"""
+            INSERT INTO native_posts VALUES(99,72,{ep},'{Title(ep)}','{ep:X64}',0,'','提交待核','{time:O}');
+            INSERT INTO events(at,kind,detail) VALUES('{time.AddMinutes(-1):O}','NATIVE_RESERVED','{account} · 72 E{ep}');
+            INSERT INTO events(at,kind,detail) VALUES('{time.AddTicks(50):O}','NATIVE_STATE','72 E{ep} · 提交待核');
+            """);
+        if(paused)Sql($"""
+            INSERT INTO events(at,kind,detail) VALUES('{time:O}','STOP','已停止离线演练；旧回调代次失效');
+            INSERT INTO events(at,kind,detail) VALUES('{time:O}','DISPATCH_SETTING','正常自动 · 常规顺序');
+            """);
+        Sql($"INSERT INTO events(at,kind,detail) VALUES('{time.AddSeconds(delay):O}','{(paused?"CREATOR_PAUSE":"CREATOR_DEFERRED")}','{detail}')");
+    }
+    Legacy(61,paused:true);
+    Legacy(62);
+    Legacy(63,"API /x/vu/web/add/v3 · ");
+    Legacy(64,"API /x/vu/web/edit · ");
+    Legacy(65,subject:999);
+    Legacy(66,account:100);
+    Legacy(67,delay:60);
+    Legacy(68,code:10000);
+    Legacy(69);
+    bool Exists(int ep)=>db.NativePosts(user).Any(p=>p.Episode==ep&&p.Collection==72);
+    Check(Recover(Duplicate(69,-30))==3&&Enumerable.Range(61,3).All(ep=>!Exists(ep))&&
+        Enumerable.Range(64,6).All(Exists),"旧版明确频率拒绝的三种回执可恢复，错接口、番组、账号、时间、代码或已有待审稿不释放");
+    Check(Recover(snapshot)==1&&!Exists(69)&&Exists(14)&&Exists(22),"完整回读后只释放确证拒绝，未知提交继续防重");
+
+    var parse=typeof(NativeCreator).GetMethod("Data",BindingFlags.Static|BindingFlags.NonPublic)!
+        .CreateDelegate<Func<JsonElement,string,JsonElement>>();
+    Exception Frequency(string endpoint="/x/vu/web/add/v3"){
+        try{parse(JsonSerializer.SerializeToElement(new{code=121212,message="当前投稿频率受限"}),endpoint);}
+        catch(InvalidDataException ex){return ex;}
+        throw new Exception("应收到平台频率限制");
+    }
+    var pending=db.AdvancePost(Claim(db,70),"提交待核");
+    db.RecordSubmissionFrequencyRefusal(pending,new TimeoutException("投稿频率受限"));
+    db.RecordSubmissionFrequencyRefusal(pending,Frequency("/x/vu/web/edit"));
+    db.RecordSubmissionFrequencyRefusal(pending with{Updated=pending.Updated.AddTicks(1)},Frequency());
+    Check(!db.PostingHoldActive(user,DateTimeOffset.UtcNow)&&Exists(70),"网络超时、其他接口和过期回调均不认领待核稿");
+    db.RecordSubmissionFrequencyRefusal(pending,Frequency());
+    snapshot=await active.Sync(null,default);
+    Check(db.SubmissionFrequencyUntil(user,DateTimeOffset.UtcNow)>DateTimeOffset.UtcNow.AddHours(23)&&
+        db.UploadQuotaUntil(user,DateTimeOffset.UtcNow)==null&&Recover(snapshot)==0&&Exists(70),
+        "代码变化按真实频率提示识别，保留待核，24 小时内不放行且不标成每日上限");
+    void ExpireFrequency()=>Sql("UPDATE native_submission_frequency SET until_utc=1 WHERE uid=99");
+    ExpireFrequency();
+    Check(Recover(snapshot)==0&&Exists(70),"目录采集早于频率等待结束，即使账号门控过期也不放行");
+    var aged=DateTimeOffset.UtcNow.AddDays(-2);
+    Sql($"""
+        UPDATE native_posts SET updated='{aged:O}' WHERE uid=99 AND season=72 AND ep=70;
+        UPDATE native_frequency_refusals SET updated='{aged:O}',refused='{aged.AddSeconds(1):O}' WHERE uid=99 AND ep=70;
+        """);
+    db.StartSubmissionFrequencyHold(user,DateTimeOffset.UtcNow);
+    Check(Recover(snapshot)==0&&Exists(70),"账号另有生效中的冷却时不释放旧稿");
+    ExpireFrequency();
+    Check(Recover(Duplicate(70,-4))==0&&Exists(70)&&Recover(snapshot)==1&&!Exists(70)&&Recover(snapshot)==0,
+        "频率等待结束仍需完整独立核对，存在锁定同集时不放行，凭证仅消费一次");
+
+    var original=db.AdvancePost(db.AdvancePost(Claim(db,71),"提交待核"),"已受理",9101,"BV0000009101");
+    snapshot=await active.Sync(null,default);
+    db.ObserveReviews(user,snapshot,original);
+    NativeReview OriginalReview()=>db.NativeReviews(user).Single(r=>r.Aid==original.Aid);
+    db.SaveRevision(OriginalReview(),new CutResult("revision.mp4",new string('D',64),null!));
+    var prior=OriginalReview();
+    NativePost SubmitRevision(){
+        var claim=new NativePost(user,72,71,original.Title,prior.Digest,0,"","传输中",DateTimeOffset.UtcNow);
+        db.ClaimPost(claim,prior);
+        return db.AdvancePost(claim,"提交待核");
+    }
+    var editing=SubmitRevision();
+    db.RecordSubmissionFrequencyRefusal(editing,new IOException("投稿频率受限"),prior);
+    Check(db.NativePosts(user).Contains(editing)&&db.PreviousForCleanup(user).Contains(original)&&
+        !db.PostingHoldActive(user,DateTimeOffset.UtcNow),"修订稿结果未知时不恢复旧回执，也不释放新占位");
+    try{
+        db.RecordSubmissionFrequencyRefusal(editing,Frequency(),prior with{Reason="冲突"});
+        throw new Exception("审核链变化不允许还原");
+    }catch(InvalidDataException){
+        Check(db.NativePosts(user).Contains(editing)&&db.PreviousForCleanup(user).Contains(original)&&
+            OriginalReview()==prior&&db.PostingHoldActive(user,DateTimeOffset.UtcNow),"审核链冲突时原稿与修订占位、账号等待同时保留");
+    }
+    db.RecordSubmissionFrequencyRefusal(editing,Frequency(),prior);
+    Check(db.NativePosts(user).Contains(original)&&!db.PreviousForCleanup(user).Contains(original)&&OriginalReview()==prior&&
+        db.SubmissionFrequencyUntil(user,DateTimeOffset.UtcNow)>DateTimeOffset.UtcNow.AddHours(23)&&
+        db.UploadQuotaUntil(user,DateTimeOffset.UtcNow)==null,"修订明确受频率限制，完整还原原稿凭据及成片，不消耗修订次数");
+    ExpireFrequency();
+    var resumed=SubmitRevision();
+    Check(db.NativePosts(user).Contains(resumed)&&db.PreviousForCleanup(user).Contains(original),
+        "冷却后修订稿可再次领取原成片并保留原回执");
+    db.RecordSubmissionFrequencyRefusal(resumed,Frequency(),prior);
+    ExpireFrequency();
+
+    const string series="星港魔女。";
+    static string Omitted(int ep)=>$"第{ep}话『星港魔女』【中文字幕】";
+    db.UpsertLibraryShow("90313",series,series,[],"73");
+    db.SaveBangumiCalendar([new(100,"星港","星港",3,2026),new(101,series,series,1,2026)]);
+    db.BindBangumi("90313",101);
+    foreach(var flag in new[]{"tracking","download","upload"})db.SetPermission("90313",flag,true);
+    foreach(int ep in new[]{2,8}){
+        var claim=new NativePost(user,73,ep,Omitted(ep),(ep+200).ToString("X64"),0,"","传输中",DateTimeOffset.UtcNow);
+        db.ClaimPost(claim);
+        db.AdvancePost(claim,"未提交，待复核");
+    }
+    var missing=snapshot with{Captured=DateTimeOffset.UtcNow,
+        Videos=[new(1,"BV0000000001",Omitted(1),0,""),new(3,"BV0000000003",Omitted(3),0,"")],
+        Seasons=[new(73,"全12集【星港魔女。】【简中字幕】周一更新",0,2,[1,3],true)]};
+    Check(Recover(missing with{Videos=[missing.Videos[0],missing.Videos[1] with{State=-4}]})==0&&
+        Recover(missing with{Videos=[missing.Videos[0],missing.Videos[1] with{Title="第3话『星港魔女第二季』【中文字幕】"}]})==0,
+        "历史标题省略句号时，单条公开或其他季度不构成同一标题模板证明");
+    db.UpsertLibraryShow("90314","海港","星港魔女",[],"74");
+    Check(Recover(missing)==0,"省略句号后若与另一部番的本地名重合，不推定归属");
+    db.UpsertLibraryShow("90314","海港","海港",[],"74");
+    Check(Recover(missing)==0,"改名后的历史别名仍占有名称，不应误放行");
+    Sql("UPDATE shows SET aliases='{}' WHERE id='90314'");
+    Check(Recover(missing)==2&&db.NativePosts(user).All(p=>p.Collection!=73),
+        "本番唯一且两集公开成员同模板时，识别仅省略句号的两条未提交占位");
+    db.UpsertLibraryShow("dream","Dreamland","Dreamland",[],"85");
+    db.SaveBangumiCalendar([new(100,"星港","星港",3,2026),new(101,series,series,1,2026),new(109,"Dreamland","梦境世界",6,2026)]);
+    db.BindBangumi("dream",109);
+    foreach(var key in new[]{"tracking","download","upload"})db.SetPermission("dream",key,true);
+    var pendingBilingual=new NativePost(user,85,5,"第5话『梦幻之境 Dreamland』【简中字幕】",500.ToString("X64"),0,"","传输中",DateTimeOffset.UtcNow);
+    db.ClaimPost(pendingBilingual);
+    var bilingual=db.AdvancePost(pendingBilingual,"未提交，待复核");
+    var translated=new CreatorDirectory(DateTimeOffset.UtcNow,
+        [new(12,"BV1234567812","【梦幻之境 Dreamland】第2话【简中字幕】",0,"开放浏览"),
+         new(13,"BV1234567813","第3话『梦幻之境 Dreamland』【简中字幕】",0,"开放浏览")],
+        [new(85,"梦幻之境 周天更新",0,2,[12,13],true)],1);
+    Check(Recover(translated with{Videos=[translated.Videos[0],translated.Videos[1] with{State=-4}]})==0&&
+        Recover(translated with{Videos=[..translated.Videos,new(15,"BV1234567815","【梦幻之境】第5话",0,"开放浏览")]})==0&&
+        db.NativePosts(user).Contains(bilingual),"双语证据不足或同集游离稿，不释放");
+    Check(Recover(translated)==1&&Recover(translated)==0&&!db.NativePosts(user).Contains(bilingual),
+        "两条公开双语稿证实旧合集译名时，中断且未提交的第五话自动回队一次");
 }finally{
     SqliteConnection.ClearAllPools();
     foreach(var suffix in new[]{"","-wal","-shm"})File.Delete(path+suffix);

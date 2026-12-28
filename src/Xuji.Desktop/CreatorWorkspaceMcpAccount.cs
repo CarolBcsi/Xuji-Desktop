@@ -6,9 +6,96 @@ namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace
 {
+    DateTimeOffset nextReceiptInspection;
+    async Task<CreatorReply> InspectCreatorReceipt(CreatorControlRequest request)
+    {
+        CreatorReply Reply(bool ok,string state,string message,object? snapshot=null)=>
+            new(ok,state,message,client?.Account!=null,slot!=null,running!=null||controlling,
+                submit.IsEnabled,queue.Current?.Episode??0,receiptCount,snapshot){Workflow=CaptureWorkflowRuntime()};
+        try{
+            RequireArguments(request.Arguments,"aid");
+            long aid=RequiredLong(request.Arguments,"aid",1,9_007_199_254_740_991);
+            if(closed||client is not {} active||active.Account is not {} user)
+                return Reply(false,"loginRequired","请先登录投稿账号。");
+            if(CreatorProfile.Paused||active.Directory is not {} directory||DirectoryState(directory)!="current")
+                return Reply(false,"notSynced","需要已同步且未暂停的账号目录。");
+            using var db=new Store(RuntimePaths.Database);
+            // Roll back even lazy table initialization by legacy readers.
+            // Never keep a transaction open across a network await.
+            T Preview<T>(Func<T> read){
+                T result=default!;
+                db.ReadHome(()=>result=read());
+                return result;
+            }
+            var (post,reviews)=Preview(()=>(db.NativePosts(user.Uid).SingleOrDefault(p=>p.Aid==aid),
+                LatestReviews(db.NativeReviews(user.Uid))));
+            var review=reviews.GetValueOrDefault(aid);
+            // This read-only set contains both unverified historical members and
+            // confirmed originals. Execution still uses HistoricalRepairTargets.
+            var sent=post==null&&review==null?db.PendingHistoricalEdits(user.Uid)
+                .SingleOrDefault(h=>h.Target.Original.Aid==aid):null;
+            var historical=sent?.Target??(post==null&&review==null?Preview(()=>db.HistoricalInspectionTargets(user.Uid,directory))
+                .SingleOrDefault(r=>r.Original.Aid==aid):null);
+            if(sent!=null)(post,review)=(sent.Post,sent.Review);
+            else if(historical!=null)(post,review)=historical.InspectionKeys();
+            if((post==null)!=(review==null))
+                return Reply(false,"unknown","本账号没有这份稿件的唯一回执或可核实的公开历史。");
+            if(DateTimeOffset.UtcNow<nextReceiptInspection)
+                return Reply(false,"deferred","请稍后再定点查询，当前回执未变更。");
+            nextReceiptInspection=DateTimeOffset.UtcNow.AddSeconds(3);
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if(post==null||review==null){
+                var member=await active.InspectPublicMemberAsync(db,user.Uid,directory,aid,timeout.Token);
+                if(member==null)return Reply(false,"unknown","未找到本账号的唯一回执或可核对的分 P 合集成员。");
+                if(closed||client!=active||user!=active.Account||directory!=active.Directory||
+                   Preview(()=>db.NativePosts(user.Uid).Any(p=>p.Aid==aid)||db.NativeReviews(user.Uid).Any(r=>r.Aid==aid)))
+                    return Reply(false,"stale","检查期间账号或稿件已变化。");
+                return Reply(true,"ok","已核对公开的历史成员，仅供查看。没有建立新的本机投稿记录。",
+                    new{source="public_member_inspection",observedAt=DateTimeOffset.UtcNow,inspection=member});
+            }
+            if(historical==null&&review.PendingEdit==null&&NativeRepairPlan.Complete(directory)&&
+               !directory.Videos.Any(v=>v.Aid==aid||v.Bvid==post.Bvid)&&
+               !directory.Seasons.Any(s=>s.Members.Contains(aid))){
+                if(!await active.RemovalReadGate.WaitAsync(0,timeout.Token))
+                    return Reply(false,"deferred","本轮缺失回执正在核对，稍后查看结果。");
+                try{
+                    var noticeChecks=new List<RemovalReasonTag>();
+                    var observation=await active.ReadRemovedObservationAsync(post,timeout.Token,noticeChecks);
+                    if(closed||client!=active||user!=active.Account||directory!=active.Directory||
+                       Preview(()=>!db.NativePosts(user.Uid).Contains(post)||!db.NativeReviews(user.Uid).Contains(review)))
+                        return Reply(false,"stale","检查期间账号或稿件已变化。");
+                    return Reply(true,"ok",observation.Evidence.Summary+"。只读核对，不改变排片。",new{
+                        source="missing_archive_inspection",observedAt=DateTimeOffset.UtcNow,
+                        receipt=ReceiptRow(post,directory,reviews),
+                        inspection=new{result=observation.Result.ToString(),code=observation.Code.ToString(),
+                            observation.ApiCode,observation.ArchiveState,status=observation.StatusCode.ToString(),observation.Evidence,
+                            priorNotice=observation.PriorNotice,noticeChecks}
+                    });
+                }finally{active.RemovalReadGate.Release();}
+            }
+            var read=await active.InspectOriginalAsync(post,review,timeout.Token);
+            if(closed||client!=active||user!=active.Account||directory!=active.Directory||
+               Preview(()=>sent!=null?!db.PendingHistoricalEdits(user.Uid).Contains(sent):
+                historical!=null?!db.HistoricalInspectionTargets(user.Uid,directory).Contains(historical):
+               !db.NativePosts(user.Uid).Contains(post)||!db.NativeReviews(user.Uid).Contains(review)))
+                return Reply(false,"stale","读取期间账号或回执变化，请重新核对。");
+            return Reply(true,"ok","已读取该稿详情和编辑条件。查询不改变稿件、登录和本地排片。",new{
+                source="creator_archive_detail",observedAt=DateTimeOffset.UtcNow,
+                receipt=historical==null?ReceiptRow(post,directory,reviews):null,inspection=read,
+                historicalOrigin=historical==null?null:new{historical.Collection,historical.Episode,historical.Evidence},
+                pendingEdit=review.PendingEdit!=null,expectedCidMatched=review.PendingEdit is {} pending&&pending.Cid==read.Cid
+            });
+        }catch(ArgumentException){return Reply(false,"invalid","仅支持一个有效的稿件 AID。");}
+        catch(Exception error)when(error is not OutOfMemoryException){
+            if(NativeCreator.RequiresPause(error))nextReceiptInspection=DateTimeOffset.UtcNow.AddMinutes(30);
+            return Reply(false,NativeCreator.NeedsLogin(error)?"loginRequired":NativeCreator.RequiresPause(error)?"deferred":"unavailable",
+                "本次未能完整核实稿件身份、权限和状态。未作变更。");
+        }
+    }
+
     internal CreatorReply? HandleMcpAccountControl(CreatorControlRequest request)
     {
-        if (request.Operation is not ("get_creator_account" or "list_creator_collections" or "list_creator_receipts"))
+        if (request.Operation is not ("get_creator_account" or "list_creator_collections" or "list_creator_receipts" or "list_membership_audit"))
             return null;
 
         CreatorReply Reply(bool ok, string state, string message, object? snapshot = null) =>
@@ -18,11 +105,16 @@ public sealed partial class CreatorWorkspace
 
         try
         {
+            if (request.Operation == "list_membership_audit")
+            {
+                var page = MembershipAuditPage(request.Arguments);
+                return Reply(page.Ok,page.State,page.Message,page.Snapshot);
+            }
             if (request.Operation == "get_creator_account")
             {
                 RequireArguments(request.Arguments);
                 var owner = client?.Account;
-                var directory = client?.Directory;
+                var directory = client?.ObservedDirectory;
                 NativePost[] posts = [];
                 NativeReview[] reviews = [];
                 if (owner is not null)
@@ -58,7 +150,7 @@ public sealed partial class CreatorWorkspace
                 int offset = RequiredInteger(request.Arguments, "offset", 0, int.MaxValue);
                 int limit = RequiredInteger(request.Arguments, "limit", 1, 50);
                 var owner = client?.Account;
-                var directory = client?.Directory;
+                var directory = client?.ObservedDirectory;
                 if (owner is null || directory is null)
                     return Reply(false, owner is null ? "loginRequired" : "notSynced",
                         owner is null ? "请先登录投稿账号；当前列表不是空目录。" : "当前账号尚无同步目录；无法判断账号中是否有合集。",
@@ -88,7 +180,7 @@ public sealed partial class CreatorWorkspace
 
             RequirePagedReceiptArguments(request.Arguments, out int receiptOffset, out int receiptLimit, out long? collectionFilter);
             var receiptOwner = client?.Account;
-            var receiptDirectory = client?.Directory;
+            var receiptDirectory = client?.ObservedDirectory;
             if (receiptOwner is null)
                 return Reply(false, "loginRequired", "请先登录本人投稿账号；无法安全读取其他账号的本机回执。", new
                 {
@@ -104,10 +196,14 @@ public sealed partial class CreatorWorkspace
                     .OrderByDescending(x => x.Updated).ThenBy(x => x.Collection).ThenBy(x => x.Episode).ThenBy(x => x.Aid)
                     .ToArray();
                 var latestReviews = LatestReviews(db.NativeReviews(receiptOwner.Uid));
+                var missing = db.MissingReceiptDiagnostics(receiptOwner.Uid).ToDictionary(m=>m.Aid);
                 int start = Math.Min(receiptOffset, allPosts.Length);
-                var page = allPosts.Skip(start).Take(receiptLimit)
-                    .Select(post => ReceiptRow(post, receiptDirectory, latestReviews)).ToArray();
                 string directoryState = DirectoryState(receiptDirectory);
+                var page = allPosts.Skip(start).Take(receiptLimit)
+                    .Select(post => ReceiptRow(post, receiptDirectory, latestReviews,directoryState,
+                        directoryState=="current"&&receiptDirectory!=null?
+                            handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
+                        missing.GetValueOrDefault(post.Aid))).ToArray();
                 return Reply(true, "ok", directoryState == "current" ? "已读取本账号限定页内的投稿回执。" :
                     $"已读取本账号本机回执；平台目录为 {directoryState}，在线审核和入集状态需要重新同步。", new
                 {
@@ -139,6 +235,82 @@ public sealed partial class CreatorWorkspace
         {
             return Reply(false, "unavailable", "本机账号目录或回执暂不可读；请检查工作台状态后重读。");
         }
+    }
+
+    // Read only the view model already computed by the normal journal update.
+    // A query must never trigger a plan, account sync, network call or write.
+    (bool Ok,string State,string Message,object Snapshot) MembershipAuditPage(JsonElement args)
+    {
+        if (args.ValueKind!=JsonValueKind.Object) throw new ArgumentException("arguments 必须为对象。");
+        var names=new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in args.EnumerateObject())
+            if (prop.Name is not ("offset" or "limit" or "collection_id" or "aid" or "state" or "query")||!names.Add(prop.Name))
+                throw new ArgumentException("arguments 含有重复或不支持的字段。");
+        int offset=RequiredInteger(args,"offset",0,int.MaxValue),limit=RequiredInteger(args,"limit",1,50);
+        long? Id(string field)=>names.Contains(field)?RequiredLong(args,field,1,9_007_199_254_740_991):null;
+        long? collection=Id("collection_id"),aid=Id("aid");
+        string state=names.Contains("state")?RequiredString(args,"state",32):"all";
+        if (!membershipAuditStates.Contains(state)) throw new ArgumentException("不支持此入集状态。");
+        string query=names.Contains("query")?RequiredString(args,"query",128,true).Trim():"";
+        var words=CreatorVisual.Terms(query);
+        var owner=closed?null:client?.Account;
+        var directory=owner==null?null:client?.ObservedDirectory;
+        object Unavailable()=>new{source="live_desktop_memory",current=false,account=AccountSummary(owner),
+            total=(int?)null,offset,limit,has_more=false,items=Array.Empty<object>()};
+        if (owner==null)return(false,"loginRequired","请先登录投稿账号。",Unavailable());
+        if (directory==null)return(false,"notSynced","当前账号尚未同步目录。",Unavailable());
+        if (membershipAuditLoading||membershipAuditCache is not {} cache||!ReferenceEquals(cache.Owner,owner)||
+            !ReferenceEquals(cache.Directory,directory)||!ReferenceEquals(membershipAuditDirectory,directory))
+            return(false,membershipAuditLoading?"loading":"unavailable","当前目录的查漏结果尚未就绪，不能据此判断没有遗漏。",Unavailable());
+        string status=AuditExpired(directory)?"stale":cache.DirectoryStatus;
+        bool current=status=="current";
+        string Code(MembershipAuditDisplay row)=>current?row.Code:"unverified";
+        string Reason(MembershipAuditDisplay row)=>current?row.Reason:status=="stale"?"账号目录已过期":"账号目录尚不完整";
+        bool Matches(MembershipAuditDisplay row){
+            if (aid!=null&&row.Video.Aid!=aid||collection!=null&&row.Collection!=collection&&row.Actual!=collection)return false;
+            if (current?!AuditMatches(row,state):state is not ("all" or "unverified"))return false;
+            return words.All(row.Matches);
+        }
+        var results=state=="all"&&collection==null&&aid==null&&words.Length==0?cache.Rows:cache.Rows.Where(Matches).ToArray();
+        int start=Math.Min(offset,results.Length);
+        // The desktop pipe has a 256 KiB limit including escaped CJK text
+        // and workflow metadata. Keep a full page safe even for long titles.
+        const int titleLimit=256,collectionTitleLimit=128;
+        var page=results.Skip(start).Take(limit).Select(row=>new{
+            aid=row.Video.Aid,bvid=SafeLabel(row.Bvid,12),title=SafeLabel(row.Title,titleLimit),
+            titleTruncated=row.Title.Length>titleLimit,episode=row.Episode>0?(int?)row.Episode:null,
+            videoState=row.Video.State,targetCollectionId=row.Collection>0?(long?)row.Collection:null,
+            observedCollectionId=row.Actual>0?(long?)row.Actual:null,observedCollectionTitle=SafeLabel(row.ActualTitle,collectionTitleLimit),
+            observedCollectionTitleTruncated=row.ActualTitle.Length>collectionTitleLimit,
+            observedPosition=row.Position>0?(int?)row.Position:null,orderState=current?row.Order:"unverified",
+            duplicateEpisode=current?(bool?)row.DuplicateEpisode:null,
+            membershipState=!current?"unverified":row.Actual<=0?"unassigned":row.Collection<=0?"assigned":
+                row.Actual==row.Collection?"target":"other",
+            receiptStage=row.Receipt.Length==0?null:NormalizeReceiptStage(row.Receipt),
+            state=Code(row),label=MembershipLabel(Code(row)),reason=Reason(row),
+            planReady=current&&row.PlanReady,planBlocker=current?row.Blocked:Reason(row)
+        }).ToArray();
+        var counts=cache.StateCounts;
+        var reasons=cache.ReasonCounts;
+        if(!current){
+            var outdated=EmptyAuditCounts();
+            outdated["unverified"]=cache.Rows.Length;
+            counts=outdated;
+            reasons=cache.Rows.Length==0?new Dictionary<string,int>():
+                new Dictionary<string,int>{{Reason(cache.Rows[0]),cache.Rows.Length}};
+        }
+        if(!ReferenceEquals(client?.Account,owner)||!ReferenceEquals(client.ObservedDirectory,directory))
+            return(false,"stale","账号或目录已变更，请重新读取。",Unavailable());
+        return(true,"ok",current?"已读取入集查漏缓存，未触发平台刷新。":"最近目录已过期或不完整，不能据此判断遗漏。",new{
+            source="live_desktop_memory",current,observedAt=cache.At,account=AccountSummary(owner),
+            directory=new{state=status,complete=current,capturedAt=directory.Captured,version=cache.Version,
+                videoCount=directory.Videos.Length,collectionCount=directory.Seasons.Length,pageCount=directory.Pages},
+            expected_version=current?cache.Version:null,
+            summary=new{totalVideos=cache.Rows.Length,publicUnassignedCount=current?(int?)cache.PublicUnassigned:null,
+                unmatchedPendingReceipts=cache.PendingOutsideDirectory,
+                stateCounts=counts,reasonCounts=reasons},
+            filter=new{collection_id=collection,aid,state,query},total=results.Length,offset=start,limit,has_more=start+page.Length<results.Length,items=page
+        });
     }
 
     static void RequirePagedReceiptArguments(JsonElement arguments, out int offset, out int limit, out long? collectionId)
@@ -219,13 +391,20 @@ public sealed partial class CreatorWorkspace
         };
     }
 
-    static object ReceiptRow(NativePost post, CreatorDirectory? directory, IReadOnlyDictionary<long, NativeReview> reviews)
+    static object ReceiptRow(NativePost post, CreatorDirectory? directory, IReadOnlyDictionary<long, NativeReview> reviews,
+        string? directoryState=null,ReviewHandoff.Observation? latest=null,MissingReceiptDiagnostic? missing=null)
     {
+        directoryState??=DirectoryState(directory);
         var view = NativeReceiptView.From(post, directory);
         var groups = directory?.Seasons.Where(x => x.Id == post.Collection).Take(2).ToArray() ?? [];
         var group = groups.Length == 1 ? groups[0] : null;
         var review = reviews.GetValueOrDefault(post.Aid);
         string reviewState = NormalizeReviewState(review);
+        var observed = directoryState=="current"&&post.Aid>0 ? directory?.Videos.FirstOrDefault(
+            v=>v.Aid==post.Aid&&v.Bvid==post.Bvid&&v.Title==post.Title):null;
+        var absent=post.Aid>0&&directoryState=="current"&&directory!=null&&
+            !directory.Videos.Any(v=>v.Aid==post.Aid||v.Bvid==post.Bvid)&&
+            !directory.Seasons.Any(g=>g.Members.Contains(post.Aid));
         bool inCollection = group is { Complete: true } && group.Count == group.Members.Length && group.Members.Contains(post.Aid);
         bool membershipKnown = group is { Complete: true } && group.Count == group.Members.Length;
         return new
@@ -233,15 +412,25 @@ public sealed partial class CreatorWorkspace
             collectionId = post.Collection, collectionTitle = SafeLabel(group?.Title, 1024),
             collectionState = CollectionState(group?.State),
             collectionDirectoryComplete = group is { Complete: true } && group.Count == group.Members.Length,
-            membershipState = !membershipKnown ? "unverified" : inCollection ? "member" : "not_member",
+            focusedRead=latest==null?null:new{latest.PlatformState,latest.CheckedAt,adopted=false},
+            platformState=observed?.State, statusLabel=observed==null?null:NativeCreator.StatusKey(observed),
+            membershipState = !membershipKnown || observed==null
+                ? "unverified" : inCollection ? "member" : "not_member",
             episode = post.Episode, title = SafeLabel(post.Title, 1024), aid = post.Aid > 0 ? post.Aid : (long?)null,
             bvid = post.Bvid.Length == 12 && post.Bvid.StartsWith("BV", StringComparison.Ordinal) && post.Bvid.All(char.IsAsciiLetterOrDigit) ? post.Bvid : null,
             localStage = NormalizeReceiptStage(post.Stage), onlineState = NormalizeOnlineState(view.Online),
-            updatedAt = post.Updated, directoryState = DirectoryState(directory),
+            absenceCheck=absent?missing:null,
+            updatedAt = post.Updated, directoryState,
             review = new
             {
                 state = reviewState, attempt = review?.Attempt, passed = review?.Passed, restricted = review?.Restricted,
-                canSubmitRevision = review?.CanSubmitRevision
+                canSubmitRevision = review?.CanSubmitRevision==true&&!NativeReview.SubmissionForbidden(review.Reason)&&
+                    (observed!=null||absent&&review.Reason==NativeReview.ConfirmedRemoval),
+                seriesSplitLevel=review?.SeriesRound?.Level,
+                seriesNextLevel=review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
+                hadPublicReceipt=review?.HadPublicReceipt, pendingEdit=review?.PendingEdit!=null,
+                editAccepted=review?.PendingEdit?.Accepted, renderAttached=review?.Output.Length>0,
+                editStage=review?.Edit?.Phase, publicationRestricted=NativeReview.SubmissionForbidden(review?.Reason)
             }
         };
     }
@@ -252,7 +441,14 @@ public sealed partial class CreatorWorkspace
     static string NormalizeReviewState(NativeReview? review)
     {
         if (review is null) return "none";
-        if (review.Passed) return "passed";
+        if (review.PendingEdit is {} pending) return pending.Accepted?"edit_accepted":"edit_unconfirmed";
+        if (review.Action==NativeReview.SexualHold)return "sexual_hold";
+        if (NativeReview.SubmissionForbidden(review.Reason))return "publication_restricted";
+        if (review.Restricted)return "traffic_affected";
+        if (review.Passed&&review.Action==NativeReview.Public) return "passed";
+        if (review is {SeriesRound:not null,Action:NativeReview.ReplacedAction})return "series_split_revision";
+        if (review.Action.StartsWith("分 P ",StringComparison.Ordinal)||review.Action.StartsWith("整部分 P ",StringComparison.Ordinal))
+            return "series_split_check";
         return review.Action switch
         {
             NativeReview.SexualHold => "sexual_hold",
@@ -260,6 +456,7 @@ public sealed partial class CreatorWorkspace
             NativeReview.Repair => "repair_due",
             NativeReview.First => "extension_1",
             NativeReview.Second => "extension_2",
+            "待回查" or "编辑已受理" => "awaiting_review",
             NativeReview.Final => "final_attempt",
             NativeReview.ReplacedAction => "replacement_ready",
             _ => "unknown"
@@ -268,14 +465,16 @@ public sealed partial class CreatorWorkspace
 
     static string NormalizeReceiptStage(string value) => value switch
     {
+        "已公开入集并核序" => "published_ordered", "提交待核" => "submission_pending",
         "已受理" => "accepted", "等待排序" => "awaiting_order", "入集待核" => "membership_check",
-        "排序待核" => "order_check", "已公开" => "published", "未提交，待复核" => "submission_uncertain",
+        "排序待核" => "order_check", "已公开" => "published", "未提交，待复核" => "pre_submit_interrupted",
         "传输中" => "transmitting", "已手动加入" => "manually_added", "手动移出待核" => "manual_removal_check",
         "已替换" => "replaced", "已取消" => "cancelled", _ => "other"
     };
 
     static string NormalizeOnlineState(string value) => value switch
     {
+        "尚未提交" => "not_submitted", "未提交，待复核" => "pre_submit_interrupted",
         "未确认受理" => "submission_uncertain", "等待回查" => "lookup_pending", "身份待核" => "identity_mismatch",
         "状态待核" => "status_unknown", "退回" => "returned", "锁定" => "locked", "仅自见" => "self_visible",
         "审核中" => "under_review", "转码中" => "transcoding", "处理中" => "processing",
@@ -293,6 +492,6 @@ public sealed partial class CreatorWorkspace
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;
         string clean = new string(value.Where(c => !char.IsControl(c)).Take(maximum).ToArray()).Trim();
-        return clean;
+        return clean.Length>0&&char.IsHighSurrogate(clean[^1])?clean[..^1]:clean;
     }
 }

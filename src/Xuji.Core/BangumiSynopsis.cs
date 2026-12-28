@@ -48,9 +48,15 @@ public static partial class BangumiSynopsis {
         if(episode==null)return await SeasonAsync(subject,ct).ConfigureAwait(false);
         // Only the production caller reuses the validated, one-day episode
         // cache. Explicit fresh reads keep their conflict/invalidation checks.
-        var cached=await PlotTranslationCache.ReadEpisodeAsync(subject,episode.Value,PlotTranslationCache.TranslateAsync,ct).ConfigureAwait(false);
-        if(cached.Length>0)return cached;
-        return await TrackingCalendar.Synopsis(null,subject,episode,ct).ConfigureAwait(false);
+        var prior=PlotTranslationCache.VerifiedSource(subject,episode.Value);
+        if(ChineseMachineTranslation.IsChinese(prior))return CheckedEpisodeText(prior);
+        var secondary=await Store.CachedAniChOverview(subject,episode.Value,ct).ConfigureAwait(false);
+        if(prior.Length>0){
+            if(secondary.Length>0)return secondary;
+            var cached=await PlotTranslationCache.ReadEpisodeAsync(subject,episode.Value,PlotTranslationCache.TranslateAsync,ct).ConfigureAwait(false);
+            if(cached.Length>0)return cached;
+        }
+        return await TrackingCalendar.EpisodeWithFallback(subject,episode.Value,secondary,ct).ConfigureAwait(false);
     }
 
     internal static async Task PrefetchEpisodeAsync(int subject,int episode,CancellationToken ct){
@@ -99,7 +105,7 @@ public static partial class TrackingCalendar {
             System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.GatewayTimeout}};
 
     static async Task<string> ReadEpisode(HttpClient client,int subject,int episode,CancellationToken ct,
-        Func<string,CancellationToken,Task<string>>? translate){
+        Func<string,CancellationToken,Task<string>>? translate,string secondary){
         bool observed=false;
         bool validated=false;
         try{
@@ -110,7 +116,7 @@ public static partial class TrackingCalendar {
                 HashSet<int> episodes=[];
                 List<(int Ep,int Id,int Sort,string Source)> nearby=[];
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                timeout.CancelAfter(TimeSpan.FromSeconds(secondary.Length==0?18:2));
                 try{
                     await Read(client,subject,timeout.Token,(ep,row)=>{
                         observed=true;
@@ -134,6 +140,7 @@ public static partial class TrackingCalendar {
                 }catch(Exception ex)when(!ct.IsCancellationRequested&&(InterruptedSynopsis(ex)||UnavailableSynopsis(ex))){
                     // A partial page may already contradict the old binding.
                     if(!observed&&translate!=null){
+                        if(secondary.Length>0)return secondary;
                         string cached=await PlotTranslationCache.ReadEpisodeAsync(subject,episode,translate,ct).ConfigureAwait(false);
                         ct.ThrowIfCancellationRequested();
                         if(cached!="")return cached;
@@ -145,7 +152,7 @@ public static partial class TrackingCalendar {
                 ct.ThrowIfCancellationRequested();
                 if(!match.HasValue){
                     if(translate!=null)PlotTranslationCache.ReplaceEpisodes(subject,episode,nearby,ids);
-                    return "";
+                    return secondary;
                 }
                 var row=match.Value;
                 if(translate==null)return await BangumiSynopsis.SelectEpisodeAsync(row,null,ct).ConfigureAwait(false);
@@ -157,6 +164,7 @@ public static partial class TrackingCalendar {
                     input.Chinese.Length>0?input.Chinese:input.Foreign));
                 PlotTranslationCache.ReplaceEpisodes(subject,episode,nearby,ids);
                 validated=true;
+                if(input.Chinese==""&&secondary.Length>0)return secondary;
                 var text=await BangumiSynopsis.SelectEpisodeAsync(row,translate,ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 return text;
@@ -170,8 +178,11 @@ public static partial class TrackingCalendar {
     internal static Task<string> Synopsis(HttpClient? client,int subject,int? episode,CancellationToken ct)=>
         Synopsis(client??Client,subject,episode,ct,client==null?PlotTranslationCache.TranslateAsync:null);
 
+    internal static Task<string> EpisodeWithFallback(int subject,int episode,string secondary,CancellationToken ct)=>
+        Synopsis(Client,subject,episode,ct,PlotTranslationCache.TranslateAsync,secondary);
+
     internal static async Task<string> Synopsis(HttpClient client,int subject,int? episode,CancellationToken ct,
-        Func<string,CancellationToken,Task<string>>? translate){
+        Func<string,CancellationToken,Task<string>>? translate,string secondary=""){
         ct.ThrowIfCancellationRequested();
         if(subject<=0||episode is <=0)return "";
         bool production=translate!=null;
@@ -190,7 +201,8 @@ public static partial class TrackingCalendar {
             }
             // ep is relative to this subject. sort can span seasons, and neither array
             // order nor the order in which videos were published identifies an episode.
-            return await ReadEpisode(client,subject,episode.Value,ct,translate).ConfigureAwait(false);
+            return await ReadEpisode(client,subject,episode.Value,ct,translate,
+                production?Store.CleanAniChOverview(secondary):"").ConfigureAwait(false);
         }catch(EpisodeSynopsisException ex){
             ct.ThrowIfCancellationRequested();
             if(!production)return "";

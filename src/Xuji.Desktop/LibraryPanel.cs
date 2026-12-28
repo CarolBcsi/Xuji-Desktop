@@ -36,6 +36,18 @@ public partial class MainWindow {
     }
     Dictionary<string,int> librarySubjects=[];
     void RefreshLibrary(Store store){
+        if(LibrarySubject.Binding==null){
+            Shows.RowHeight=double.NaN;
+            Shows.MinRowHeight=36;
+            Shows.Columns[1].Width=new DataGridLength(1.04,DataGridLengthUnitType.Star);
+            foreach(var i in new[]{1,2,5}){
+                var column=(DataGridTextColumn)Shows.Columns[i];
+                var readable=new Style(typeof(TextBlock),column.ElementStyle);
+                readable.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
+                readable.Setters.Add(new Setter(MaxHeightProperty,42d));
+                column.ElementStyle=readable;
+            }
+        }
         var flags=store.LibraryFlags();
         var subjects=store.BangumiOwners().ToDictionary(x=>x.Value,x=>x.Key);
         bool changed=LibrarySubject.Binding==null||subjects.Count!=librarySubjects.Count||
@@ -52,6 +64,19 @@ public partial class MainWindow {
         int mapped=rows.Count(x=>subjects.ContainsKey(x.Id));
         LibrarySummary.Text=$"当前显示 {rows.Length} 部   ·   已关联 Bangumi {mapped} 部   ·   待关联 {rows.Length-mapped} 部";
         if(!changed&&Shows.ItemsSource is ShowRow[] old && old.SequenceEqual(rows))return;
+        // Display fallback only. Commands and edits must keep the original record.
+        var needsNames=rows.Any(x=>!WorkNames.IsName(x.Site,x.Id,subjects.GetValueOrDefault(x.Id),x.Season));
+        var names=needsNames?WorkNames.Read(store):WorkNames.Empty;
+        string Title(ShowRow row)=>WorkNames.IsName(row.Site,row.Id,subjects.GetValueOrDefault(row.Id),row.Season)?
+            row.Site:names.ForShow(row.Id);
+        ((DataGridTextColumn)Shows.Columns[1]).Binding=new System.Windows.Data.Binding{
+            Converter=new SourceUi.Display<ShowRow>(Title),Mode=System.Windows.Data.BindingMode.OneWay};
+        // Do not lose an actual name override, an alias or a collection ID
+        // when a filter changes. Identical names need only one visible column.
+        void Show(int i,bool yes)=>Shows.Columns[i].Visibility=yes||rows.Length==0?Visibility.Visible:Visibility.Collapsed;
+        Show(2,rows.Any(x=>WorkNames.HasText(x.Local)&&!string.Equals(x.Local,Title(x),StringComparison.Ordinal)));
+        Show(3,rows.Any(x=>WorkNames.HasText(x.Season)));
+        Show(5,rows.Any(x=>WorkNames.HasText(x.DisplayAliases)));
         var ids=Shows.SelectedItems.Cast<ShowRow>().Select(x=>x.Id).ToHashSet();
         Shows.ItemsSource=rows;
         foreach(var row in rows.Where(x=>ids.Contains(x.Id)))Shows.SelectedItems.Add(row);
@@ -64,13 +89,21 @@ public partial class MainWindow {
     }
     void EditLibrary(ShowRow row){
         if(Archived.IsChecked==true){Status.Text="请先切回活动名单或恢复条目";return;}
-        var panel=new StackPanel{Margin=new Thickness(20)};
-        var dialog=new Window{Owner=this,Title="编辑名称与合集绑定",Width=480,SizeToContent=SizeToContent.Height,Content=panel,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var dialog=LibraryEditor(row,librarySubjects.GetValueOrDefault(row.Id));dialog.Owner=this;
+        if(dialog.ShowDialog()==true){Status.Text="已保存本地名单";Refresh();}
+    }
+    internal static Window LibraryEditor(ShowRow row,int subject){
+        var root=new DockPanel{Margin=new Thickness(20)};
+        var panel=new StackPanel();
+        var dialog=new Window{Title="编辑名称与合集绑定",Width=480,Height=435,MinWidth=350,MinHeight=310,
+            Content=root,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        SourceUi.Dialog(dialog);
         TextBox Field(string caption,string value){
-            panel.Children.Add(new TextBlock{Text=caption,Margin=new Thickness(0,8,0,3)});
-            var box=new TextBox{Text=value,Padding=new Thickness(6)};panel.Children.Add(box);return box;
+            panel.Children.Add(new TextBlock{Text=caption,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,3)});
+            var box=new TextBox{Text=value,Padding=new Thickness(6)};
+            box.SetBinding(ToolTipProperty,new System.Windows.Data.Binding(nameof(TextBox.Text)){Source=box});
+            panel.Children.Add(box);return box;
         }
-        var subject=librarySubjects.GetValueOrDefault(row.Id);
         var heading=new TextBlock{Text=subject>0?$"Bangumi 条目  {subject}":"待关联 Bangumi 条目",FontSize=17,FontWeight=FontWeights.SemiBold};
         heading.ToolTip="本机编号 "+row.Id+" · 仅用于兼容原有文件及历史记录";
         panel.Children.Add(heading);
@@ -78,7 +111,9 @@ public partial class MainWindow {
         var aliases=Field("追加别名（用分号分隔；旧名称自动保留）","");
         var season=Field("B 站合集 ID（可选）",row.Season);
         var save=new Button{Content="保存",IsDefault=true,Padding=new Thickness(8),Margin=new Thickness(0,16,0,0)};
-        panel.Children.Add(save);
+        DockPanel.SetDock(save,Dock.Bottom);root.Children.Add(save);
+        root.Children.Add(new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        SourceUi.Primary(save);
         save.Click+=(_,_)=>{
             try{
                 using var db=new Store(RuntimePaths.Database);
@@ -91,7 +126,7 @@ public partial class MainWindow {
                 dialog.DialogResult=true;
             }catch(Exception ex){MessageBox.Show(dialog,ex.Message,"未保存");}
         };
-        if(dialog.ShowDialog()==true){Status.Text="已保存本地名单";Refresh();}
+        return dialog;
     }
     void ArchiveShow(object sender,RoutedEventArgs e){
         if(Shows.SelectedItems.Count!=1){Status.Text="请选择一部番剧";return;}

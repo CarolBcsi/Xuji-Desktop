@@ -8,6 +8,7 @@ namespace Xuji.Desktop;
 
 public sealed class RouteInboxWindow:Window {
     readonly SourceRoute[] selection;
+    readonly string workName="未匹配番名";
     readonly TextBox folder=new(){Name="RouteFolder",IsReadOnly=true};
     readonly TextBox tail=new(){Name="RouteTail",IsReadOnly=true};
     readonly Button chooseFolder=new(){Name="RouteChooseFolder",Content="选择投递目录"};
@@ -27,7 +28,9 @@ public sealed class RouteInboxWindow:Window {
         Width=930;Height=610;MinWidth=660;MinHeight=480;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var root=new DockPanel{Margin=new Thickness(16)};
-        var title=new TextBlock{FontSize=18,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,6)};
+        var title=new TextBlock{FontSize=18,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,6),
+            TextTrimming=TextTrimming.CharacterEllipsis};
+        title.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=title});
         var help=new TextBlock{Text="仅等待下表指定文件，不联网、不下载。请将测试副本复制完成后，再按本地集号改成表中完整文件名。停止离线队列会使未交接的等待失效。",
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)};
         var head=new StackPanel{Children={title,help}};
@@ -36,6 +39,7 @@ public sealed class RouteInboxWindow:Window {
         foreach(var (pick,path) in new[]{(chooseFolder,folder),(chooseTail,tail)}){
             pick.MinWidth=118;pick.Padding=new Thickness(8,4,8,4);pick.Margin=new Thickness(0,0,8,0);
             path.VerticalContentAlignment=VerticalAlignment.Center;
+            path.SetBinding(ToolTipProperty,new Binding(nameof(TextBox.Text)){Source=path});
             path.TextChanged+=(_,_)=>{consent.IsChecked=bind.IsChecked=false;Controls();};
             foot.Children.Add(new DockPanel{Margin=new Thickness(0,8,0,0),Children={pick,path}});
         }
@@ -48,9 +52,16 @@ public sealed class RouteInboxWindow:Window {
         DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         var grid=new DataGrid{Name="RouteRows",IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=false,
             HeadersVisibility=DataGridHeadersVisibility.Column,CanUserSortColumns=false,SelectionMode=DataGridSelectionMode.Single};
+        var labels=new Style(typeof(TextBlock));
+        labels.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
+        labels.Setters.Add(new Setter(ToolTipProperty,new Binding(nameof(TextBlock.Text)){RelativeSource=RelativeSource.Self}));
+        labels.Setters.Add(new Setter(MarginProperty,new Thickness(5,0,5,0)));
+        labels.Setters.Add(new Setter(VerticalAlignmentProperty,VerticalAlignment.Center));
         foreach(var (caption,key,width) in new[]{("本地集","Episode",65),("上游集","Upstream",65),("番名","Title",158),
             ("来源","Provider",128),("线路","Line",108),("预期文件名","Filename",268)}){
-            grid.Columns.Add(new DataGridTextColumn{Header=caption,Binding=new Binding(key),Width=width});
+            grid.Columns.Add(new DataGridTextColumn{Header=caption,Binding=new Binding(key),ElementStyle=labels,
+                Width=new DataGridLength(width,DataGridLengthUnitType.Star),MinWidth=key switch{
+                    "Episode" or "Upstream"=>64,"Title"=>108,"Filename"=>150,_=>75}});
         }
         grid.ItemsSource=selection.Select(r=>new{
             r.Episode,Upstream=r.Original==0?"—":r.Original.ToString(),r.Title,r.Provider,
@@ -74,9 +85,11 @@ public sealed class RouteInboxWindow:Window {
             status.Text="请返回选择同一番季的 1 至 200 个不同集号。";return;
         }
         var first=selection[0];
-        title.Text=$"{first.Show} · 第 {first.Season} 季 · 共 {selection.Length} 集";
+        title.Text=$"第 {first.Season} 季 · 共 {selection.Length} 集 · {first.Title}";
         try{
             using var db=new Store(RuntimePaths.Database);
+            workName=WorkNames.Read(db).ForShow(first.Show,first.Title);
+            title.Text=$"第 {first.Season} 季 · 共 {selection.Length} 集 · {workName}";
             var state=db.Control();
             generation=state.Generation;
             eligible=state.Intent=="simulation"&&db.Dispatch().Receive;
@@ -114,7 +127,7 @@ public sealed class RouteInboxWindow:Window {
         var root=folder.Text;var ending=tail.Text;
         bool simulate=bind.IsEnabled&&bind.IsChecked==true;
         var action=simulate?"出片后允许本机模拟投稿":"仅接收和出片，不投稿";
-        var prompt=$"{selection[0].Show} · 第 {selection[0].Season} 季，共 {selection.Length} 集\n目录：{root}\n尾段：{ending}\n{action}。确认登记这批等待？";
+        var prompt=$"{workName} · 第 {selection[0].Season} 季，共 {selection.Length} 集\n目录：{root}\n尾段：{ending}\n{action}。确认登记这批等待？";
         if(MessageBox.Show(this,prompt,"确认离线收件",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         busy=true;Controls();status.Text="正在核对尾段、来源和接收条件…";
         try{

@@ -15,7 +15,7 @@ internal sealed class TrackingDifferenceWindow : Window {
     readonly TextBox detail=new(){Name="CompareDetails",IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
         Padding=new Thickness(10),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MinHeight=82};
     readonly DataGrid table=new(){Name="CompareRows",IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,
-        HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Single,RowHeight=34,
+        HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Single,MinRowHeight=34,
         GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,EnableRowVirtualization=true};
     readonly Button choose=Button("选择素材目录…"),refresh=Button("刷新本地快照"),inspect=Button("核对全名单"),
         receive=Button("缺集下载并出片"),cancel=Button("取消");
@@ -71,14 +71,28 @@ internal sealed class TrackingDifferenceWindow : Window {
             ("排期至今","Calendar",83),("站点缺号","Missing",96),("仅排期","PlanOnly",80),("更新状态","Status",186),
             ("权限","Permission",145),("核对时间","Checked",115)}){
             var style=new Style(typeof(TextBlock));
+            style.Setters.Add(new Setter(MarginProperty,new Thickness(5,2,4,2)));
+            if(key is "Name" or "Status" or "PlanOnly" or "Missing"){
+                style.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
+                style.Setters.Add(new Setter(MaxHeightProperty,key=="Name"?61d:42d));
+            }
             style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(key)));
             style.Setters.Add(new Setter(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center));
             style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
             table.Columns.Add(new DataGridTextColumn{Header=label,Width=width,Binding=new Binding(key){Mode=BindingMode.OneWay},ElementStyle=style});
         }
         table.FrozenColumnCount=1;
-        table.SelectionChanged+=(_,_)=>detail.Text=table.SelectedItem is WatchDifference row?
-            $"{row.Name}　{row.Status}　｜　站点列出、本机未见：{row.Missing}　｜　仅排期：{row.PlanOnly}\n{row.Detail}":"无匹配条目";
+        table.SizeChanged+=(_,e)=>{if(e.WidthChanged)FitColumns(table.ItemsSource as WatchDifference[]??[]);};
+        table.SelectionChanged+=(_,_)=>{
+            if(table.SelectedItem is not WatchDifference row){detail.Text="无匹配条目";return;}
+            string Field(string label,string value)=>WorkNames.HasText(value)?"　"+label+" "+value:"";
+            var detailText=row.Detail.Replace("本机已有：—　站点已列：—　缺集含简中标记：—\n","",StringComparison.Ordinal);
+            detail.Text=row.Name+(row.Season>0?$"　第 {row.Season} 季":"")+
+                (row.TotalEpisodes is int count?row.TotalEstimated?$"　约 {count} 话（来源推定）":$"　共 {count} 话":"")+
+                Field("Bangumi",row.SubjectLabel)+"　"+row.Permission+"　"+row.Status+Field("核对",row.Checked)+"\n"+
+                (Field("本地",row.Local)+Field("来源",row.Sites)+Field("排期",row.Calendar)+Field("缺集",row.Missing)+
+                    Field("仅排期",row.PlanOnly)).TrimStart()+(WorkNames.HasText(detailText)?"\n"+detailText:"");
+        };
         term.TextChanged+=(_,_)=>Filter();filter.SelectionChanged+=(_,_)=>Filter();
         choose.Click+=async(_,_)=>{
             if(pending!=null)return;
@@ -97,6 +111,31 @@ internal sealed class TrackingDifferenceWindow : Window {
         inspect.IsEnabled=receive.IsEnabled=cancel.IsEnabled=false;
     }
 
+    void FitColumns(WatchDifference[] list){
+        int[] minimum=[208,106,43,65,58,82,94,89,173,145,115];
+        bool[] show=[true,true,true,true,true,true,true,true,true,true,true];
+        if(list.Length>0){
+            show[2]=list.Any(x=>x.Season>0);
+            show[3]=list.Any(x=>WorkNames.HasText(x.Local));
+            show[4]=list.Any(x=>WorkNames.HasText(x.Sites));
+            show[5]=list.Any(x=>WorkNames.HasText(x.Calendar));
+            show[6]=list.Any(x=>WorkNames.HasText(x.Missing));
+            show[7]=list.Any(x=>WorkNames.HasText(x.PlanOnly));
+            show[10]=list.Any(x=>WorkNames.HasText(x.Checked));
+        }
+        int width=Enumerable.Range(0,show.Length).Where(i=>show[i]).Sum(i=>minimum[i]);
+        foreach(int optional in new[]{9,10,1,2,5,7}){
+            if(width+25<=table.ActualWidth)break;
+            if(show[optional]){show[optional]=false;width-=minimum[optional];}
+        }
+        var remaining=Math.Max(0,table.ActualWidth-25-width);
+        for(int i=0;i<show.Length;i++){
+            var col=table.Columns[i];
+            col.Visibility=show[i]?Visibility.Visible:Visibility.Collapsed;
+            col.MinWidth=minimum[i];
+            col.Width=minimum[i]+(i==0?remaining*.65:i==8?remaining*.35:0);
+        }
+    }
     void Filter(){
         string? last=(table.SelectedItem as WatchDifference)?.Id;
         string key=term.Text.Trim();
@@ -106,6 +145,7 @@ internal sealed class TrackingDifferenceWindow : Window {
                 1=>x.Missing!="—",2=>x.PlanOnly!="—",3=>x.Subject==0,4=>x.Checked=="—",
                 5=>x.Permission.Contains("下载"),6=>x.Permission.Contains("投稿"),_=>true
             })).ToArray();
+        FitColumns(list);
         table.ItemsSource=list;
         table.SelectedItem=list.FirstOrDefault(x=>x.Id==last)??list.FirstOrDefault();
         if(list.Length==0)detail.Text="无匹配条目";
@@ -140,6 +180,10 @@ internal sealed class TrackingDifferenceWindow : Window {
                 if(online)await db.InspectTrackedAsync(progress,ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 var values=db.TrackingComparison(root,ct);
+                if(values.Any(x=>!WorkNames.IsName(x.Name,x.Id,x.Subject))){
+                    var names=WorkNames.Read(db);
+                    values=values.Select(x=>WorkNames.IsName(x.Name,x.Id,x.Subject)?x:x with{Name=names.ForShow(x.Id)}).ToArray();
+                }
                 var allowed=db.Shows().Where(s=>s.Tracking&&s.Download).Select(s=>s.Id).ToHashSet();
                 var missing=values.Where(x=>allowed.Contains(x.Id)&&x.Missing.Any(char.IsDigit)).ToArray();
                 return (root,values,hasMissing:missing.Length>0,fresh:missing.Any(x=>x.FreshLocal),ready:db.Control().Intent=="stopped");

@@ -129,13 +129,40 @@ internal static class Program {
         Check(!replay.Ok&&replay.State=="stale","old revision cannot repeat a stop");
         using(var db=new Store(RuntimePaths.Database))Check(db.Control()==("stopped",before.Generation+1),"rejected replay cannot advance generation");
 
-        using(var worker=new WorkerFixture()){
+        await ShutdownGuardChecks(window);
+        await StorageReadFailureCheck(window);
+        if(!stopOnly)await ReplyHookChecks(window);
+        // An identity mismatch can restore the shell, which loads its own
+        // command server. Run these checks after the isolated reply server.
+        await UntrustedWorkerChecks(window);
+        if(stopOnly)return;
+        await ShutdownObservationChecks();
+        await ShutdownProcessCheck();
+    }
+
+    static async Task UntrustedWorkerChecks(MainWindow window){
+        // A mutex and a pipe in this test process are deliberately NOT the
+        // bound Worker executable. FlowDesktopCheck covers the positive case.
+        using(var mutex=new Mutex(false,"Local\\"+RuntimePaths.Pipe(RuntimePaths.Database)))
+        using(var server=new NamedPipeServerStream(RuntimePaths.Pipe(RuntimePaths.Database),PipeDirection.InOut,1,
+                  PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly))
+        using(var cancel=new CancellationTokenSource()){
+            var connection=server.WaitForConnectionAsync(cancel.Token);
             var info=Snapshot(await Call(window,"get_desktop_info",new{}));
+            long generation=info.GetProperty("control").GetProperty("generation").GetInt64();
             Check(info.GetProperty("work").GetProperty("worker").GetProperty("running").GetBoolean(),"info observes isolated worker mutex");
             var result=await Call(window,"stop_all_work",Guard(info));
-            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-            Check(worker.Command=="shutdown:"+(before.Generation+2),"stop forwards the final generation to native worker shutdown");
-            Check(result.Ok&&Snapshot(result).GetProperty("completed").GetBoolean(),"stop confirms isolated worker mutex removal before completion");
+            cancel.Cancel();
+            try{await connection.WaitAsync(TimeSpan.FromSeconds(2));}
+            catch(OperationCanceledException)when(cancel.IsCancellationRequested){}
+            Check(connection.IsCanceled&&!server.IsConnected,"stop rejects an unbound pipe before connecting or sending shutdown");
+            var snapshot=Snapshot(result);
+            Check(result.Ok&&result.State=="needs_recheck"&&!snapshot.GetProperty("completed").GetBoolean()&&
+                !snapshot.GetProperty("stopBoundaryComplete").GetBoolean()&&
+                snapshot.GetProperty("desktop").GetProperty("work").GetProperty("worker").GetProperty("running").GetBoolean(),
+                "a matching pipe name cannot establish Worker identity or prove shutdown");
+            using var db=new Store(RuntimePaths.Database);
+            Check(db.Control()==("stopped",generation+1),"unbound Worker rejection still persists one native stop");
         }
         using(var mutex=new Mutex(false,"Local\\"+RuntimePaths.Pipe(RuntimePaths.Database))){
             var info=Snapshot(await Call(window,"get_desktop_info",new{}));
@@ -149,12 +176,9 @@ internal static class Program {
         using(var reopened=new Store(RuntimePaths.Database))
             Check(reopened.Control().Intent=="stopped","new store connection reads the durable stopped state");
 
-        await ShutdownGuardChecks(window);
-        await StorageReadFailureCheck(window);
-        if(stopOnly)return;
-        await ReplyHookChecks(window);
-        await ShutdownObservationChecks();
-        await ShutdownProcessCheck();
+        var final=Snapshot(await Call(window,"get_desktop_info",new{}));
+        Check(!final.GetProperty("work").GetProperty("worker").GetProperty("running").GetBoolean(),
+            "later observation sees the isolated mutex release");
     }
 
     static async Task StorageReadFailureCheck(MainWindow window){
@@ -322,24 +346,4 @@ internal static class Program {
         Check(!timeout.Completed&&timeout.State=="timeout"&&watch.Elapsed<TimeSpan.FromSeconds(11),"live process observation times out without killing or claiming exit");
     }
 
-    sealed class WorkerFixture:IDisposable {
-        readonly Mutex mutex=new(false,"Local\\"+RuntimePaths.Pipe(RuntimePaths.Database));
-        readonly CancellationTokenSource stop=new(TimeSpan.FromSeconds(8));
-        internal Task Completion{get;}
-        internal string? Command{get;private set;}
-        internal WorkerFixture(){Completion=Run();}
-        async Task Run(){
-            using var server=new NamedPipeServerStream(RuntimePaths.Pipe(RuntimePaths.Database),PipeDirection.InOut,1,
-                PipeTransmissionMode.Byte,PipeOptions.Asynchronous);
-            try{
-                await server.WaitForConnectionAsync(stop.Token);
-                using var reader=new StreamReader(server,leaveOpen:true);
-                using var writer=new StreamWriter(server,leaveOpen:true){AutoFlush=true};
-                Command=await reader.ReadLineAsync(stop.Token);
-                await writer.WriteLineAsync("后台正在退出");
-                await Task.Delay(60,stop.Token);
-            }finally{mutex.Dispose();}
-        }
-        public void Dispose(){stop.Cancel();mutex.Dispose();stop.Dispose();}
-    }
 }

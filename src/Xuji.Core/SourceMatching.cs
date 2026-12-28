@@ -36,7 +36,9 @@ public static class SourceMatching
         try
         {
             var cleaned = text.Normalize(NormalizationForm.FormKC).Trim();
-            return Simplify(cleaned).ToUpperInvariant();
+            // The same transliterated name may arrive with the CJK hyphenation
+            // point (U+2027) on Bangumi and a middle dot on the platform.
+            return Simplify(cleaned.Replace('‧','·')).ToUpperInvariant();
         }
         catch (ArgumentException) { return ""; }
     }

@@ -91,11 +91,14 @@ public sealed partial class CreatorWorkspace {
             if(closed)return "工作台已关闭";
             if(waitingForFlow)return "正在核对启动条件";
             if(running!=null){
+                if(splitRendering.Length>0)return splitRendering;
+                if(splitUploading.Length>0)return splitUploading+(bar.IsIndeterminate?"":$" · 总进度 {bar.Value:P0}")+ParallelReviewLabel;
                 if(autoState=="transferring"&&!bar.IsIndeterminate)return
                     (bar.Value>=1?"文件已传完 · 正在核对投稿":$"正在上传 · {bar.Value:P0}")+ParallelReviewLabel;
                 return step.Stage;
             }
-            if(CreatorProfile.Paused)return "平台要求暂停";
+            if(CreatorProfile.Paused)return "已暂停自动操作";
+            if(VerificationPending)return VerificationLabel;
             if(reconnectAt is {} readAt)return $"{readAt.ToLocalTime():HH:mm:ss} 自动"+(reconnectUid>0?"核对目录":"核验本机登录");
             if(autoState=="held")return $"已暂停 · {step.Stage}";
             if(CurrentUid==0)return "待登录";
@@ -110,6 +113,7 @@ public sealed partial class CreatorWorkspace {
             if(quickHandoff)return "接续排片 · 审核单独回查"+ParallelReviewLabel;
             if(nextAfterReceipt is {} due)return $"等待回查回执 · {due.ToLocalTime():HH:mm:ss}"+ParallelReviewLabel;
             if(ParallelReviewRunning)return "正在准备修订成片"+ParallelReviewLabel;
+            if(parallelSeries!=null)return "分 P "+ParallelSeriesLabel;
             if(CurrentDirectory==null)return "等待完整同步";
             if(slot!=null)return "等待可投成片";
             if(autoState=="cancelled")return "自动流程已停止";
@@ -118,7 +122,7 @@ public sealed partial class CreatorWorkspace {
     }
     internal bool ContinuousRunning=>slot is {Continuous:true};
     internal string ActiveFlowLabel=>slot is {Continuous:true} grant?
-        $"Bangumi 全流程 · {grant.Count} 部 · 已受理 {grant.Accepted} 条 · "+
+        $"Bangumi 全流程 · {ScopeLabel(grant)} · 已受理 {grant.Accepted} 条 · "+
         (queue.Priority switch{PriorityMode.Repairs=>"补档优先",PriorityMode.Gaps=>"缺口优先",_=>"常规顺序"}):"";
     readonly Button flow=Button("启动 Bangumi 全流程…");
     readonly Button reviewBindings=Button("核对待关联名单…");
@@ -185,10 +189,21 @@ public sealed partial class CreatorWorkspace {
         return Reply(false,"blocked",string.IsNullOrWhiteSpace(flowHint.Text)?"启动请求未能进入工作台。":flowHint.Text);
     }
     async Task StartRequestedWorkflow(){
-        if(!startRequested||startRequestScheduled||closed||ContinuousRunning||waitingForFlow||
+        if(!startRequested||startRequestScheduled||closed||ContinuousRunning||waitingForFlow||reconnectAt!=null||VerificationPending||
             slot is not null||running is not null)return;
-        if(client?.Account is null||client.Directory is null||IsSyncing||rights.SelectedIndex!=0||CreatorProfile.Paused){
+        if(client?.Account is null||IsSyncing||rights.SelectedIndex!=0||CreatorProfile.Paused){
             Controls();
+            return;
+        }
+        // A shell/MCP start can arrive while the saved login has been restored
+        // but its creator directory has not been read yet. Previously this
+        // branch only refreshed controls, leaving the request permanently
+        // pending while rendering continued. Sync the existing account here,
+        // then consume the same request without requiring another click.
+        if(client.Directory is null){
+            startRequestScheduled=true;
+            try{await Run(ReadOnlySync);}
+            finally{startRequestScheduled=false;Controls();}
             return;
         }
         startRequestScheduled=true;
@@ -199,7 +214,7 @@ public sealed partial class CreatorWorkspace {
         finally{startRequestScheduled=false;Controls();}
     }
     void ScheduleRequestedWorkflow(){
-        if(!startRequested||closed||startRequestScheduled)return;
+        if(!startRequested||closed||startRequestScheduled||reconnectAt!=null||VerificationPending)return;
         _=Dispatcher.InvokeAsync(StartRequestedWorkflow);
     }
     void AddFlow(DockPanel panel){
@@ -223,7 +238,8 @@ public sealed partial class CreatorWorkspace {
             await StartFlow();
         };
     }
-    async Task StartFlow(bool bypassConfirmation=false){
+    Task StartFlow(bool bypassConfirmation=false)=>BeginVerifiedFlow(bypassConfirmation,null);
+    async Task BeginVerifiedFlow(bool bypassConfirmation,InterruptedFlow? resume){
         if(flowOwner is not {} desktop||closed||running!=null||controlling||slot!=null||waitingForFlow||
             client?.Account is not {} account||client.Directory==null||CreatorProfile.Paused||rights.SelectedIndex!=0)return;
         startRequested=false;
@@ -238,9 +254,10 @@ public sealed partial class CreatorWorkspace {
                 throw new InvalidOperationException($"当前已暂停{string.Join("和",blocked)}。请先在主窗解除暂停，再重新确认启动全流程。");
             desktop.CheckPreparation(db);
             var approved=NativeAutoSlot.Preview(db,account.Uid);
-            if(approved.Count==0&&paused.Any(p=>p.Scope=="show"))
+            var episodes=NativeAutoSlot.PreviewSingleSplits(db,account.Uid);
+            if(approved.Count==0&&episodes.Count==0&&paused.Any(p=>p.Scope=="show"))
                 throw new InvalidOperationException("当前没有可投稿作品。请在主窗核对已暂停的作品和追踪、下载、投稿开关，解除暂停后重新确认。");
-            if(approved.Count==0)throw new InvalidOperationException("当前没有已绑定 Bangumi 且追踪、下载、投稿全开的作品。");
+            if(approved.Count==0&&episodes.Count==0)throw new InvalidOperationException("当前没有已绑定 Bangumi 且追踪、下载、投稿全开的作品。");
             int pending=approved.Count(x=>x.Collection=="");
             var shows=db.Shows().Where(x=>!Store.IsOfflineSample(x)).ToList();
             int unbound=shows.Count(x=>x.Tracking&&x.Download&&x.Upload&&db.BangumiFor(x.Id)==null);
@@ -258,30 +275,42 @@ public sealed partial class CreatorWorkspace {
             int intake=shows.Count(s=>s.Tracking&&s.Download&&db.BangumiFor(s.Id)>0);
             var names=shows.ToDictionary(s=>s.Id,s=>s.Site);
             bool Current()=>waitingForFlow&&!closed&&client?.Account==account&&!CreatorProfile.Paused&&
-                rights.SelectedIndex==0&&running==null&&slot==null;
+                rights.SelectedIndex==0&&running==null&&slot==null&&
+                (resume==null||!resumeRevoked&&db.Control()==("simulation",resume.Generation)&&db.Dispatch().Mode==WorkMode.Prepare);
             bool allowCleanup=false;
+            bool allowResume=false;
+            string Scope()=>InterruptedFlow.Fingerprint(account.Uid,category,queue.SelectedPreferences,approved,episodes,missing);
+            if(resume!=null&&(!Equals(tid.SelectedItem,category)||!resume.Matches(db.Control(),Scope(),DateTimeOffset.UtcNow)))
+                throw new InvalidOperationException("上次接续许可已过期，或队列、帐号、分区及名单有变化。请核对后重新启动。");
             if(!bypassConfirmation){
                 var request=new FlowStartWindow($"{account.Name}（{account.Uid}） · {category.Label}",intake,approved.Count,
                     pending,unbound,RecoveryNotice(missing),account.Uid>0&&client.Account==account&&!CreatorProfile.Paused,
-                    approved.Select(a=>$"{names.GetValueOrDefault(a.Show,a.Show)}  ·  Bangumi {a.Subject}").Order().ToArray(),
-                    queue.SelectedPreferences.Description){
+                    episodes.Select(a=>$"{names.GetValueOrDefault(a.Show,"待核作品")} · 仅第 {a.Episode} 集分 P，其余集仍停投").Order()
+                        .Concat(approved.Select(a=>$"{names.GetValueOrDefault(a.Show,"待核作品")}  ·  Bangumi {a.Subject}").Order()).ToArray(),
+                    queue.SelectedPreferences.Description,episodes.Count){
                         Owner=desktop};
                 if(request.ShowDialog()!=true||!Current()||client?.Directory!=snapshot)return;
                 allowCleanup=request.AllowCleanup;
+                allowResume=request.AllowResume;
             }
             flowHint.Text="正在启动本机准备队列，尚未投稿…";
             await desktop.StartFlowPreparation(Current);
             flowAttached=true;
             if(!Current())throw new InvalidOperationException("本次全流程启动已取消。");
             var permit=NativeAutoSlot.Arm(db,account.Uid,category,true,DateTimeOffset.UtcNow,true,allowCleanup);
-            if(!approved.SetEquals(permit.Approved))throw new InvalidOperationException("名单或合集有变化，请重新核对。");
+            if(!approved.SetEquals(permit.Approved)||!episodes.SetEquals(permit.ApprovedSingleSplits))throw new InvalidOperationException("名单或合集有变化，请重新核对。");
+            if(resume!=null&&(!Current()||!resume.Matches(db.Control(),Scope(),DateTimeOffset.UtcNow)||!Equals(tid.SelectedItem,category)||client?.Directory!=snapshot))
+                throw new InvalidOperationException("接续期间投稿范围发生变化，已停止。");
+            if(allowResume&&remember.IsChecked==true&&CreatorProfile.Exists)
+                profile.SaveInterruptedFlow(new(db.Control().Generation,DateTimeOffset.UtcNow,Scope()));
+            if(resume!=null)rememberNote.Text="已核对上次中断的任务并接续。一次性许可已用完，自动删除保持关闭。";
             slot=permit;queue.Scope=permit;
             cleanupGrant=permit;
             AllowRecovery(snapshot,missing);
             followBeforeFlow=follow.IsChecked==true;
             follow.Content="本次全流程自动回查、入集并按集号排序";
             follow.IsChecked=true;
-            automaticHint.Text=$"全流程运行中 · {permit.Count} 部 · 正在核对账号、回执与本次合集。";
+            automaticHint.Text=$"全流程运行中 · {ScopeLabel(permit)} · 正在核对账号、回执与本次合集。";
             localScan.Start();
         }catch(Exception ex){
             if(!waitingForFlow&&autoState=="cancelled"){ReleaseFlow();return;}

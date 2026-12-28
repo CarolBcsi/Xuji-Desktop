@@ -28,7 +28,7 @@ static partial class Program {
             }
             if(uri.AbsolutePath=="/mock/episode.mp4"){
                 Assert(uri.Host=="fixture.bilivideo.com","sink");
-                if(uri.Query.StartsWith("?uploads&"))return Answer(new{upload_id="mock"});
+                if(uri.Query.StartsWith("?uploads=&output=json&"))return Answer(new{upload_id="mock"});
                 if(request.Method==HttpMethod.Put){
                     Assert(request.Content?.Headers.ContentLength==long.Parse(query["size"]!),"streamed part declares exact length");
                     byte[] payload=await request.Content!.ReadAsByteArrayAsync(ct);

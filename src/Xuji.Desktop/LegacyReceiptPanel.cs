@@ -37,8 +37,13 @@ internal sealed class LegacyReceiptPanel:UserControl {
         foreach(var (label,field,width) in new[]{("状态","Status",94),("投稿标题","Title",280),("核对结果","Check",170),
             ("素材线索","Evidence",150),("旧成片","Render",152),("集号","Episode",58),("原合集","Collection",104),
             ("AID","Aid",148),("BVID","Bvid",130),("番名","Show",215)}){
-            grid.Columns.Add(new DataGridTextColumn{Header=label,Width=width,Binding=new Binding(field){Mode=BindingMode.OneWay}});
+            grid.Columns.Add(new DataGridTextColumn{Header=label,Width=width,ElementStyle=CreatorLabels.Cell(),Binding=new Binding(field){Mode=BindingMode.OneWay}});
         }
+        CreatorTableLayout.Fit<LegacyReceiptRow>(grid,
+            [(92,0),(-4,0),(144,0),(150,0),(-2,810),(54,730),(106,1400),(144,1550),(140,1250),(-3,1030)],
+            (i,r)=>i switch{4=>CreatorTableLayout.Meaningful(r.Render),5=>r.Episode>0,6=>r.Collection>0,
+                7=>r.Aid>0,8=>CreatorTableLayout.Meaningful(r.Bvid),9=>CreatorTableLayout.Meaningful(r.Show),_=>true});
+        CreatorLabels.CopyDetails<LegacyReceiptRow>(grid,"复制旧回执与稿件编号",x=>detail.Text);
         root.Children.Add(CreatorVisual.Table(grid,"当前没有可显示的旧回执"));Content=root;
         status.Foreground=CreatorVisual.Muted;status.FontSize=13;
         detail.Visibility=Visibility.Collapsed;
@@ -98,7 +103,9 @@ internal sealed class LegacyReceiptPanel:UserControl {
     }
     void Describe(){
         detail.Text=grid.SelectedItem is LegacyReceiptRow x?
-            $"{x.Title} · {x.Status} · {x.Check} · {x.Bvid} · av{x.Aid}\n{x.Reason}\n{x.Render} · {x.Evidence}\n"+
+            $"{x.Title} · {x.Status} · {x.Check} · {x.Bvid} · av{x.Aid}\n"+
+            string.Join(" · ",new[]{x.Show,x.Episode>0?$"第 {x.Episode} 集":"",x.Collection>0?$"原合集 {x.Collection}":"",x.Reason}
+                .Where(CreatorTableLayout.Meaningful))+$"\n{x.Render} · {x.Evidence}\n"+
             string.Join("\n",x.Candidates):"";
     }
     void Export(){

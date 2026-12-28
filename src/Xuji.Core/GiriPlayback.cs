@@ -109,10 +109,12 @@ public sealed partial class Store {
         if(ManualFolders(folder) is {} folders){
             var owner=ShelfShow(route.Show,route.Season);
             var plan=new PublicVodShelf.Plan(folders,route.Show,target.Subject,route.Season,route.Episode,ManualName(owner),target);
-            return await plan.Acquire(Download,Guard,ct,encoder).ConfigureAwait(false);
+            return await plan.Acquire(Download,Guard,ct,encoder,p=>InspectManualPlayback(p,encoder,route.Source,target.Line,route.Title,route.Episode,ct,progress)).ConfigureAwait(false);
         }
         string parent=ShelfFiles.Folder(folder);
         string path=await Download(Path.Combine(parent,$"{route.Source}-S{route.Season:D2}E{route.Episode:D3}")).ConfigureAwait(false);
+        Guard();
+        await InspectManualPlayback(path,encoder,route.Source,target.Line,route.Title,route.Episode,ct,progress).ConfigureAwait(false);
         Guard();
         return EpisodeFile.Publish(path,parent,EpisodeFile.Name(route.Title,route.Season,route.Episode,route.Provider,target.Line));
     }

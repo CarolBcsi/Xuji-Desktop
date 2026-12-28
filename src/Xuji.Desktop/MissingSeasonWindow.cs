@@ -26,6 +26,10 @@ internal sealed class MissingSeasonWindow:Window {
         info.Foreground=CreatorVisual.Muted;
         DockPanel.SetDock(info,Dock.Top);layout.Children.Add(info);
         var choose=new ComboBox{DisplayMemberPath=nameof(MissingSeasonPlan.Label),ItemsSource=rows,Margin=new Thickness(0,0,0,12)};
+        choose.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("SelectedItem.Label"){Source=choose});
+        var choiceStyle=new Style(typeof(ComboBoxItem),choose.TryFindResource(typeof(ComboBoxItem)) as Style);
+        choiceStyle.Setters.Add(new Setter(ToolTipProperty,new System.Windows.Data.Binding(nameof(MissingSeasonPlan.Label))));
+        choose.ItemContainerStyle=choiceStyle;
         DockPanel.SetDock(choose,Dock.Top);layout.Children.Add(choose);
         var button=new Button{Content="确认恢复所选合集…",IsEnabled=false,Padding=new Thickness(12,7,12,7),
             Margin=new Thickness(0,10,0,0),HorizontalAlignment=HorizontalAlignment.Right};

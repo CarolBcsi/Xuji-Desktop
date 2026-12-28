@@ -10,6 +10,10 @@ internal sealed record LiveEpisodeLine(int Episode,string Air,string Source,stri
     string Online,string Member,string Note,bool HasRaw,bool HasOutput,bool Joined,bool Gap,bool Review);
 internal sealed record LiveEpisodeShow(string Key,string Title,int Subject,int Season,string Permissions,string Collection,
     string LastCheck,LiveEpisodeLine[] Rows,string SearchTerms){
+    public int? UpdatedThrough {get;init;}
+    public int? TotalEpisodes {get;init;}
+    public bool TotalEstimated {get;init;}
+    public int? SourceLatest {get;init;}
     public string Label=>Title+(Subject>0?$"   ·   {Subject}":"   ·   未关联");
     internal bool Matches(string query)=>query.StartsWith('#')?Subject>0&&Subject.ToString()==query[1..]:
         Subject>0&&Subject.ToString().Contains(query,StringComparison.Ordinal)||SearchTerms.Contains(query,StringComparison.OrdinalIgnoreCase);
@@ -17,7 +21,8 @@ internal sealed record LiveEpisodeShow(string Key,string Title,int Subject,int S
 internal sealed record LiveEpisodeBook(LiveEpisodeShow[] Shows,string Account,string Files,DateTimeOffset? Expires);
 
 public sealed partial class Store {
-    sealed record EpisodeOwner(ShowRow Row,int Subject,int Season,TrackProof? Proof,NativeAlias.Names Names,bool Unique,BangumiEntry? Entry);
+    sealed record EpisodeOwner(ShowRow Row,int Subject,int Season,TrackProof? Proof,NativeAlias.Names Names,bool Unique,
+        BangumiEntry? Entry,EpisodeCoverage Coverage);
     sealed record LiveVideo(DirectoryVideo Video,int Number,string Name,long Group,int Position);
     sealed record LiveDownload(string Provider,string Source,long Size);
 
@@ -34,7 +39,7 @@ public sealed partial class Store {
         ReadHome(()=>{
             all=Shows().Where(x=>!IsOfflineSample(x)).ToArray();
             var flags=LibraryFlags();
-            var aliases=NativeAlias.Index(this);
+            var aliases=NativeAlias.Index(this,directory);
             var ids=BoundSubjects();
             var entries=BangumiEntries().ToDictionary(x=>x.Id);
             var collections=all.ToLookup(x=>x.Season);
@@ -50,7 +55,8 @@ public sealed partial class Store {
                 if(subject<=0||season<=0||proof==null||proof.Subject!=subject||proof.Season!=season||
                    proof.Title!=row.Site||proof.At>now||proof.Air==null||proof.Sites==null)proof=null;
                 owners.Add(new(row,subject,season,proof,new NativeAlias.Names(row.Site,aliases.GetValueOrDefault(row.Season)??[]),
-                    row.Season!=""&&collections[row.Season].Count()==1,entries.GetValueOrDefault(subject)));
+                    row.Season!=""&&collections[row.Season].Count()==1,entries.GetValueOrDefault(subject),
+                    EpisodeProgress(row,season,subject,proof,now)));
             }
             var current=owners.ToDictionary(x=>x.Row.Id);
             if(MigrationTable("watch_play")){
@@ -143,7 +149,17 @@ public sealed partial class Store {
             bool uncertain=related.Any(x=>x.Number<=0||!owner.Names.Exact(x.Name));
             var matched=related.Where(v=>v.Number>0).ToLookup(v=>v.Number);
             var dates=(owner.Proof?.Air??[]).ToLookup(x=>x.Episode);
-            var sources=(owner.Proof?.Sites??[]).SelectMany(s=>(s.Numbers??[]).Select(ep=>(ep,s.Provider))).ToLookup(x=>x.ep,x=>x.Provider);
+            var sourceRows=(owner.Proof?.Sites??[]).Where(s=>s!=null)
+                .SelectMany(s=>(s.Selected is {Length:>0}?s.Selected:s.Numbers??[]).Select(ep=>(ep,s.Provider)))
+                .Concat(owner.Coverage.Mikan.Select(ep=>(ep,Provider:"蜜柑目录")))
+                .Concat(owner.Coverage.Animeko.SelectMany(x=>x.Episodes.Select(ep=>(ep,x.Provider))));
+            if(owner.Proof!=null){
+                var available=owner.Coverage.Available.ToHashSet();
+                sourceRows=sourceRows.Concat((owner.Proof.Recent??[]).Where(s=>s!=null)
+                    .SelectMany(s=>(s.Selected??[]).Where(available.Contains).Select(ep=>(ep,Provider:s.Provider+" · 上次核实"))));
+            }
+            var sources=sourceRows.ToLookup(x=>x.ep,x=>x.Provider);
+            var due=owner.Coverage.Aired.Concat(owner.Coverage.Available).ToHashSet();
             var numbers=dates.Select(g=>g.Key).Concat(sources.Select(g=>g.Key)).Concat(matched.Select(g=>g.Key))
                 .Concat(receipts.Keys).Concat(raw.Keys.Concat(cuts.Keys).Concat(downloads.Keys).Concat(jobs.Keys)
                     .Where(k=>k.Item1==id).Select(k=>k.Item2)).Where(n=>n is >0 and <=99999).Distinct().Order();
@@ -178,9 +194,8 @@ public sealed partial class Store {
                 string online=directory==null?"待同步":!valid?"待核":duplicate?$"同集 {candidates.Length} 稿":badIdentity?"标题待核":
                     hit==null?"未见":hit.Video.State switch{
                         0=>NativeReview.TrafficAffected(0,hit.Video.Reason)?"公开限流":"已公开",
-                        -2=>"退回",-4=>"锁定",-50=>"仅自见",-30=>"审核中",-60=>"转码中",-6=>"处理中",_=>"状态待核"};
-                bool gap=valid&&!uncertain&&hit==null&&!duplicate&&received==null&&
-                    (aired||listed.Length>0&&day.Length==0);
+                        -2=>"退回",-4=>"锁定",-50=>"仅自见",-30 or -1=>"审核中",-60=>"转码中",-6=>"处理中",_=>"状态待核"};
+                bool gap=valid&&!uncertain&&hit==null&&!duplicate&&received==null&&due.Contains(ep);
                 bool review=duplicate||badIdentity||mismatch||uncertain||online is "退回" or "锁定" or "仅自见" or "公开限流" or "状态待核"||
                     hit!=null&&!joined||download!=null&&!same||owner.Subject<=0||owner.Season<=0||directory!=null&&!valid;
                 string note=duplicate?"同集多稿，待选择":mismatch?"回执与目录待核":badIdentity?"标题待核":
@@ -194,7 +209,10 @@ public sealed partial class Store {
             var title=owner.Entry is {} bgm?(bgm.Chinese!=""?bgm.Chinese:bgm.Name):row.Site;
             var terms=$"{title}\n{owner.Entry?.Name}\n{row.Site}\n{row.Local}\n{row.DisplayAliases}";
             result.Add(new(id,title,owner.Subject,owner.Season,row.Upload?"追踪 · 下载 · 投稿":row.Download?"追踪 · 下载":"仅追踪",
-                collection,owner.Proof?.At.ToLocalTime().ToString("MM-dd HH:mm")??"待更新",rows.ToArray(),terms));
+                collection,owner.Proof?.At.ToLocalTime().ToString("MM-dd HH:mm")??"待更新",rows.ToArray(),terms){
+                UpdatedThrough=owner.Coverage.UpdatedThrough,SourceLatest=owner.Coverage.SourceLatest,TotalEpisodes=owner.Coverage.TotalEpisodes,
+                TotalEstimated=owner.Coverage.TotalEstimated
+            });
         }
         return new(result.OrderByDescending(x=>x.Rows.Any(r=>r.HasOutput||r.Receipt!="—")).ThenByDescending(x=>x.Rows.Length>0)
             .ThenBy(x=>x.Title,StringComparer.CurrentCulture).ToArray(),account,string.Join(" · ",files),directory?.Captured.AddMinutes(40));

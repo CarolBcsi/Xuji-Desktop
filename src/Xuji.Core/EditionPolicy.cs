@@ -16,6 +16,7 @@ public sealed record EditionRule(string Mode,bool Exclude,long Revision){
 
 public sealed partial class Store {
     static readonly EditionRule DefaultEdition=new("不限",false,0);
+    internal bool CaptionAllowed(string show,int season,EditionMark mark)=>CurrentEdition(show,season).Accepts(mark);
     EditionRule CurrentEdition(string show,int season){
         if(!MigrationTable("edition_rule"))return DefaultEdition;
         using var revision=Cmd("SELECT coalesce(max(id),0) FROM events WHERE kind='EDITION_RULE' AND substr(detail,1,length($0))=$0",show+" S"+season+" · ");

@@ -9,7 +9,7 @@ namespace Xuji.Desktop;
 internal sealed class ExistingOrderPanel:UserControl {
     readonly TextBlock summary=new(){Margin=new(4),TextWrapping=TextWrapping.Wrap};
     readonly TextBox search=new(){Width=175,Margin=new(4),Padding=new(5),ToolTip="检索番名、合集号、稿件标题或 BVID"};
-    readonly ComboBox filter=new(){ItemsSource=new[]{"全部","乱序","重复集号","待核","已升序","空合集"},SelectedIndex=0,Margin=new(4),Padding=new(5)};
+    readonly ComboBox filter=new(){ItemsSource=new[]{"全部","乱序","重复集号","待核","已升序","空合集","分 P 重叠","分 P 待核"},SelectedIndex=0,Margin=new(4),Padding=new(5)};
     readonly Button repair=new(){Content="核实并调整选中合集…",IsEnabled=false,Padding=new(8,4,8,4),Margin=new(4)};
     readonly DataGrid list=new(){IsReadOnly=true,AutoGenerateColumns=false,SelectionMode=DataGridSelectionMode.Single,RowHeight=35};
     readonly TextBox detail=new(){IsReadOnly=true,Height=140,Margin=new(4),TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
@@ -43,8 +43,13 @@ internal sealed class ExistingOrderPanel:UserControl {
         }
         foreach(var (label,key,width) in new[]{("合集","Season",220),("集号","Episode",55),("位置","Position",56),
             ("标题","Title",286),("BVID","Bvid",140),("状态","Status",90),("AID","Aid",144),("合集号","Collection",106),("保护原因","Block",160)})
-            duplicateList.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(key){Mode=BindingMode.OneWay},Width=width});
-        layout.Children.Add(CreatorVisual.Table(duplicateList,"当前没有重复集号"));
+            duplicateList.Columns.Add(new DataGridTextColumn{Header=label,ElementStyle=CreatorLabels.Cell(),Binding=new Binding(key){Mode=BindingMode.OneWay},Width=width});
+        CreatorTableLayout.Fit<ExistingDuplicate>(duplicateList,
+            [(-3,0),(54,0),(56,0),(-4,0),(142,790),(94,0),(144,1160),(104,1320),(-3,980)],
+            (i,r)=>i!=8||CreatorTableLayout.Meaningful(r.Block));
+        CreatorLabels.CopyDetails<ExistingDuplicate>(duplicateList,"复制成员与核对信息",r=>
+            $"{r.Season} · 第 {r.Episode} 集\n{r.Label}\n{r.Reason}\n合集 {r.Collection} · {r.Block}");
+        layout.Children.Add(CreatorVisual.Table(duplicateList,"暂无可按重复集号处理的成员"));
         hint.FontSize=13;hint.Foreground=CreatorVisual.Muted;
         duplicateList.SelectionChanged+=(_,_)=>ClearChoice();
         keep.Click+=(_,_)=>{
@@ -65,6 +70,21 @@ internal sealed class ExistingOrderPanel:UserControl {
         };
         return layout;
     }
+    internal static Window RemovalDialog(string text,int count){
+        var dialog=new Window{Title="仅从合集移出 · 保留视频稿件",Width=780,Height=465,
+            MinWidth=410,MinHeight=265,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        CreatorVisual.WindowStyle(dialog);
+        var cancel=new Button{Content="取消",IsDefault=true,IsCancel=true,Margin=new(6),Padding=new(12,6,12,6)};
+        var approve=new Button{Content=$"确认从合集移出 {count} 条",Margin=new(6),Padding=new(12,6,12,6)};
+        CreatorVisual.SetAction(approve,true);
+        approve.Click+=(_,_)=>dialog.DialogResult=true;
+        cancel.Click+=(_,_)=>dialog.DialogResult=false;
+        var actions=new WrapPanel{Children={cancel,approve}};
+        DockPanel.SetDock(actions,Dock.Bottom);
+        dialog.Content=new DockPanel{Margin=new(12),Children={actions,new TextBox{IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
+            Text=text,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}}};
+        return dialog;
+    }
     internal async Task<string> SubmitAsync(NativeCreator client,string database,CancellationToken ct){
         if(snapshot==null||draft is not {} choice||duplicateList.SelectedItem is not ExistingDuplicate item||item!=choice.Keep)
             throw new InvalidDataException("请重新选择保留项并预览移出清单。");
@@ -72,16 +92,8 @@ internal sealed class ExistingOrderPanel:UserControl {
             return await client.SubmitSeasonChoice(database,snapshot,choice,text=>{
                 ct.ThrowIfCancellationRequested();
                 if(!ReferenceEquals(snapshot,client.Directory)||!ReferenceEquals(choice,draft))return false;
-                var dialog=new Window{Owner=Window.GetWindow(this),Title="仅从合集移出 · 保留视频稿件",Width=780,Height=465,WindowStartupLocation=WindowStartupLocation.CenterOwner};
-                CreatorVisual.WindowStyle(dialog);
-                var cancel=new Button{Content="取消",IsDefault=true,IsCancel=true,Margin=new(6),Padding=new(12,6,12,6)};
-                var approve=new Button{Content=$"确认从合集移出 {choice.Remove.Length} 条",Margin=new(6),Padding=new(12,6,12,6)};
-                CreatorVisual.SetAction(approve,true);
-                approve.Click+=(_,_)=>dialog.DialogResult=true;
-                cancel.Click+=(_,_)=>dialog.DialogResult=false;
-                var actions=new WrapPanel{Children={cancel,approve}};
-                DockPanel.SetDock(actions,Dock.Bottom);
-                dialog.Content=new DockPanel{Margin=new(12),Children={actions,new TextBox{IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Text=text,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}}};
+                var dialog=RemovalDialog(text,choice.Remove.Length);
+                dialog.Owner=Window.GetWindow(this);
                 using var reg=ct.Register(()=>Dispatcher.InvokeAsync(()=>{if(dialog.IsVisible)dialog.Close();}));
                 return dialog.ShowDialog()==true&&ReferenceEquals(choice,draft)&&ReferenceEquals(snapshot,client.Directory);
             },ct);
@@ -95,7 +107,16 @@ internal sealed class ExistingOrderPanel:UserControl {
             layout.Children.Add(element);
         }
         foreach(var (label,key,width) in new[]{("判定","Status",90),("合集","Title",245),("平台集序","Current",235),("建议集序","Desired",235),("保护原因","Protection",215),("合集号","Id",110)})
-            list.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(key){Mode=BindingMode.OneWay},Width=width});
+            list.Columns.Add(new DataGridTextColumn{Header=label,ElementStyle=CreatorLabels.Cell(),Binding=new Binding(key){Mode=BindingMode.OneWay},Width=width});
+        ((DataGridTextColumn)list.Columns[3]).Binding=CreatorLabels.Display<ExistingOrderRow>(r=>
+            r.Status=="已升序"&&r.Current==r.Desired?"无需调整":r.Desired);
+        list.Columns[3].SortMemberPath="Desired";
+        CreatorTableLayout.Fit<ExistingOrderRow>(list,
+            [(90,0),(-4,0),(-3,0),(-3,1),(-3,870),(116,1250)],
+            (i,r)=>i switch{3=>r.Current!=r.Desired&&CreatorTableLayout.Meaningful(r.Desired),
+                4=>CreatorTableLayout.Meaningful(r.Protection),_=>true});
+        CreatorLabels.CopyDetails<ExistingOrderRow>(list,"复制合集和成员顺序",r=>
+            $"{r.Title} · 合集 {r.Id} · {r.Status}\n平台集序 {r.Current}\n建议集序 {r.Desired}\n"+string.Join("\n",r.Entries));
         layout.Children.Add(CreatorVisual.Table(list,"暂无可核对顺序的合集"));
         summary.FontSize=13;summary.Foreground=CreatorVisual.Muted;
         duplicateTab.Content=DuplicateView();
@@ -107,7 +128,10 @@ internal sealed class ExistingOrderPanel:UserControl {
         list.SelectionChanged+=(_,_)=>{
             var row=list.SelectedItem as ExistingOrderRow;
             repair.IsEnabled=row?.CanRepair==true;
-            detail.Text=row==null?"":$"{row.Title}  ·  {row.Status}  {row.Protection}\n"+string.Join("\n",row.Entries);
+            detail.Text=row==null?"":$"{row.Title} · {row.Status} · 合集 {row.Id}"+
+                (CreatorTableLayout.Meaningful(row.Protection)?" · "+row.Protection:"")+"\n"+
+                (row.Current!=row.Desired&&CreatorTableLayout.Meaningful(row.Desired)?$"建议集序 {row.Desired}\n":"")+
+                string.Join("\n",row.Entries);
             detail.ScrollToHome();
         };
         filter.SelectionChanged+=(_,_)=>Refresh();
@@ -122,7 +146,7 @@ internal sealed class ExistingOrderPanel:UserControl {
         var q=search.Text.Trim();
         var selected=filter.SelectedItem as string;
         bool Match(ExistingOrderRow row)=>selected switch{
-            "全部"=>true,"待核"=>row.Status is "重复集号" or "成员待核" or "集号待核"||row.Protection!="",
+            "全部"=>true,"待核"=>row.Status is "重复集号" or "成员待核" or "集号待核"||row.Status!="分 P 重叠"&&row.Protection!="",
             _=>selected==row.Status
         };
         list.ItemsSource=rows.Where(x=>Match(x)&&(q==""||x.Title.Contains(q,StringComparison.OrdinalIgnoreCase)||
@@ -133,7 +157,7 @@ internal sealed class ExistingOrderPanel:UserControl {
             detail.Text=snapshot==null?"请先同步账号。":rows.Length==0?"当前没有可核序的合集。":"没有符合当前筛选的合集。";
         }
     }
-    internal void SetData(CreatorDirectory? data,Store? db){
+    internal void SetData(CreatorDirectory? data,Store? db,long uid=0,NativeDetail[]? details=null){
         snapshot=data;rows=[];
         duplicateList.ItemsSource=null;duplicateTab.Header="重复集号";ClearChoice();
         summary.Text="同步本人稿件与合集后，按平台返回的成员顺序检查。缺集不重排。";
@@ -141,10 +165,13 @@ internal sealed class ExistingOrderPanel:UserControl {
             try{
                 rows=ExistingOrder.Audit(data,db);
                 var duplicates=ExistingDuplicates.List(data);
+                var outlines=ExistingPartOutline.Project(data,uid,details??[],rows,ref duplicates);
                 duplicateList.ItemsSource=duplicates;
-                if(duplicates.Length==0)preview.Text="当前未发现重复集号。";
+                if(duplicates.Length==0)preview.Text=outlines>0?
+                    "没有可按重复集号移出的成员。请在「顺序与成员」中查看分 P 明细，相关稿件仅供查看。":"当前未发现重复集号。";
                 duplicateTab.Header=$"重复集号 · {duplicates.Select(x=>(x.Collection,x.Episode)).Distinct().Count()} 组 / {duplicates.Length} 条";
-                summary.Text=$"合集 {rows.Length} · 已升序 {rows.Count(x=>x.Status=="已升序")} · 乱序 {rows.Count(x=>x.Status=="乱序")} · 可核实调整 {rows.Count(x=>x.CanRepair)} · 缺集不重排";
+                summary.Text=$"合集 {rows.Length} · 已升序 {rows.Count(x=>x.Status=="已升序")} · 乱序 {rows.Count(x=>x.Status=="乱序")} · 可核实调整 {rows.Count(x=>x.CanRepair)}"+
+                    (outlines>0?$" · 分 P 重叠 {rows.Count(x=>x.Status=="分 P 重叠")} · 分 P 待核 {rows.Count(x=>x.Status=="分 P 待核")}":"")+" · 缺集不重排";
             }catch(Exception ex)when(ex is not OutOfMemoryException){summary.Text="目录或番库未能完整核实，已停止核序。";}
         }
         Refresh();

@@ -24,10 +24,12 @@ public sealed class InboxPanel:UserControl {
     public void Preselect(EpisodePick pick)=>ticket=pick;
     static DataGrid Table(string name)=>new(){Name=name,IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,
         HeadersVisibility=DataGridHeadersVisibility.Column,MinHeight=75,Background=Brushes.White,SelectionUnit=DataGridSelectionUnit.FullRow};
+    WorkNames names=WorkNames.Empty;
     static void Columns(DataGrid table,params (string Label,string Key,int Size)[] cols){
         foreach(var (label,key,width) in cols)table.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(key),
+            ElementStyle=SourceUi.ReadableCell(),
             Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width),
-            MinWidth=width==0?160:Math.Max(48,label.Length*15+18)});
+            MinWidth=key is "Gap.Id" or "Title"?155:key=="Filename"?155:width==0?160:Math.Max(48,label.Length*15+18)});
     }
     public InboxPanel(){
         NameScope.SetNameScope(this,new NameScope());foreach(var e in new FrameworkElement[]{available,history,status})RegisterName(e.Name,e);
@@ -45,7 +47,9 @@ public sealed class InboxPanel:UserControl {
         Row(available,true);
         Row(new TextBlock{Text="后台收件记录  ·  全部停止后，未交接的等待失效。已交接任务请到「手动收件」核对。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,9,0,6)});
         history.SelectionMode=DataGridSelectionMode.Single;
-        Columns(history,("状态","Status",78),("收件文件","Filename",226),("说明","Note",0),("下次检查","Next",96),("处理","Action",125),("收件目录","Folder",375));
+        Columns(history,("状态","Status",78),("番名","Gap.Id",165),("集","Gap.Episode",52),("收件文件","Filename",226),("说明","Note",0),("下次检查","Next",96),("处理","Action",125),("收件目录","Folder",375));
+        ((DataGridTextColumn)history.Columns[1]).Binding=new Binding("Gap.Id"){Mode=BindingMode.OneWay,
+            Converter=new SourceUi.Display<string>(id=>names.ForShow(id))};
         Row(history,true);
         Content=grid;
         IsVisibleChanged+=(_,_)=>{
@@ -82,20 +86,21 @@ public sealed class InboxPanel:UserControl {
             if(all)available.ItemsSource=null;
             var rows=store.Inbox();
             var selected=(history.SelectedItem as InboxItem)?.Id;
-            if(!history.Items.OfType<InboxItem>().SequenceEqual(rows)){
+            var current=store.Control();
+            bool changed=!history.Items.OfType<InboxItem>().SequenceEqual(rows);
+            if(changed||all||generation!=current.Generation)names=WorkNames.Read(store);
+            if(changed){
                 history.ItemsSource=rows;
                 history.SelectedItem=rows.FirstOrDefault(x=>x.Id==selected);
-            }
-            var current=store.Control();
+            }else if(all&&rows.Count>0)history.Items.Refresh();
             if(ticket is {IsFull:true} full&&!store.IsFullIntakeCurrent(full)){
                 available.ItemsSource=null;status.Text="整部补全授权已失效，请返回“快照分集明细”重新预选。";Buttons();return;
             }
             if(!all&&generation==current.Generation)return;
             generation=current.Generation;
             var taken=rows.Where(x=>x.Status is "等待" or "复检").Select(x=>x.Gap).ToHashSet();
-            var names=store.Shows().ToDictionary(x=>x.Id,x=>x.Site);
             var options=store.DiscoveryQueue(DateTimeOffset.UtcNow).Where(g=>!taken.Contains(g))
-                .Select(g=>new Option(g,names.GetValueOrDefault(g.Id,g.Id))).ToList();
+                .Select(g=>new Option(g,names.ForShow(g.Id))).ToList();
             if(ticket is {} pick){
                 bind.IsChecked=false;
                 var t=pick.Stamp.Target;
@@ -133,7 +138,7 @@ public sealed class InboxPanel:UserControl {
         if(Store.InboxLayoutIssue(RuntimePaths.Database,root,tail) is {} issue){status.Text=issue;bind.IsChecked=false;return;}
         var mode=auto?"出片后将模拟投稿，不向平台提交":"仅接收和出片，不绑定投稿";
         if(fromEpisodes?.IsFull==true)mode+="；移除整部补全将取消尚未交接的整部收件单";
-        if(MessageBox.Show(owner,$"{gaps[0].Id} 第 {gaps[0].Season} 季，共 {gaps.Length} 集。\n目录：{root}\n尾段：{tail}\n{mode}。确认交给后台？",
+        if(MessageBox.Show(owner,$"{names.ForShow(gaps[0].Id)} 第 {gaps[0].Season} 季，共 {gaps.Length} 集。\n目录：{root}\n尾段：{tail}\n{mode}。确认交给后台？",
             "确认批量收件",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         try{
             busy=true;scan.IsEnabled=bind.IsEnabled=available.IsEnabled=false;Buttons();

@@ -54,7 +54,7 @@ public sealed class CreatorCutWindow:Window {
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         MediaSurface.Setup(this);
         MediaSurface.Highlight(run);MediaSurface.Highlight(use);
-        var page=new DockPanel{Margin=new Thickness(14)};
+        var page=new DockPanel{Margin=new Thickness(14),MaxWidth=1040,VerticalAlignment=VerticalAlignment.Center};
         var actions=new StackPanel{Margin=new Thickness(0,6,0,0)};
         DockPanel.SetDock(actions,Dock.Bottom);page.Children.Add(actions);
         page.Children.Add(new ScrollViewer{Content=fields,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,

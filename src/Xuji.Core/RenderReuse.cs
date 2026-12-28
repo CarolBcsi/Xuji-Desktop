@@ -90,9 +90,12 @@ public sealed partial class Store {
         using var source=File.OpenRead(job.Source);
         using var tail=File.OpenRead(job.Tail);
         using var output=OpenDelivery(job);
+        MediaInfo? programme=null;
         if(workspace!=null||!IsDiagnosticRender(job)){
             ProgrammeQuality.Require(proof.Media.Width,proof.Media.Height);
-            await ProgrammeQuality.RequireFileAsync(job.Source,job.Ffmpeg,token).ConfigureAwait(false);
+            var probe=Path.Combine(Path.GetDirectoryName(job.Ffmpeg)!,"ffprobe.exe");
+            programme=await new MediaEngine(job.Ffmpeg,probe).Probe(job.Source,token).ConfigureAwait(false);
+            ProgrammeQuality.Require(programme.Width,programme.Height);
             await ProgrammeQuality.RequireFileAsync(job.Output,job.Ffmpeg,token).ConfigureAwait(false);
         }
         async Task Match(FileStream stream,string expected,string name){
@@ -100,6 +103,7 @@ public sealed partial class Store {
                 throw new InvalidOperationException(name+"指纹与完成时不同，不能复用。");
         }
         await Match(source,job.SourceHash,"源文件").ConfigureAwait(false);
+        if(programme!=null)await ProgrammeAdGuard.RequirePinned(source,job.Ffmpeg,programme,job.SourceHash,token).ConfigureAwait(false);
         await Match(tail,job.TailHash,"尾段").ConfigureAwait(false);
         await Match(output,proof.OutputHash,"成片").ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

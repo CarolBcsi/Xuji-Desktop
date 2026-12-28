@@ -1,0 +1,112 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Xuji.Core;
+
+internal static partial class Program
+{
+    sealed class Unreadable : IProgrammeAdOcr
+    {
+        public ProgrammeAdLine[] Read(byte[] sample, int w, int h, CancellationToken ct) =>
+            throw new InvalidDataException("synthetic raw ocr private text https://never.invalid/trap");
+        public void Dispose() { }
+    }
+
+    sealed class WaitForCancel : IProgrammeAdOcr
+    {
+        public ProgrammeAdLine[] Read(byte[] sample, int w, int h, CancellationToken ct)
+        {
+            if (!ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(8))) throw new Exception("no timeout");
+            ct.ThrowIfCancellationRequested();
+            return [];
+        }
+        public void Dispose() { }
+    }
+
+    static async Task GuardChecks(string dir, (string File, MediaInfo Info) clip)
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(clip.File)));
+        Task<ProgrammeAdReport> With(Func<IProgrammeAdOcr> create, CancellationToken ct = default,
+            int budgetMs = 5000) => ProgrammeAd.ScanCoreAsync(clip.File, FFmpeg, clip.Info, ct, hash,
+                null, create, TimeSpan.FromMilliseconds(budgetMs));
+        var absent = await With(() => throw new NotSupportedException());
+        Require(absent.State == ProgrammeAdState.Unknown && absent.Samples == 0 && absent.Caption == "未知",
+            "无中文 OCR 返回未知");
+        var failure = await With(() => new Unreadable());
+        var text = JsonSerializer.Serialize(failure);
+        Require(failure.State == ProgrammeAdState.Unknown && !failure.Cached && !text.Contains("trap") &&
+            !text.Contains("private") && !text.Contains("never.invalid"), "OCR 异常不标为干净，不保存原文或异常内容");
+        var timeout = await With(() => new WaitForCancel(), budgetMs: 350);
+        Require(timeout.State == ProgrammeAdState.Unknown && timeout.Reason.Contains("超时")
+            && timeout.Elapsed.TotalSeconds < 7, "识别超时停止本次解码器并返回未知");
+        using var stop = new CancellationTokenSource(350);
+        bool cancelled = false;
+        try { await With(() => new WaitForCancel(), stop.Token); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { cancelled = true; }
+        Require(cancelled, "用户取消可打断解码/识别并释放并发名额");
+        var miss = await ProgrammeAd.ScanAsync(Path.Combine(dir,"missing.mp4"), FFmpeg, clip.Info, default);
+        Require(miss.State == ProgrammeAdState.Unknown && !miss.Cached, "缺失原片不判干净");
+        var broken = Path.Combine(dir, "broken.mp4");
+        await File.WriteAllTextAsync(broken, "not media");
+        var corruption = await ProgrammeAd.ScanAsync(broken, FFmpeg, clip.Info, default);
+        Require(corruption.State == ProgrammeAdState.Unknown && !corruption.Cached, "损坏视频不判干净");
+        var mismatch = await ProgrammeAd.ScanAsync(clip.File, FFmpeg, clip.Info with { Duration = clip.Info.Duration + 90 }, default);
+        Require(mismatch.State == ProgrammeAdState.Unknown, "解码提前结束不假报完整覆盖");
+        var fresh = await Scan(clip, hash);
+        var cached = await Scan(clip, hash);
+        Require(!fresh.Cached && cached.Cached && fresh.State == cached.State && cached.Hits.SequenceEqual(fresh.Hits),
+            "成功结果按文件摘要与实物信息命中，失败重试不沿用未知");
+        if (cached.Hits.Length > 0)
+        {
+            cached.Hits[0] = new(0,"edited","not a report");
+            var repeat = await Scan(clip, hash);
+            Require(repeat.Hits.SequenceEqual(fresh.Hits), "调用方不能污染共享识别结果");
+        }
+        File.SetLastWriteTimeUtc(clip.File, File.GetLastWriteTimeUtc(clip.File).AddSeconds(1));
+        var changed = await Scan(clip, hash);
+        Require(!changed.Cached, "同路径素材更新后失效");
+        var report = JsonSerializer.Serialize(changed);
+        Require(!report.Contains("新葡京") && !report.Contains("TEST.INVALID") &&
+            !report.Contains(clip.File) && !report.Contains(hash), "报告中无网址、原片路径、OCR 原文与文件指纹");
+    }
+
+    static void CueChecks()
+    {
+        var nowhere = ProgrammeAd.Confidence.None;
+        var clear = ProgrammeAd.Confidence.Clear;
+        string[] acceptable = [ "我昨晚在赌场赢了很多钱", "我在澳门赌场注册了", "不要相信网络博彩注册送现金",
+            "反诈提醒：切勿扫码下载领取红包", "赌博有害健康", "字幕組 WWW.TEST.INVALID",
+            "大家都知道赌博有风险", "下一集进入澳门新葡京", "为了上学注册一个新账号", "广告之后马上回来",
+            "本节目由中国电视台播出", "You can watch the show at WWW.TEST.INVALID" ];
+        Require(acceptable.All(line => ProgrammeAd.Classify(ProgrammeAd.Simplify(line)).Level == nowhere),
+            "正常对白、戒赌公益提示、字幕和普通网址不触发拦截");
+        var promo = ProgrammeAd.Measure([new("體育博彩", 10, 10, 128, 30), new("立即註冊", 12, 36, 130, 60)]);
+        Require(promo.Level == clear, "相邻繁体营销行可组成证据");
+        var unrelated = ProgrammeAd.Measure([new("體育博彩", 10, 10, 128, 30), new("立即註冊", 650, 460, 930, 490)]);
+        Require(unrelated.Level == nowhere, "画面角落与底部或另一侧不串联成证据");
+        var weak = ProgrammeAd.Classify(ProgrammeAd.Simplify("新葡京会员专区"));
+        Require(ProgrammeAd.Summarize([weak, weak], default).State == ProgrammeAdState.Suspected, "重复弱线索仅标可疑");
+        var link = ProgrammeAd.Classify(ProgrammeAd.Simplify("TEST.INVALID 扫码下载"));
+        Require(ProgrammeAd.Summarize([link], default).State == ProgrammeAdState.Suspected &&
+            ProgrammeAd.Summarize([link, link], default).State == ProgrammeAdState.Detected,
+            "二维码下载邀约与网址需连续画面印证");
+        Require(ProgrammeAd.Summarize([link, weak, link], default).State == ProgrammeAdState.Suspected,
+            "不连续的邀约线索不能升级为确证");
+        var mixed = ProgrammeAd.Summarize([weak, default, weak, promo, default, weak], default);
+        Require(mixed.State == ProgrammeAdState.Detected && mixed.Hits[0].Seconds == 9 &&
+            mixed.Hits[0].Reason == promo.Reason && mixed.Hits[1].Seconds == 0,
+            "早先的弱线索不会抢占黑名单或记录中的首次确认时间");
+        var mostlyWeak = Enumerable.Range(0, 40).Select(i => i%2==0 ? weak : default).Append(promo).ToArray();
+        Require(ProgrammeAd.Summarize(mostlyWeak, default).Hits is { Length:16 } capped && capped[0].Seconds == 120,
+            "可疑线索超过上限仍优先保留确证时间");
+        Require(ProgrammeAd.Summarize([], default).State == ProgrammeAdState.Unknown,
+            "未取得采样时保留未知");
+        var cap = new ProgrammeAd.Captions();
+        for (int i = 0; i < 12; i++)
+            cap.Read(i*3, [new("禁止转载本站专用", 360, 480, 600, 516),
+                new("我们真的该出发了", 0, 480, 210, 516),
+                new("你今天怎么这么早", 324, 20, 612, 58)]);
+        var lines = new List<string>();
+        cap.Emit((_, s) => lines.Add(s));
+        Require(lines.Count == 0, "固定水印、顶部和角落文字不能判字幕");
+    }
+}

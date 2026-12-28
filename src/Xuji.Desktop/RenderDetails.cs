@@ -119,7 +119,8 @@ public sealed class RenderDetails : Window {
         var heading=Label($"渲染任务 #{job.Id}   ·   {State(job.State)}",22,Ink,true);
         heading.Margin=new Thickness(0,0,0,12);DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
         var bottom=new StackPanel();DockPanel.SetDock(bottom,Dock.Bottom);root.Children.Add(bottom);
-        feedback.Margin=new Thickness(0,8,0,8);bottom.Children.Add(feedback);
+        var notice=MediaSurface.Notice(feedback);
+        notice.Margin=new Thickness(0,8,0,8);bottom.Children.Add(notice);
         var buttons=new WrapPanel();bottom.Children.Add(buttons);
         var copy=Command("复制成片路径");copy.IsEnabled=!string.IsNullOrWhiteSpace(job.Output);
         copy.Click+=(_,_)=>{

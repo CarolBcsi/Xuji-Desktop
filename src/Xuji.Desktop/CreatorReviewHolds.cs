@@ -20,14 +20,17 @@ public sealed partial class CreatorWorkspace {
     }
     readonly Button reviewRecords=HoldAction("ShowReviewRecords","审核记录");
     readonly Button showHolds=HoldAction("ShowPostingHolds","停投与恢复");
+    readonly Button seriesSettings=HoldAction("ManageSeriesSplit","分 P 名单…");
+    readonly Button stopForHolds=HoldAction("StopForHoldChanges","停后调整…");
     readonly Button checkHold=HoldAction("CheckPostingHold","核对原片");
+    readonly Button chooseSingleHold=HoldAction("ChooseSinglePostingHold","只投指定集");
     readonly Button resumeHold=HoldAction("ResumePostingHold","恢复本集");
     readonly Button confirmHold=HoldAction("ConfirmResumePostingHold","确认解除");
     readonly Button cancelHold=HoldAction("CancelResumePostingHold","取消");
     readonly EpisodeSplitEditor holdSplit=new("HoldSplit",true){Margin=new(0,2,0,2)};
     readonly TextBlock holdCounts=CreatorVisual.Text(""),holdMessage=CreatorVisual.Text("");
     readonly TextBox holdSearch=new(){Name="PostingHoldSearch",Padding=new(7,4,7,4),MaxLength=128,Margin=new(0,0,6,0)};
-    readonly ComboBox holdFilter=new(){Name="PostingHoldFilter",ItemsSource=new[]{"全部范围","仅单集","仅整部"},
+    readonly ComboBox holdFilter=new(){Name="PostingHoldFilter",ItemsSource=new[]{"全部范围","仅单集","仅整部","换素材"},
         SelectedIndex=0,Width=98,Margin=new(0,0,8,0),ToolTip="按停投范围筛选"};
     readonly DataGrid holdTable=new(){
         Name="PostingHoldRows",IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false,AutoGenerateColumns=false,
@@ -36,6 +39,10 @@ public sealed partial class CreatorWorkspace {
     PostingHold[] holdRows=[];
     long holdUid;
     PostingHold? pendingHold;
+    sealed record HoldInspection(PostingHold Item,CreatorDirectory Directory,string Source,string Version);
+    HoldInspection? inspectedHold;
+    HoldInspection? MatchingInspection(PostingHold item)=>inspectedHold is {} proof&&
+        ReferenceEquals(item,proof.Item)&&ReferenceEquals(client?.ObservedDirectory,proof.Directory)?proof:null;
     bool holdBusy,holdsReady;
     string holdResult="";
     EpisodeSplit? pendingSplit;
@@ -47,17 +54,18 @@ public sealed partial class CreatorWorkspace {
     }
 
     FrameworkElement ReviewAndHolds(FrameworkElement records){
-        var header=new DockPanel{Margin=new(0,0,0,5),Children={reviewRecords,showHolds,holdCounts}};
+        var header=new WrapPanel{Margin=new(0,0,0,5),Children={reviewRecords,showHolds,seriesSettings,stopForHolds,holdCounts}};
         var page=new DockPanel{Visibility=Visibility.Collapsed};
         var heading=new DockPanel{Margin=new(0,0,0,5)};
         heading.Children.Add(holdFilter);
-        var commands=new WrapPanel{Children={checkHold,resumeHold,cancelHold,confirmHold}};
+        var commands=new WrapPanel{Children={checkHold,chooseSingleHold,resumeHold,cancelHold,confirmHold}};
         DockPanel.SetDock(commands,Dock.Right);
         heading.Children.Add(commands);
         heading.Children.Add(CreatorVisual.Search(holdSearch,"搜索作品、合集编号、稿件 AID…"));
-        checkHold.ToolTip="仅核对所选单集。普通停投可沿用核实过的原片，涉色情需先换片。不会解除停投、出片或投稿。";
+        checkHold.ToolTip="仅核对所选单集。普通停投可沿用已核实原片。已移除稿件可另行确认替换原片。不会启动投稿。";
         resumeHold.ToolTip="先核对范围，再确认解除。不会自动启动全流程。";
-        foreach(var button in new[]{checkHold,resumeHold})ToolTipService.SetShowOnDisabled(button,true);
+        chooseSingleHold.ToolTip="选择一集本地原片或已退回的单集。"+EpisodeSplitEditor.TrialRule+"其他集仍停投。";
+        foreach(var button in new[]{checkHold,chooseSingleHold,resumeHold})ToolTipService.SetShowOnDisabled(button,true);
         CreatorVisual.SetAction(confirmHold,true);
         holdMessage.Name="PostingHoldMessage";
         holdMessage.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=holdMessage});
@@ -66,25 +74,41 @@ public sealed partial class CreatorWorkspace {
         notice.Margin=new(0,5,0,0);
         DockPanel.SetDock(heading,Dock.Top);DockPanel.SetDock(notice,Dock.Bottom);
         page.Children.Add(heading);page.Children.Add(notice);
-        var splitBox=CreatorVisual.Card(new StackPanel{Children={
-            new TextBlock{Text="恢复方式 · 可对单集或当前待投集设置分 P",FontWeight=FontWeights.SemiBold,Margin=new(0,0,0,2)},
-            holdSplit
-        }},7,CreatorVisual.Surface);
+        var splitTitle=new TextBlock{Text="恢复方式 · 整部方案适用于当前可投集及未来新集",
+            FontWeight=FontWeights.SemiBold,Margin=new(0,0,0,2)};
+        var splitBox=CreatorVisual.Card(new StackPanel{Children={splitTitle,holdSplit}},7,CreatorVisual.Surface);
+        splitBox.SetBinding(VisibilityProperty,new Binding(nameof(Visibility)){Source=holdSplit});
+        page.SizeChanged+=(_,args)=>{
+            bool compact=args.NewSize.Height<310;
+            splitTitle.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+            // Custom clip plus per-P overrides can take two rows. Keep the
+            // selected episode and the complete confirmation accessible.
+            splitBox.Padding=notice.Padding=compact?new(5,3,5,3):new(7);
+            splitBox.Margin=compact?new(0,0,0,2):new(0,0,0,5);
+            notice.Margin=compact?new(0,2,0,0):new(0,5,0,0);
+        };
         splitBox.Margin=new(0,0,0,5);
         DockPanel.SetDock(splitBox,Dock.Top);page.Children.Add(splitBox);
-        foreach(var (title,field,width) in new[]{("范围","Episode",83),("作品","Title",-2),("停投原因","Reason",-3),
+        CreatorLabels.CopyDetails<PostingHold>(holdTable,"复制所选停投记录与编号",item=>
+            $"{HoldName(item)} · {item.Reason}\n合集 {item.Collection}"+
+            (item.Aid>0?$" · av{item.Aid} · {item.Receipt?.Bvid} · {item.AffectedVersion} · {item.ReviewResult}":""));
+        foreach(var (title,field,width) in new[]{("范围","Episode",83),("作品","Title",-2),("当前情况","Reason",-3),
                 ("合集编号","Collection",104),("稿件 AID","Aid",124)}){
-            var binding=new Binding(field){Mode=BindingMode.OneWay,Converter=field=="Episode"?new HoldScope():null};
+            var binding=field=="Title"?CreatorLabels.Display<PostingHold>(HoldTitle):
+                field=="Reason"?CreatorLabels.Display<PostingHold>(item=>item.RequiresManualCheck?
+                    $"{item.ReviewResult} · {item.AffectedVersion} · 须换素材":item.Reason):
+                field=="Aid"?CreatorLabels.Display<PostingHold>(item=>item.Aid>0?item.Aid.ToString():""):
+                new Binding(field){Mode=BindingMode.OneWay,Converter=field=="Episode"?new HoldScope():null};
             var cell=new Style(typeof(TextBlock));
             cell.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
             cell.Setters.Add(new Setter(VerticalAlignmentProperty,VerticalAlignment.Center));
             cell.Setters.Add(new Setter(ToolTipProperty,new Binding(nameof(TextBlock.Text)){RelativeSource=RelativeSource.Self}));
-            holdTable.Columns.Add(new DataGridTextColumn{Header=title,Binding=binding,ElementStyle=cell,
+            holdTable.Columns.Add(new DataGridTextColumn{Header=title,Binding=binding,ElementStyle=cell,SortMemberPath=field,
                 Width=width>0?new DataGridLength(width):new DataGridLength(-width,DataGridLengthUnitType.Star)});
         }
+        CreatorTableLayout.Fit<PostingHold>(holdTable,[(83,0),(-3,0),(-4,0),(110,970),(145,1170)],
+            (i,r)=>i==3?r.Collection>0:r.Aid>0);
         holdTable.SizeChanged+=(_,e)=>{
-            holdTable.Columns[3].Visibility=e.NewSize.Width>=685?Visibility.Visible:Visibility.Collapsed;
-            holdTable.Columns[4].Visibility=e.NewSize.Width>=880?Visibility.Visible:Visibility.Collapsed;
             if(e.HeightChanged&&e.NewSize.Height<e.PreviousSize.Height&&holdTable.SelectedItem is {} item)
                 holdTable.ScrollIntoView(item);
         };
@@ -102,13 +126,56 @@ public sealed partial class CreatorWorkspace {
         }
         reviewRecords.Click+=(_,_)=>Show(false);
         showHolds.Click+=(_,_)=>Show(true);
+        seriesSettings.ToolTip="查看当前账号分 P 名单，加入、修改或移出正常上传的作品。";
+        seriesSettings.Click+=(_,_)=>{
+            try{
+                var dialog=new SeriesSplitWindow(this,(holdTable.SelectedItem as PostingHold)?.ShowId){Owner=Window.GetWindow(this)};
+                dialog.ShowDialog();
+            }catch(Exception ex)when(ex is not OutOfMemoryException){Show(true);holdMessage.Text=ex.Message;}
+        };
+        stopForHolds.Click+=(_,_)=>{
+            Show(true);
+            try{
+                using var db=new Store(RuntimePaths.Database);
+                var context=SeriesContext();
+                if(ContinuousRunning&&PrepareSeriesChange(db,context,"停止全流程后可调整恢复和分 P 设置。",
+                    message=>ConfirmSeriesChange(Window.GetWindow(this),message),false)){
+                    holdResult="全流程已停止。请核对作品和恢复方式，确认后才会更改。";
+                    UpdatePostingHoldControls();
+                }
+            }catch(Exception ex)when(ex is not OutOfMemoryException){holdMessage.Text=ex.Message;}
+        };
         holdSearch.TextChanged+=(_,_)=>FilterPostingHolds();
         holdFilter.SelectionChanged+=(_,_)=>FilterPostingHolds();
         holdSplit.Changed+=()=>UpdatePostingHoldControls();
-        holdTable.SelectionChanged+=(_,_)=>{pendingHold=null;pendingSplit=null;holdResult="";holdSplit.Reset();UpdatePostingHoldControls();};
+        holdTable.SelectionChanged+=(_,_)=>{
+            pendingHold=null;pendingSplit=null;inspectedHold=null;holdResult="";holdSplit.Reset();
+            if(holdTable.SelectedItem is PostingHold {RequiresManualCheck:true,Policy:{} policy}){
+                var recipe=policy.Recipe with{NoTail=true,Tail=AutoTailKind.Quick,TailFile=null,PartTails=null};
+                try{holdSplit.LoadRecipe(recipe);}
+                catch(InvalidDataException ex){
+                    holdTable.UnselectAll();holdResult="本集分 P 方案无法核实，请刷新名单。"+ex.Message;
+                }
+            }
+            if(holdTable.SelectedItem is PostingHold {Episode:0} series){
+                try{
+                    using var db=new Store(RuntimePaths.Database);
+                    var prior=series.Series!=null&&holdUid>0&&client?.Account?.Uid==holdUid?
+                        db.LastSeriesSplit(holdUid,series.ShowId,series.Subject,series.Collection):null;
+                    holdSplit.LoadRecipe(prior??EpisodeSplit.DefaultSeries);
+                }catch(Exception ex)when(ex is not OutOfMemoryException){
+                    holdTable.UnselectAll();holdResult="整部设置无法核实，请刷新名单。"+ex.Message;
+                }
+            }
+            UpdatePostingHoldControls();
+        };
         checkHold.Click+=async(_,_)=>await RunPostingHold(false);
+        chooseSingleHold.Click+=async(_,_)=>await ChooseSinglePostingHold(panes,page);
         resumeHold.Click+=(_,_)=>{
             if(HoldBlock().Length>0||holdTable.SelectedItem is not PostingHold item){UpdatePostingHoldControls();return;}
+            if(item.CheckBlock.Length>0||item.RequiresManualCheck&&MatchingInspection(item)==null){
+                holdResult="请先自行替换本集原片并点击“核对原片”。";UpdatePostingHoldControls();return;
+            }
             if(!holdSplit.TryRead(out var split,out string error)){holdResult=error;UpdatePostingHoldControls();return;}
             pendingHold=item;pendingSplit=split;holdResult="";UpdatePostingHoldControls();cancelHold.Focus();
         };
@@ -119,7 +186,7 @@ public sealed partial class CreatorWorkspace {
             else if(e.Key==Key.F&&Keyboard.Modifiers==ModifierKeys.Control){holdSearch.Focus();holdSearch.SelectAll();e.Handled=true;}
         };
         page.IsVisibleChanged+=(_,_)=>{pendingHold=null;pendingSplit=null;UpdatePostingHoldControls();};
-        IdentityChanged+=_=>SetPostingHolds(0,[]);
+        IdentityChanged+=_=>{reviewWorks=WorkNames.Empty;SetPostingHolds(0,[]);};
         switchHoldPage=Show;
         holdsReady=true;Show(openHoldsOnLoad);
         return root;
@@ -141,73 +208,100 @@ public sealed partial class CreatorWorkspace {
         FilterPostingHolds();
     }
     void FilterPostingHolds(){
-        pendingHold=null;pendingSplit=null;holdResult="";
+        pendingHold=null;pendingSplit=null;inspectedHold=null;holdResult="";
         var words=CreatorVisual.Terms(holdSearch.Text);
-        var visible=holdRows.Where(x=>(holdFilter.SelectedIndex switch{1=>x.Episode>0,2=>x.Episode==0,_=>true})&&
-            words.All(w=>x.Title.Contains(w,StringComparison.OrdinalIgnoreCase)||x.Collection.ToString().Contains(w)||
+        var visible=holdRows.Where(x=>(holdFilter.SelectedIndex switch{1=>x.Episode>0,2=>x.Episode==0,3=>x.RequiresManualCheck,_=>true})&&
+            words.All(w=>x.Title.Contains(w,StringComparison.OrdinalIgnoreCase)||HoldTitle(x).Contains(w,StringComparison.OrdinalIgnoreCase)||
+                x.ReviewResult.Contains(w)||x.AffectedVersion.Contains(w)||x.Receipt?.Bvid.Contains(w,StringComparison.OrdinalIgnoreCase)==true||
+                x.Collection.ToString().Contains(w)||
                 x.Aid>0&&x.Aid.ToString().Contains(w))).ToArray();
         holdTable.UnselectAll();holdTable.ItemsSource=visible;
         int episodes=holdRows.Count(x=>x.Episode>0);
         int replace=holdRows.Count(x=>x.Episode>0&&x.NeedsNewSource);
         holdCounts.Text=holdUid==0?"":$"单集 {episodes}  ·  整部 {holdRows.Length-episodes}"+
-            (replace>0?$"  ·  涉色情需换片 {replace}":"")+(visible.Length==holdRows.Length?"":$"  ·  匹配 {visible.Length}");
+            (replace>0?$"  ·  换源 {replace}":"")+(visible.Length==holdRows.Length?"":$"  ·  匹配 {visible.Length}");
         UpdatePostingHoldControls();
     }
-    string HoldBlock(){
+    string HoldBlock(bool requireDisplayed=true){
         if(closed||client?.Account is not {} owner)return "请先登录投稿账号并同步全部目录。";
-        if(slot!=null||waitingForFlow||controlling||ParallelReviewRunning||flowOwner?.SourceHost!=null&&flowOwner.PreparingFlow)
+        if(slot!=null||waitingForFlow||startRequested||controlling||ParallelReviewRunning||flowOwner?.SourceHost!=null&&flowOwner.PreparingFlow)
             return "请先停止自动任务，并等待后台出片结束。";
         if(running!=null)return "当前任务结束后才可处理停投记录。";
         if(CreatorProfile.Paused)return "账号操作已暂停，请先核对账号状态。";
-        if(owner.Uid!=holdUid||!HasCurrentDirectory||client.Directory is not {} snapshot||
+        if(requireDisplayed&&(owner.Uid!=holdUid||!HasCurrentDirectory)||client.ObservedDirectory is not {} snapshot||
             snapshot.Captured>DateTimeOffset.UtcNow||DateTimeOffset.UtcNow-snapshot.Captured>TimeSpan.FromMinutes(40))
             return "请点击“同步全部”，重新核对当前账号目录。";
         return "";
     }
-    static string HoldName(PostingHold item)=>item.Episode==0?$"《{item.Title}》整部":$"《{item.Title}》第 {item.Episode} 集";
+    string HoldTitle(PostingHold item)=>CreatorLabels.Work(reviewWorks,item.Collection.ToString(),item.ShowId,
+        item.Title==item.ShowId?"":item.Title);
+    string HoldName(PostingHold item)=>item.Episode==0?$"《{HoldTitle(item)}》整部":$"《{HoldTitle(item)}》第 {item.Episode} 集";
     void UpdatePostingHoldControls(){
         if(!holdsReady)return;
+        seriesSettings.IsEnabled=!holdBusy&&pendingHold==null;
+        stopForHolds.Visibility=ContinuousRunning?Visibility.Visible:Visibility.Collapsed;
+        stopForHolds.IsEnabled=!holdBusy;
         var item=holdTable.SelectedItem as PostingHold;
         string block=HoldBlock();
+        bool needsInspection=item is {RequiresManualCheck:true}&&MatchingInspection(item)==null;
+        if(block.Length==0&&item is {CheckBlock.Length:>0})block=item.CheckBlock;
+        if(item is {RemovedOriginal:true,SeriesEnabled:false})
+            block="原稿已移除，整部投稿仍关闭。请在“我的追番”开启投稿并补齐本集原片，再回来核对换源。";
         if(block.Length>0||!ReferenceEquals(item,pendingHold)){pendingHold=null;pendingSplit=null;}
         bool asking=pendingHold!=null;
         bool series=item is {Episode:0};
-        bool splitValid=holdSplit.TryRead(out _,out string splitError);
+        bool splitValid=holdSplit.TryRead(out var preview,out string splitError);
+        var selectedSplit=asking?pendingSplit:preview;
         holdSplit.Visibility=item==null?Visibility.Collapsed:Visibility.Visible;
         holdSplit.IsEnabled=!holdBusy&&!asking&&item!=null;
-        resumeHold.Content=series?"恢复整部":"恢复本集";
-        confirmHold.Content=series?"确认恢复整部":"确认恢复本集";
-        checkHold.Visibility=resumeHold.Visibility=asking?Visibility.Collapsed:Visibility.Visible;
+        resumeHold.Content=series?"恢复整部":item?.NeedsNewSource==true?"换源恢复":"恢复本集";
+        confirmHold.Content=series?"确认恢复整部":item?.NeedsNewSource==true?"确认换源恢复":"确认恢复本集";
+        checkHold.Visibility=asking||series?Visibility.Collapsed:Visibility.Visible;
+        chooseSingleHold.Visibility=series&&!asking?Visibility.Visible:Visibility.Collapsed;
+        chooseSingleHold.IsEnabled=!holdBusy&&block.Length==0&&item is {Episode:0,Series:not null};
+        resumeHold.Visibility=asking?Visibility.Collapsed:Visibility.Visible;
         confirmHold.Visibility=cancelHold.Visibility=asking?Visibility.Visible:Visibility.Collapsed;
         checkHold.IsEnabled=!holdBusy&&block.Length==0&&item is {Episode:>0};
-        resumeHold.IsEnabled=!holdBusy&&block.Length==0&&item!=null&&splitValid;
-        confirmHold.IsEnabled=asking&&!holdBusy&&splitValid;
+        resumeHold.IsEnabled=!holdBusy&&block.Length==0&&item!=null&&splitValid&&!needsInspection;
+        confirmHold.IsEnabled=asking&&!holdBusy&&splitValid&&!needsInspection;
         holdTable.IsEnabled=holdFilter.IsEnabled=holdSearch.IsEnabled=!holdBusy;
         holdMessage.Foreground=holdResult.Length==0&&item is {Episode:>0,NeedsNewSource:true}?CreatorVisual.Danger:
             asking?CreatorVisual.Ink:CreatorVisual.Muted;
         if(holdBusy)return;
         holdMessage.Text=block.Length>0?block:holdResult.Length>0?holdResult:
             item!=null&&!splitValid?"分 P 设置无效："+splitError:
-            item==null?"同一集连续退回 3 次停投。累计 3 个不同集停投，整部暂停上传，仍保留追踪和下载。请选择一集或整部恢复。":
+            item==null?"从未通过审核的集用尽两档后停投。累计 3 个不同集才暂停整部上传，保留追踪和下载。曾经公开的集不计入。请选择一集或整部恢复。":
             (asking?"确认恢复 ":"")+HoldName(item)+$" · 合集 {item.Collection}"+(item.Aid>0?$" · av{item.Aid}":"")+"\n"+
-            (series?pendingSplit is {} wholeSplit?
-                "只对当前可投且未成功投稿的集应用分 P，每集单独成稿；单集设置优先。已公开、在审或已入集稿件不重投，已有停投集保持停投。"+
-                    EpisodeSplitEditor.Describe(wholeSplit,true):
-                "仅恢复整部上传开关，已停投的单集保持停投。已公开、在审的稿件不重投。":
-                (item.NeedsNewSource?"涉色情需先换片。":"可沿用已核实原片或换片。")+
-                (asking&&pendingSplit is {} episodeSplit?EpisodeSplitEditor.Describe(episodeSplit):"")+
-                (item.SeriesEnabled?"仅恢复本集。":"整部上传仍关闭，需单独恢复整部。"))+
+            (series?selectedSplit is {} wholeSplit?
+                "符合条件的未成功集及未来新集按分 P 投稿，每集单独成稿，单集设置优先。已公开、在审、已入集、需换源及手动停投的集不重投。"+
+                    EpisodeSplitEditor.Describe(wholeSplit,true)+EpisodeSplitEditor.SeriesRule:
+                "普通模式仅开启整部上传，单集保持停投，已公开、在审的稿件不重投。只投一集请点“只投指定集”。":
+                (item.RemovedOriginal?"原稿已移除。核对替换原片后单独记录新文件指纹，保留旧回执。":
+                    item.RequiresManualCheck?$"{item.Receipt?.Bvid} · {item.AffectedVersion} · {item.ReviewResult}。"+
+                        (needsInspection?"请自行替换本集素材，点击“核对原片”后再确认恢复。":"仅使用刚核对的新原片。"):
+                    "可沿用已核实原片或换片。")+
+                (selectedSplit is {} episodeSplit?EpisodeSplitEditor.Describe(episodeSplit)+EpisodeSplitEditor.TrialRule:"")+
+                (item.SeriesEnabled?"仅恢复本集。":selectedSplit!=null&&!item.RemovedOriginal?"整部上传仍关闭，仅本集按分 P 投稿，其余集继续停投。":"整部上传仍关闭，需单独恢复整部。"))+
             "不立即投稿，需重新启动全流程。";
     }
     async Task RunPostingHold(bool resume,EpisodeSplit? split=null){
         if(holdBusy||HoldBlock().Length>0||holdTable.SelectedItem is not PostingHold item||
-            (resume?!ReferenceEquals(pendingHold,item):item.Episode<=0)||client?.Directory is not {} directory){
+            (resume?!ReferenceEquals(pendingHold,item):item.Episode<=0)||client?.ObservedDirectory is not {} directory){
             UpdatePostingHoldControls();return;
         }
-        if(resume&&!holdSplit.TryRead(out split,out string splitError)){
-            holdResult=splitError;UpdatePostingHoldControls();return;
+        if(resume&&(!holdSplit.TryRead(out var displayed,out string splitError)||displayed!=split)){
+            pendingHold=null;pendingSplit=null;
+            holdResult=splitError.Length>0?splitError:"方案已变化，请重新核对后确认。";UpdatePostingHoldControls();return;
         }
         var owner=holdUid;
+        if(client.Account is not {} identity||identity.Uid!=owner)return;
+        var context=new SeriesUiContext(identity,directory);
+        var proof=resume?MatchingInspection(item):null;
+        inspectedHold=null;
+        if(resume&&item.RequiresManualCheck&&proof==null){
+            pendingHold=null;pendingSplit=null;holdResult="请选择本集并重新核对替换后的原片。";
+            UpdatePostingHoldControls();return;
+        }
         pendingHold=null;holdBusy=true;
         holdMessage.Text=resume?"正在核对停投范围…":"正在后台核对原片与本机记录…";
         try{
@@ -215,25 +309,45 @@ public sealed partial class CreatorWorkspace {
                 step=new(resume?"解除本机停投":"核对原片",0,item.Episode);
                 var path=RuntimePaths.Database;
                 string result;
+                HoldInspection? inspected=null;
                 try{
                     result=await Task.Run(async ()=>{
                         using var work=new Store(path);
                         ct.ThrowIfCancellationRequested();
                         if(resume&&work.RenderJobs().Any(x=>x.State=="running"))
                             throw new InvalidDataException("请等待后台出片完成，再解除停投。");
-                        return resume?await work.ResumePostingHoldAsync(owner,item,directory,ct,split):
-                            await work.CheckPostingHoldAsync(owner,item,directory,ct);
+                        string Version()=>PostingHoldVersion(work,owner,work.PostingHolds(owner),
+                            DirectoryVersion(owner,directory),AutoTailSettings.Read().Version);
+                        var expected=resume?proof?.Version:Version();
+                        void Check(){
+                            RecheckSeriesUi(work,context,ct);
+                            if(expected!=null&&Version()!=expected)
+                                throw new InvalidDataException("停投记录、整部授权或目录已变化，请重新核对原片。");
+                        }
+                        Check();
+                        if(!resume){
+                            var source=await work.InspectPostingHoldAsync(owner,item,directory,ct).ConfigureAwait(false);
+                            Check();
+                            inspected=new(item,directory,source.Version,expected!);
+                            return source.Message;
+                        }
+                        return await work.ResumeVerifiedHoldAsync(owner,item,directory,ct,split,proof?.Source,Check);
                     },ct);
                 }catch(Exception ex)when(ex is InvalidDataException or InvalidOperationException){
                     holdResult=status.Text=ex.Message;return;
                 }
-                if(closed||client?.Account?.Uid!=owner||!ReferenceEquals(directory,client.Directory))return;
+                if(closed||client?.Account?.Uid!=owner||!ReferenceEquals(directory,client.ObservedDirectory))return;
                 if(resume){
+                    NotifyPostingModes();
                     using var db=new Store(path);
                     UpdateReviews(db,owner);
+                    InvalidateMembershipAudit();
                     holdResult=status.Text=result.Contains("重新启动全流程")?result:result+" 请重新启动全流程。";
                     if(!ct.IsCancellationRequested)await queue.UseDirectory(directory,owner);
-                }else holdResult=status.Text=result;
+                }else if(ReferenceEquals(holdTable.SelectedItem,item)){
+                    inspectedHold=inspected;
+                    holdResult=status.Text=result;
+                }
             });
         }finally{
             holdBusy=false;

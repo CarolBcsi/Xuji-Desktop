@@ -17,6 +17,7 @@ internal static class CreatorReadRecovery {
             error=cause;
         }
         if(NativeCreator.RequiresPause(error)||NativeCreator.NeedsLogin(error))return false;
+        if(NativeCreator.TemporarySiteRead(error))return true;
         // HttpClient distinguishes its own timeout from an ordinary cancellation.
         if(error is TaskCanceledException {InnerException:TimeoutException timeout})
             return timeout.InnerException is null or OperationCanceledException;

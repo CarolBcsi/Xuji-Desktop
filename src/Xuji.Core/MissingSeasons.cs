@@ -259,6 +259,7 @@ public sealed partial class Store {
             if(after.Target<=0||Shows().Any(x=>x.Season==after.Target.ToString())||owner.Season!=plan.OldId.ToString())
                 throw new InvalidDataException("原绑定已变化或新合集编号已占用。");
             Exec("UPDATE shows SET season=$0 WHERE id=$1 AND season=$2",after.Target.ToString(),plan.Show,plan.OldId.ToString());
+            BindSeriesMode(uid,plan.Show,plan.Subject,plan.OldId,after.Target);
         }
         Event("SEASON_RETURN",$"{plan.Show} · {plan.OldId} → {after.Target} · 待核 {after.Pending} · 完成 {after.Done}");
         return true;

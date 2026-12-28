@@ -153,9 +153,9 @@ public sealed class WeekEnrollWindow:Window {
         summary.Text=$"已见 {seen} 集 · 未到 {result.Items.Length-seen} 集。已见仅表示文件存在，不代表已验片或已接收。";
         foreach(var group in result.Items.GroupBy(x=>x.Row.Show)){
             bool allowed=group.All(x=>x.Row.CanBind);
-            string label=$"{group.Key} · {group.Count()} 集"+(allowed?"":"（不可授权）")+" · "+group.First().Row.Title;
+            string label=$"{group.Count()} 集"+(allowed?"":"（不可授权）")+" · "+group.First().Row.Title;
             var box=new CheckBox{Tag=group.Key,IsChecked=false,Margin=new Thickness(0,6,16,3),
-                Content=new TextBlock{Text=label,MaxWidth=360,TextTrimming=TextTrimming.CharacterEllipsis},ToolTip=label};
+                Content=new TextBlock{Text=label,MaxWidth=360,TextTrimming=TextTrimming.CharacterEllipsis},ToolTip=label+"\n番库 ID "+group.Key};
             box.Checked+=(_,_)=>{if(!box.IsEnabled)box.IsChecked=false;else Controls();};
             box.Unchecked+=(_,_)=>Controls();
             grants.Add((box,group.Key,group.Count(),allowed));binds.Children.Add(box);
@@ -195,7 +195,8 @@ public sealed class WeekEnrollWindow:Window {
             registered=true;preview=null;
             consent.IsChecked=false;
             folder.Text=commit.Folder;tail.Text=commit.Tail;
-            scope.Text=simulated.Length==0?"本批仅收件出片，不模拟投稿。":"已允许模拟投稿的番库 ID："+string.Join("、",simulated);
+            var titles=lines.GroupBy(x=>x.Show).ToDictionary(g=>g.Key,g=>g.First().Title);
+            scope.Text=simulated.Length==0?"本批仅收件出片，不模拟投稿。":"已允许模拟投稿："+string.Join("、",simulated.Select(id=>titles[id]));
             status.Text=$"已登记 {ids.Length} 集。请到周表的“收件批次”查看或撤销等待。任务号：{string.Join("、",ids)}";
         }catch(OperationCanceledException){
             Reset();status.Text="操作已取消，请重新预检。";

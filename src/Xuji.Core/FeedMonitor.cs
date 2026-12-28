@@ -11,7 +11,10 @@ public sealed record FeedEntry(string Source,string Show,int Season,int Episode,
     public string LocalTime=>FirstSeen.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
     public string Media=>Mp4==""?"仅观察":new Uri(Mp4).Host+" · MP4";
 }
-public sealed record FeedReport(string Status,string Reason,string Title,int Added,FeedEntry[] Entries);
+public sealed record FeedReport(string Status,string Reason,string Title,int Added,FeedEntry[] Entries){
+    internal int? ProgrammeTotal {get;init;}
+    internal bool? ProgrammeComplete {get;init;}
+}
 
 public static class FeedMonitor {
     const int Limit=4*1024*1024;

@@ -17,8 +17,11 @@ internal static class CreatorVisual {
         SuccessSurface=Paint(0xE7,0xF7,0xF2),DangerSurface=Paint(0xFF,0xF0,0xF3);
     static readonly FontFamily Icons=new("Segoe MDL2 Assets"),Typeface=new("Microsoft YaHei UI");
     internal static void WindowStyle(Window host){
-        host.Resources.MergedDictionaries.Add(new ResourceDictionary{
-            Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
+        // The desktop already owns this dictionary. Isolated controls and
+        // tests without App.xaml need a local fallback.
+        if(Application.Current?.TryFindResource("Workspace.Surface") is not Style)
+            host.Resources.MergedDictionaries.Add(new ResourceDictionary{
+                Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
         host.FontFamily=Typeface;host.FontSize=14;
         host.Foreground=Ink;host.Background=Surface;host.UseLayoutRounding=true;
     }
@@ -62,6 +65,25 @@ internal static class CreatorVisual {
     }
     internal static string[] Terms(string value)=>value.Split((char[]?)null,
         StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    // Keep a field and its label on the same line in narrow forms. This also
+    // gives password and numbered input controls an accessible label.
+    internal static WrapPanel FieldLine(Thickness margin,params object[] parts){
+        var row=new WrapPanel();
+        for(int i=0;i<parts.Length;i++){
+            FrameworkElement item;
+            if(parts[i] is string caption&&i+1<parts.Length&&parts[i+1] is TextBox or PasswordBox or ComboBox){
+                var label=Text(caption,Ink,14);
+                label.Margin=new Thickness(0,0,8,0);
+                var field=(Control)parts[++i];
+                field.VerticalAlignment=VerticalAlignment.Center;
+                System.Windows.Automation.AutomationProperties.SetLabeledBy(field,label);
+                item=new DockPanel{Children={label,field}};
+            }else item=parts[i] as FrameworkElement??Text((string)parts[i],Ink,14);
+            item.VerticalAlignment=VerticalAlignment.Center;item.Margin=margin;
+            row.Children.Add(item);
+        }
+        return row;
+    }
     internal static Grid Search(TextBox input,string hint){
         System.Windows.Automation.AutomationProperties.SetName(input,hint.TrimEnd('…'));
         var caption=Text(hint);

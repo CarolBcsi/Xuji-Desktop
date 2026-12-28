@@ -25,10 +25,14 @@ object Schema(object? properties = null, string[]? required = null) =>
 object Tool(string name, bool readOnly, object? schema = null, bool destructive = false, bool openWorld = false) =>
     new { name, annotations = new { readOnlyHint = readOnly, destructiveHint = destructive, openWorldHint = openWorld }, inputSchema = schema ?? Schema() };
 string[] nativeNames = [
-    "list_sources", "set_source_download", "set_source_enabled", "move_source", "pin_source", "list_blocked_lines", "replace_blocked_lines",
-    "get_render_preferences", "set_render_preferences", "get_auto_tail_recipes", "set_auto_tail_recipes", "list_watchlist", "set_watch_permission",
+    "list_sources", "refresh_animeflow_sources", "set_source_network", "set_download_parallelism", "refresh_animeko_sources", "inspect_animeko_catalog", "review_source_hold", "set_source_download", "set_source_enabled", "move_source", "pin_source", "list_blocked_lines", "replace_blocked_lines",
+    "get_render_preferences", "set_render_preferences", "get_auto_tail_recipes", "set_auto_tail_recipes", "list_watchlist", "track_bangumi_subject", "set_watch_permission",
+    "list_scope_pauses", "set_scope_pause", "set_creator_pause",
     "list_render_tasks", "cancel_render_task", "retry_render_task", "get_creator_account", "list_creator_collections", "list_creator_receipts",
-    "list_unbound_creator_seasons", "manage_creator_season", "create_creator_season"
+    "inspect_creator_receipt", "inspect_creator_processing", "list_unbound_creator_seasons", "manage_creator_season", "create_creator_season",
+    "get_media_paths", "set_media_paths", "list_creator_collection_members", "list_membership_audit", "list_edit_receipts", "list_desktop_pages", "navigate_desktop_page",
+    "list_posting_holds", "check_posting_source", "resume_posting_hold",
+    "get_desktop_preferences", "set_desktop_preferences", "get_desktop_info", "stop_all_work", "shutdown_desktop"
 ];
 string[] declaredNativeNames = scenario == "native-allowlist-missing" ? nativeNames.Where(name => name != "list_sources").ToArray() : nativeNames;
 object unboundSchema = Schema(new {
@@ -42,6 +46,27 @@ object createSchema = scenario == "create-old-schema"
         show_id = new { type = "string", minLength = 1, maxLength = 128 },
         subject_id = new { type = "integer", minimum = 1, maximum = int.MaxValue }
     }, ["candidate_version", "show_id", "subject_id"]);
+object lifecycle = Schema(new {
+    expected_instance_id = new { type="string", pattern="^[0-9a-f]{32}$" },
+    expected_revision = new { type="string", pattern="^[0-9A-F]{64}$" }
+}, ["expected_instance_id", "expected_revision"]);
+object preferences = new {
+    type="object", additionalProperties=false, minProperties=2, required=new[]{"expected_version"},
+    properties=new {
+        expected_version=new{type="string",pattern="^[A-Fa-f0-9]{64}$"},
+        startup_page=new{type="string",@enum=new[]{"工作台","多源追番与自动下载","实际逐集进度","B站投稿与扫码登录","剪辑与投稿工具","运行记录","环境与路径","后台渲染"}},
+        pinned_pages=new{type="array",maxItems=6,uniqueItems=scenario!="preferences-duplicates"}
+    }
+};
+object NativeTool(string name) => name switch {
+    "list_unbound_creator_seasons" => Tool(name,true,unboundSchema),
+    "manage_creator_season" => Tool(name,false,Schema(new{action=new{@enum=new[]{"add","dissolve","release"}}}),destructive:true),
+    "create_creator_season" => Tool(name,false,createSchema,destructive:scenario=="create-destructive"),
+    "stop_all_work" or "shutdown_desktop" => Tool(name,false,lifecycle,destructive:name=="shutdown_desktop"&&scenario!="shutdown-unguarded"),
+    "set_desktop_preferences" => Tool(name,false,preferences),
+    _ => Tool(name,name.StartsWith("list_",StringComparison.Ordinal)||name.StartsWith("get_",StringComparison.Ordinal)||
+        name is "inspect_creator_receipt" or "inspect_creator_processing" or "check_posting_source",openWorld:name is "review_source_hold" or "refresh_animeflow_sources" or "refresh_animeko_sources" or "inspect_animeko_catalog" or "inspect_creator_processing")
+};
 object[] tools = [
     Tool("workflow_status", true), Tool("recent_events", true),
     Tool("queue_snapshot", true, Schema(new {
@@ -50,11 +75,7 @@ object[] tools = [
     })),
     Tool("set_priority", false), Tool("move_queue_item", false), Tool("park_queue_item", false), Tool("restore_queue_item", false),
     Tool("start_full_workflow", false, openWorld: true), Tool("stop_full_workflow", false),
-    ..nativeNames.Take(16).Select(name => Tool(name, name is "list_sources" or "list_blocked_lines" or "get_render_preferences" or "get_auto_tail_recipes" or "list_watchlist" or "list_render_tasks")),
-    Tool("get_creator_account", true), Tool("list_creator_collections", true), Tool("list_creator_receipts", true),
-    Tool("list_unbound_creator_seasons", true, unboundSchema),
-    Tool("manage_creator_season", false, Schema(new { action = new { @enum = new[] { "add", "dissolve", "release" } } }), destructive: true),
-    Tool("create_creator_season", false, createSchema, destructive: scenario == "create-destructive"),
+    ..nativeNames.Where(name => scenario!="native-direct-missing" || name!="review_source_hold").Select(NativeTool),
     Tool("desktop_control", false, Schema(new { operation = new { @enum = declaredNativeNames } })),
     Tool("desktop_operation_status", true, Schema(new { task_id = new { pattern = "^[A-Fa-f0-9]{32}$" } }, ["task_id"]))
 ];

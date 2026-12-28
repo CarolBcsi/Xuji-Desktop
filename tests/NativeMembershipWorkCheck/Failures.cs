@@ -1,6 +1,48 @@
 using Xuji.Core;
 
 static partial class Program {
+    static async Task RejectMembershipDrift(NativeCreator client,Platform fake,string database,
+        NativeMembershipItem item,NativeAutoSlot grant){
+        foreach(var (mode,field,phase) in new[]{("chapter","section.title","核序前"),
+            ("owner","archive.mid","核序前"),("rename","archive.title","核序前"),
+            ("sibling","season.cid","核序前"),("drift","member.cid","排序前复查")}){
+            fake.Mode=mode;fake.Views=0;
+            try{await client.ReconcileMembership(database,item,grant,default);throw new Exception("accepted "+mode);}
+            catch(ArchiveRefreshRequiredException error){
+                var detail=new CreatorFlowIssue("账号入集查漏").Details(error);
+                Assert(detail.Contains(field)&&detail.Contains(phase)&&!detail.Contains(Name)&&
+                    !detail.Contains("888")&&!detail.Contains("预告")&&NativeCreator.RetryMembershipItem(error),
+                    "safe scoped diagnostic: "+mode+" "+detail);
+            }
+            Assert(fake.AddWrites==0&&fake.Writes==0&&!File.Exists(NativeMembershipWork.PathFor(database,99,72)),
+                "mismatch cannot reserve or write");
+        }
+        fake.Mode="";
+        Console.WriteLine("PASS owner, section, archive title, sibling CID and final CID guard before writes");
+    }
+
+    static async Task ChangedDuringReadback(NativeCreator client,Platform fake,string database,Store db,NativeAutoSlot grant){
+        var pending=NativeMembershipWork.PathFor(database,99,72);
+        var journal=File.ReadAllBytes(pending);
+        var original=NativeMembershipWork.Read(pending)!;
+        Assert(original.TargetCid==22&&original.MembersProof?.Length==64,"journal binds target and all members");
+        foreach(var mode in new[]{"replaced","sibling","legacy"}){
+            fake.Mode=mode;
+            if(mode=="legacy")(original with{TargetCid=null,MembersProof=null}).Save(pending,false);
+            var data=await client.Sync(null,default);
+            var item=NativeMembershipAudit.Plan(db,99,data).Single(x=>x.Video.Aid==2);
+            var current=File.ReadAllBytes(pending);
+            try{await client.ReconcileMembership(database,item,grant,default);throw new Exception("cleared "+mode);}
+            catch(ArchiveRefreshRequiredException e){
+                Assert(e.Explanation.Contains("排序待核")&&File.ReadAllBytes(pending).SequenceEqual(current)&&
+                    fake.Writes==1&&fake.AddWrites==0,"CID drift or legacy evidence remains fenced");
+            }
+        }
+        File.WriteAllBytes(pending,journal);
+        fake.Mode="";
+        Console.WriteLine("PASS same AID but changed target or sibling CID cannot consume an earlier sort receipt");
+    }
+
     static async Task MissingReads(NativeCreator client,Platform fake,string database,NativeMembershipItem item,
         NativeAutoSlot grant,string phase){
         var pending=NativeMembershipWork.PathFor(database,item.Uid,item.Collection);

@@ -11,10 +11,11 @@ public sealed class WeekIntakeHistoryWindow:Window {
     readonly DataGrid batches=Table("Batches",
         ("批次","Id",76),("登记时间","Time",165),("番数","Shows",65),("总集数","Items.Length",72),
         ("可撤销","Pending",75),("已交接","Handed",75),("模拟投稿授权集数","Bound",135),("运行代次","Generation",90));
+    WorkNames names=WorkNames.Empty;
     readonly DataGrid parts=Table("Parts",
-        ("番库 ID","Show",125),("季","Season",50),("集","Episode",55),("收件状态","Status",90),
+        ("番名","Show",185),("季","Season",50),("集","Episode",55),("收件状态","Status",90),
         ("登记动作","Action",150),("来源","Provider",125),("投递文件名","FileName",210),
-        ("说明","Note",235),("收件号","Id",74),("交接号","IntakeId",74));
+        ("说明","Note",235),("番库 ID","Show",125),("收件号","Id",74),("交接号","IntakeId",74));
     readonly Button proof=ButtonFor("Proof","核验所选集…"),refresh=ButtonFor("Refresh","刷新"),cancel=ButtonFor("Cancel","撤销本批未交接收件"),
         close=ButtonFor("Close","关闭");
     readonly CheckBox consent=new(){Name=Prefix+"Consent",Margin=new Thickness(0,6,0,6)};
@@ -32,7 +33,7 @@ public sealed class WeekIntakeHistoryWindow:Window {
             var style=new Style(typeof(TextBlock));
             style.Setters.Add(new Setter(MarginProperty,new Thickness(5)));
             style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-            style.Setters.Add(new Setter(ToolTipProperty,new Binding(field.Field)));
+            style.Setters.Add(new Setter(ToolTipProperty,new Binding(nameof(TextBlock.Text)){RelativeSource=RelativeSource.Self}));
             table.Columns.Add(new DataGridTextColumn{Header=field.Header,Width=field.Width,ElementStyle=style,
                 Binding=new Binding(field.Field){Mode=BindingMode.OneWay}});
         }
@@ -41,6 +42,8 @@ public sealed class WeekIntakeHistoryWindow:Window {
     }
 
     public WeekIntakeHistoryWindow(){
+        ((DataGridTextColumn)parts.Columns[0]).Binding=new Binding(nameof(WeekIntakePart.Show)){
+            Mode=BindingMode.OneWay,Converter=new SourceUi.Display<string>(id=>names.ForShow(id))};
         Title="整周收件记录 · 本机批次";
         Width=Math.Min(1120,SystemParameters.WorkArea.Width);Height=Math.Min(725,SystemParameters.WorkArea.Height);
         MinWidth=Math.Min(750,Width);MinHeight=Math.Min(520,Height);
@@ -123,7 +126,11 @@ public sealed class WeekIntakeHistoryWindow:Window {
                     outcome="无法确认撤销结果，请先核对当前收件记录。";
                 }
             }
-            var list=await Task.Run(()=>{using var db=new Store(database);return db.WeekIntakeHistory();});
+            var (list,labels)=await Task.Run(()=>{
+                using var db=new Store(database);
+                return (db.WeekIntakeHistory(),WorkNames.Read(db));
+            });
+            names=labels;
             batches.ItemsSource=list;
             summary.Text=$"共 {list.Length} 批 · 可撤销 {list.Sum(x=>x.Pending)} 集 · 已交接 {list.Sum(x=>x.Handed)} 集";
             status.Text=outcome+(list.Length==0?"暂无整周收件批次。":

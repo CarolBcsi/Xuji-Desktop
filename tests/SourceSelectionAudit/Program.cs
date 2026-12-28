@@ -16,7 +16,9 @@ try{
     db.RefreshAnimeFlowDirectory(bundled);
     var original=db.SourceProviders();
     var allowed=original.Where(x=>x.DownloadAllowed).Select(x=>x.Name).ToArray();
-    Require(bundled.Length==20&&original.Length==23&&allowed.SequenceEqual(["原站 FSDM","xfdmnext"])&&
+    Require(bundled.Length==20&&original.Count(x=>x.Family!="Animeko")==23&&
+        original.Single(x=>x.Family=="Animeko") is {Id:"Mikan",Enabled:true,DownloadAllowed:false,SupportsDownload:false}&&
+        allowed.SequenceEqual(["原站 FSDM","xfdmnext"])&&
         original.Where(x=>db.SourceDownloadAllowed(x.Id)).Select(x=>x.Name).SequenceEqual(allowed),"default grants");
     Console.WriteLine($"{DateTimeOffset.Now:O} | 临时空库 | 内置目录 {bundled.Length} | 来源 {original.Length} | 允许下载 {string.Join(" 和 ",allowed)}");
     var ads=PlaybackLineBlocklist.Read();

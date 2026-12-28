@@ -59,8 +59,9 @@ public sealed partial class Store {
             var site=targets[0].Site;
             if(!AllowedMediaHost(site,request.Url))throw new InvalidOperationException("未勾选该来源或域名不符。");
             var item=FeedObservations().Single(x=>x.Source==site&&x.Show==request.Show&&x.Season==request.Season&&x.Episode==request.Episode);
-            if(item.Mp4!=request.Url.AbsoluteUri||!AutomaticEligible(AutomaticEdition(site,EditionTags.ForAttachment("",item.Title,item.Mp4))))
-                throw new InvalidOperationException("附件已变化或不是简中正片。");
+            if(item.Mp4!=request.Url.AbsoluteUri||!AutomaticEligible(request.Show,request.Season,
+                AutomaticEdition(site,EditionTags.ForAttachment("",item.Title,item.Mp4))))
+                throw new InvalidOperationException("附件已变化或不符合本季字幕要求。");
         }
         ConfirmSource();
         CheckArrival(targets[0]);

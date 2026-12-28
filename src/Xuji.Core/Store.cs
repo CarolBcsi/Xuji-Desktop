@@ -10,7 +10,8 @@ public sealed record ImportReport(int Source,int Added,int Existing,string Hash)
 public sealed partial class Store : IDisposable {
  static Store(){SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());}
  readonly SqliteConnection db;
- const string InitialSchema="CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1), intent TEXT NOT NULL, generation INTEGER NOT NULL); INSERT OR IGNORE INTO control VALUES(1,'stopped',0); CREATE TABLE IF NOT EXISTS shows(id TEXT PRIMARY KEY, site TEXT NOT NULL, local TEXT NOT NULL, tracking INTEGER NOT NULL, download INTEGER NOT NULL, upload INTEGER NOT NULL, aliases TEXT NOT NULL, season TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, content TEXT UNIQUE NOT NULL, stage TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL); CREATE TABLE IF NOT EXISTS imports(hash TEXT PRIMARY KEY, count INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS import_reports(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);";
+ const string EventReadIndex="CREATE INDEX IF NOT EXISTS events_by_kind ON events(kind);";
+ const string InitialSchema="CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1), intent TEXT NOT NULL, generation INTEGER NOT NULL); INSERT OR IGNORE INTO control VALUES(1,'stopped',0); CREATE TABLE IF NOT EXISTS shows(id TEXT PRIMARY KEY, site TEXT NOT NULL, local TEXT NOT NULL, tracking INTEGER NOT NULL, download INTEGER NOT NULL, upload INTEGER NOT NULL, aliases TEXT NOT NULL, season TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, content TEXT UNIQUE NOT NULL, stage TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL); CREATE TABLE IF NOT EXISTS imports(hash TEXT PRIMARY KEY, count INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS import_reports(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);"+EventReadIndex;
  public Store(string path){db=OpenStore(path);}
  StoreCommand Cmd(string sql,params object[] values) {
   var c=db.CreateCommand();c.CommandText=sql;
@@ -27,10 +28,20 @@ public sealed partial class Store : IDisposable {
   throw;
  }}
  public void StartDrill()=>StartOffline(null,false);
+ // Schema writes belong to an explicit writable startup, never an ordinary
+ // Store open or a read-only journal. The INTEGER PRIMARY KEY supplies the
+ // final ordered rowid for each event kind, including reverse scans.
+ internal void InitializeReadIndexes()=>Atomic(()=>{EnsureReadIndexesInside();return true;});
+ void EnsureReadIndexesInside(){
+  Exec(EventReadIndex);
+  if(MigrationTable("animeko_observation"))
+   Exec("CREATE INDEX IF NOT EXISTS animeko_by_show ON animeko_observation(show,season,subject)");
+ }
  public bool StartOffline(long? expected,bool seed)=>Atomic(()=>{
   var s=Control();
   if(expected!=null&&s.Generation!=expected)return false;
   if(seed&&Dispatch().Mode!=WorkMode.Auto)return false;
+  EnsureReadIndexesInside();
   if(s.Intent=="simulation")return true;
   if(seed)SeedInsideTransaction();
   Exec("UPDATE control SET intent='simulation',generation=generation+1");

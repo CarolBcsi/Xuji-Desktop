@@ -137,7 +137,7 @@ internal static class RepairIndexChecks {
         check(Receive().Contains("原稿状态不支持"),"待核的计划不能放宽历史防重");
         Update([plan]);
         string allowed=Receive();
-        check(allowed.Contains("三源均无本集"),"仅已核实的本地备片可越过旧账进入来源核对");
+        check(allowed.Contains("可用来源均无本集"),"仅已核实的本地备片可越过旧账进入来源核对");
         Store.ClearPublished(session);
         check(Receive().Contains("旧回执疑账"),"会话失效后恢复普通接收的旧账保护");
         Update([plan]);

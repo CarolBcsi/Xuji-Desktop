@@ -171,11 +171,22 @@ static class Program {
             Set(host,"ownedPreparation",db.Control().Generation);
             Set(host,"previousDispatch",previous);
             Check(pane.ContinuousRunning&&!pane.CancelForScopePause("其他番剧暂停","Outside"),"暂停不在投稿范围内的番剧不终止本次授权");
+            var active=db.Control();
             Click(upload);
-            Check(!pane.ContinuousRunning&&!slot.ValidAt(DateTimeOffset.UtcNow)&&db.Control().Intent=="stopped"&&db.Dispatch()==previous,"暂停上传立即撤销授权并停止自有准备队列");
-            Check(host.Status.Text.Contains("重新确认")&&host.PauseSummary.Text.Contains("上传"),"主窗同时显示暂停项和重新启动提示");
+            Check(upload.Tag is true&&pane.ContinuousRunning&&slot.SameWorkflow(db,99,DateTimeOffset.UtcNow)&&
+                !slot.SameScope(db,99,DateTimeOffset.UtcNow)&&db.Control()==active&&db.Dispatch().Mode==WorkMode.Prepare,
+                "单独暂停上传拒绝新投稿，保留本轮准备和回查");
+            Check(host.Status.Text.Contains("已暂停新投稿")&&host.PauseSummary.Text.Contains("上传"),"主窗提示仅暂停新投稿");
             Click(upload);
-            Check(!pane.ContinuousRunning&&!db.Pauses().Any(x=>x.Paused)&&db.Control().Intent=="stopped","恢复后不自动重启或重新授权");
+            Check(upload.Tag is false&&pane.ContinuousRunning&&slot.SameScope(db,99,DateTimeOffset.UtcNow)&&
+                db.Control()==active&&db.Dispatch().Mode==WorkMode.Prepare&&host.Status.Text.Contains("已恢复投稿"),
+                "解除上传暂停继续同一轮次和原范围");
+            Click(prepare);
+            Check(prepare.Tag is true&&!pane.ContinuousRunning&&!slot.ValidAt(DateTimeOffset.UtcNow)&&
+                db.Control().Intent=="stopped"&&db.Dispatch()==previous&&host.Status.Text.Contains("重新确认"),
+                "暂停准备立即撤销授权并停止自有准备队列");
+            Click(prepare);
+            Check(!pane.ContinuousRunning&&!db.Pauses().Any(x=>x.Paused)&&db.Control().Intent=="stopped","恢复准备后不自动重启或重新授权");
             await (Task)typeof(MainWindow).GetMethod("StopDesktop",Members)!.Invoke(host,[false])!;
             Check(timer.IsEnabled&&!recovery.IsEnabled&&db.Control().Intent=="stopped"&&host.StudioHost.Content==null,"全部停止后保留显示刷新、停止后台监督和投稿工作台");
             db.SetScopePaused("preparation","",true);

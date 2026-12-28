@@ -75,6 +75,8 @@ public sealed record CreatorDirectory(DateTimeOffset Captured,DirectoryVideo[] V
                 if(total>=0&&total!=n||verify&&n!=expected)throw ReadChanged($"{name}总数在同步期间发生变化。");
                 total=n;
                 var rows=data.GetProperty("rows");
+                if(archive&&rows.GetArrayLength()<Math.Min(size,total-seen))
+                    throw ReadChanged("稿件分页缺行，丢弃整批目录后重新核对。");
                 if(rows.GetArrayLength()!=Math.Min(size,total-seen))
                     throw new InvalidDataException("分页条数与总数不符，不能据此判定缺失。");
                 foreach(var row in rows.EnumerateArray())accept(row,page);
@@ -86,6 +88,7 @@ public sealed record CreatorDirectory(DateTimeOffset Captured,DirectoryVideo[] V
         var videos=new Dictionary<long,DirectoryVideo>();
         var seasons=new Dictionary<long,DirectorySeason>();
         async Task Lists(bool verify){
+            var originalBvs=verify?videos.Values.Select(v=>v.Bvid).ToHashSet(StringComparer.Ordinal):null;
             var aids=new Dictionary<long,int>();
             var bvids=new HashSet<string>(StringComparer.Ordinal);
             var ids=new HashSet<long>();
@@ -107,6 +110,8 @@ public sealed record CreatorDirectory(DateTimeOffset Captured,DirectoryVideo[] V
                 else if(videos.GetValueOrDefault(aid)!=entry){
                     if(videos.GetValueOrDefault(aid) is {} original&&original.Bvid==entry.Bvid&&original.Title==entry.Title)
                         throw ReadChanged($"稿件 {aid} 在同步期间变更了审核状态。");
+                    if(!videos.ContainsKey(aid)&&!originalBvs!.Contains(entry.Bvid))
+                        throw ReadChanged("核对期间稿件列表发生替换，需重新读取完整目录。");
                     throw new InvalidDataException($"稿件 {aid} 的身份、标题或状态发生变化。");
                 }
             });
@@ -117,8 +122,12 @@ public sealed record CreatorDirectory(DateTimeOffset Captured,DirectoryVideo[] V
                 string title=Title(row);
                 int? state=Optional(row,"state"),count=Count(row);
                 if(!verify)seasons.Add(id,new(id,title,state,count,[],false));
-                else if(!seasons.TryGetValue(id,out var old)||old.Title!=title||old.State!=state||old.Count!=count)
-                    throw new InvalidDataException($"合集 {id} 的身份、标题、状态或计数发生变化。");
+                else if(!seasons.TryGetValue(id,out var old)||old.Title!=title||old.State!=state)
+                    throw new InvalidDataException($"合集 {id} 的身份、标题或状态发生变化。");
+                else if(old.Count!=count){
+                    if(old.Count!=null&&count!=null)throw ReadChanged($"合集 {id} 的成员数在同步期间变化。");
+                    throw new InvalidDataException($"合集 {id} 的计数无法核实。");
+                }
             });
             if(ids.Count!=seasons.Count)throw new InvalidDataException("两次合集总数不一致。");
         }
@@ -165,7 +174,9 @@ public sealed record CreatorDirectory(DateTimeOffset Captured,DirectoryVideo[] V
             progress?.Report(failure);
             if(Refreshable(e)||e is HttpRequestException or TimeoutException or OperationCanceledException)
                 throw ReadChanged(failure,e);
-            throw new InvalidDataException(failure);
+            // Keep the typed platform reason for the caller's limited read
+            // recovery (e.g. one unavailable collection). Never retain URLs.
+            throw new InvalidDataException(failure,NativeCreator.ResponseCode(e)!=null?e:null);
         }
     }
 }

@@ -4,14 +4,71 @@ using System.Windows;
 
 namespace Xuji.Desktop;
 
+using System.Diagnostics;
+using System.IO;
+
 /// <summary>
 /// Interaction logic for App.xaml
 /// </summary>
 public partial class App : Application
 {
     DesktopInstance? session;
+    internal bool OwnsDesktop=>session?.IsPrimary==true;
     internal bool LocalStart {get;private set;}
     internal bool OpenCreator {get;private set;}
+    // Only installed sibling builds for the current user session participate.
+    // Never kill a process based on its name, or stop a newer build on downgrade.
+    static void StopOlderBuilds(){
+        if(!Version.TryParse(Store.InstalledVersion,out var here))return;
+        var folder=new DirectoryInfo(AppContext.BaseDirectory);
+        if(folder.Parent is not {} packages||!folder.Name.Equals("Creator-"+Store.InstalledVersion,StringComparison.OrdinalIgnoreCase))return;
+        using var current=Process.GetCurrentProcess();
+        var older=new List<Process>();
+        try{
+            foreach(var name in new[]{"Xuji.Desktop","Xuji.Worker"}){
+                foreach(var process in Process.GetProcessesByName(name)){
+                    bool keep=false;
+                    try{
+                        if(process.Id==Environment.ProcessId||process.SessionId!=current.SessionId||process.HasExited)continue;
+                        if(process.MainModule?.FileName is not {} file)continue;
+                        var root=new FileInfo(file).Directory;
+                        if(name=="Xuji.Worker"){
+                            if(root==null||!string.Equals(root.Name,"worker",StringComparison.OrdinalIgnoreCase))continue;
+                            root=root.Parent;
+                        }
+                        if(root?.Parent==null||!string.Equals(root.Parent.FullName,packages.FullName,StringComparison.OrdinalIgnoreCase)||
+                           string.Equals(root.FullName,folder.FullName,StringComparison.OrdinalIgnoreCase)||
+                           !root.Name.StartsWith("Creator-",StringComparison.OrdinalIgnoreCase)||
+                           !Version.TryParse(root.Name[8..],out var other))continue;
+                        if(other>=here)throw new InvalidDataException("同版或更新的工作台正在运行，请使用当前版本。");
+                        older.Add(process);keep=true;
+                    }catch(InvalidOperationException)when(process.HasExited){}
+                    finally{if(!keep)process.Dispose();}
+                }
+            }
+            if(older.Count==0)return;
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            System.Text.Json.JsonElement Request(string operation,object parameters){
+                var command=CreatorControlProtocol.Encode(operation,System.Text.Json.JsonSerializer.SerializeToElement(parameters));
+                string line=CreatorCommandClient.SendRaw(command,timeout.Token).GetAwaiter().GetResult();
+                using var reply=System.Text.Json.JsonDocument.Parse(line);
+                if(!reply.RootElement.GetProperty("ok").GetBoolean())throw new InvalidDataException("旧版没有确认退出。");
+                return reply.RootElement.GetProperty("snapshot").Clone();
+            }
+            var info=Request("get_desktop_info",new{});
+            var identity=info.GetProperty("identity");
+            if(!older.Any(p=>p.Id==identity.GetProperty("processId").GetInt32()&&p.ProcessName=="Xuji.Desktop"&&!p.HasExited))
+                throw new InvalidDataException("旧版进程与工作台实例不一致。");
+            if(info.GetProperty("work").GetProperty("creator").GetProperty("busy").GetBoolean())
+                throw new InvalidDataException("旧工作台正在处理任务，保留在途回执。");
+            Request("shutdown_desktop",new{expected_instance_id=identity.GetProperty("instanceId").GetString(),
+                expected_revision=info.GetProperty("revision").GetString()});
+            var limit=Stopwatch.StartNew();
+            foreach(var process in older)
+                if(!process.WaitForExit((int)Math.Max(0,15000-limit.ElapsedMilliseconds)))
+                    throw new InvalidDataException("旧版工作台、后台或 MCP 尚未退出。");
+        }finally{foreach(var process in older)process.Dispose();}
+    }
     protected override void OnExit(ExitEventArgs e){session?.Dispose();base.OnExit(e);}
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e){
         (MainWindow as Xuji.Desktop.MainWindow)?.AllowSessionExit();base.OnSessionEnding(e);
@@ -34,15 +91,17 @@ public partial class App : Application
             try{RuntimePaths.InitializeStudio();}
             catch(Exception ex){MessageBox.Show("未启动队列。"+ex.Message,"序集");Shutdown(1);return;}
         }
+        if(!LocalStart && (e.Args is [] or ["--creator"] or ["--queue"])){
+            try{StopOlderBuilds();}
+            catch(Exception ex){
+                MessageBox.Show("尚未切换版本，为防止两个版本同时运行，本次没有启动。\\n"+ex.Message,"序集");
+                Shutdown(1);return;
+            }
+        }
         if(e.Args is ["--queue"] or ["--sources"] or ["--watch"]){
             base.OnStartup(e);
-            MainWindow=e.Args[0]!="--queue"?new MultiSourceWindow(e.Args[0]=="--watch",e.Args[0]=="--sources"):new Window{
-                Title="序集 · 自动排片",Width=615,Height=610,MinWidth=410,MinHeight=330,
-                Content=new System.Windows.Controls.ScrollViewer{
-                    VerticalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto,
-                    Content=new AutoQueuePanel{Margin=new Thickness(16)}
-                }
-            };
+            MainWindow=e.Args[0]!="--queue"?new MultiSourceWindow(e.Args[0]=="--watch",e.Args[0]=="--sources"):
+                AutoQueuePanel.StandaloneWindow();
             MainWindow.Show();return;
         }
         if(e.Args is ["--anich"]){
@@ -73,7 +132,7 @@ public partial class App : Application
             bool other=session.DifferentBuild;
             session.Dispose();session=null;
             if(!other){Shutdown();return;}
-            var answer=MessageBox.Show("另一版本的序集仍在使用资料库，新版尚未启动。\n\n请在旧窗口左下角或托盘菜单点「退出并停止后台」。点 × 只会收起到托盘。\n\n旧版退出后点「确定」重试，或点「取消」保留旧版。",
+            var answer=MessageBox.Show("另一版本的序集仍在使用资料库，新版尚未启动。\n\n请在旧窗口左下角或托盘菜单点「退出并停止后台」。如旧版已最小化，请从任务栏或托盘恢复后退出。\n\n旧版退出后点「确定」重试，或点「取消」保留旧版。",
                 "序集 "+DesktopInstance.VersionLabel+" · 等待旧版退出",MessageBoxButton.OKCancel,MessageBoxImage.Information);
             if(answer!=MessageBoxResult.OK){Shutdown();return;}
         }

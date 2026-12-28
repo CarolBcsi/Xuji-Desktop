@@ -82,9 +82,68 @@ static partial class Program {
             var unique=directory with{Videos=[Video(301,3),Video(310,10),Video(302,2),Video(312,12)]};
             Check(Read(unique).GetProperty("orderState").GetString()=="out_of_order",
                 "numeric member order distinguishes episode ten from episode two");
+            var joinedAt=unique.Captured.AddSeconds(5);
+            var joined=new NativePost(99,72,2,unique.Videos[2].Title,new string('c',64),302,unique.Videos[2].Bvid,"等待排序",joinedAt);
+            HashSet<long> Due(NativePost post,CreatorDirectory? view=null,bool read=true)=>
+                CreatorWorkspace.ConfirmedMemberReceipts([post],99,view??unique,joinedAt.AddSeconds(1),id=>read&&id==72);
+            Check(Due(joined).SetEquals([302L])&&Due(joined with{Stage="排序待核"}).SetEquals([302L])&&
+                Due(joined with{Stage="入集待核"}).SetEquals([302L]),
+                "a group-only read after the join immediately resumes the independent receipt check without waiting for another transfer");
+            Check(Due(joined,read:false).Count==0&&Due(joined with{Updated=joinedAt.AddSeconds(2)}).Count==0&&
+                Due(joined with{Stage="已公开入集并核序"}).Count==0&&Due(joined with{Collection=73}).Count==0&&
+                Due(joined with{Title="其他稿件"}).Count==0&&Due(joined with{Uid=100}).Count==0&&
+                Due(joined,unique with{Videos=[unique.Videos[2] with{State=-4}]}).Count==0&&
+                Due(joined,unique with{Seasons=[group with{Members=[301,310,312],Count=3}]}).Count==0,
+                "group-only checks reject missing members, other accounts, nonpublic or renamed videos and reads predating the receipt");
+            var posted=joined with{Stage="已公开入集并核序"};
+            var monitored=new NativeReview(99,72,2,posted.Aid,posted.Bvid,posted.Title,0,true,NativeReview.First,
+                "稿件流量受影响 · 稿件中发现问题。"){
+                Edit=new(99,posted.Aid,posted.Bvid,72,2,posted.Sha256,410,1400,3600,NativeTrafficEdit.Waiting,joinedAt,joinedAt)
+            };
+            var stamp=joinedAt.AddMinutes(2);
+            Check(!CreatorWorkspace.TrafficProbeDue(posted,monitored,stamp.AddSeconds(-1),default)&&
+                CreatorWorkspace.TrafficProbeDue(posted,monitored,stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted,monitored,stamp,stamp.AddMinutes(1)),
+                "confirmed replacement has an early targeted check and a per-archive backoff");
+            Check(!CreatorWorkspace.TrafficProbeDue(joined,monitored,stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted with{Episode=9},monitored,stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted with{Uid=9},monitored,stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted,monitored with{Reason="原稿详情已确认版权限制"},stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted,monitored with{PendingEdit=new(515,joinedAt)},stamp,default)&&
+                !CreatorWorkspace.TrafficProbeDue(posted,monitored with{Edit=null},stamp,default),
+                "traffic monitoring cannot replace missing or ambiguous editor receipts");
+            Check(CreatorWorkspace.NextTrafficProbe(joinedAt,stamp)==stamp.AddMinutes(5)&&
+                CreatorWorkspace.NextTrafficProbe(joinedAt,joinedAt.AddMinutes(28))==joinedAt.AddMinutes(30)&&
+                CreatorWorkspace.NextTrafficProbe(joinedAt,joinedAt.AddMinutes(33))==joinedAt.AddMinutes(38),
+                "a five minute probe cannot push the first full observation past the traffic deadline");
             var ascending=unique with{Seasons=[group with{Members=[302,301,310,312]}]};
             Check(Read(ascending).GetProperty("orderState").GetString()=="ascending",
                 "numeric ascending order is recognized without a platform write");
+            var directoryProperty=typeof(NativeCreator).GetProperty(nameof(NativeCreator.Directory))!;
+            directoryProperty.SetValue(creator,unique);
+            var publish=typeof(NativeCreator).GetMethod("ObserveMembers",Flags)!;
+            publish.Invoke(creator,[unique,99L,72L,ascending.Seasons[0].Members]);
+            var observed=Snapshot(await Call("list_creator_collection_members",new{collection_id=72,offset=0,limit=20}));
+            var list=Snapshot(await Call("list_creator_collections",new{offset=0,limit=20}));
+            var versionAfter=observed.GetProperty("expected_version").GetString();
+            Check(observed.GetProperty("orderState").GetString()=="ascending"&&
+                observed.GetProperty("items")[0].GetProperty("aid").GetInt64()==302&&
+                versionAfter==list.GetProperty("expected_version").GetString()&&versionAfter==CreatorWorkspace.DirectoryVersion(99,ascending)&&
+                ReferenceEquals(creator.Directory,unique)&&creator.Directory.Seasons[0].Members[0]==301,
+                "MCP member list and collection version immediately reflect confirmed order while the upload snapshot stays unchanged");
+            Check((await Call("manage_creator_season",new{action="add",expected_version=CreatorWorkspace.DirectoryVersion(99,unique),
+                collection_id=72,aid=310})).State=="stale","old version cannot authorize a management write during handoff");
+            directoryProperty.SetValue(creator,directory);
+            publish.Invoke(creator,[unique,99L,72L,ascending.Seasons[0].Members]);
+            publish.Invoke(creator,[directory,100L,72L,ascending.Seasons[0].Members]);
+            Check(ReferenceEquals(creator.ObservedDirectory,directory),"late readback from a replaced directory or another owner is discarded");
+            var previousState=Program.Read<string>(pane,"autoState");
+            Set(pane,"autoState","transferring");
+            typeof(CreatorWorkspace).GetMethod("ScheduleMembershipReadback",Flags)!.Invoke(pane,[72L]);
+            Check(Program.Read<string>(pane,"autoState")=="transferring"&&Program.Read<HashSet<long>>(pane,"changedCollections").Contains(72)&&
+                Program.Read<DateTimeOffset?>(pane,"nextAfterReceipt")<=DateTimeOffset.UtcNow.AddSeconds(2),
+                "background membership readback requests a focused refresh without masking an active upload");
+            Set(pane,"autoState",previousState);
             var stale=ascending with{Captured=DateTimeOffset.UtcNow.AddHours(-1)};
             Check(Read(stale).GetProperty("orderState").GetString()=="unverified"&&
                 Read(stale).GetProperty("directory").GetProperty("state").GetString()=="stale",

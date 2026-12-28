@@ -64,7 +64,28 @@ internal static class NvencPipeline {
             await Run(ffmpeg,args(false),ct,meter).ConfigureAwait(false);
         }
     }
+    // Reserve at the leaf only. Tail composition, retries and each part call
+    // this separately. Never hold a seat while awaiting another encoder.
+    // Existence, not thread-affine ownership, is the lease. The OS reclaims
+    // the handle on process exit. A failed contender immediately closes its copy.
+    internal static async Task<IDisposable> EncoderSeatAsync(CancellationToken ct){
+        var prefix=RuntimePaths.Pipe(RuntimePaths.Database)+"-nvenc-";
+        while(true){
+            ct.ThrowIfCancellationRequested();
+            for(int i=0;i<2;i++){
+                var handle=new Mutex(false,prefix+i,out var created);
+                if(created)return handle;
+                handle.Dispose();
+            }
+            await Task.Delay(200,ct).ConfigureAwait(false);
+        }
+    }
     internal static async Task Run(string ffmpeg,string[] args,CancellationToken ct,EncodeProgress? progress=null){
+        using var fence=MediaWorkScope.Link(ct);
+        ct=fence.Token;
+        using var seat=await EncoderSeatAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        progress?.StartEncoder();
         try{await MediaEngine.RunProcess(ffmpeg,args,ct,progress).ConfigureAwait(false);}
         catch(IOException ex){
             ct.ThrowIfCancellationRequested();

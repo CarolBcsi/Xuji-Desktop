@@ -21,6 +21,8 @@ public sealed class FeedMonitorPanel : UserControl {
     readonly DataGrid table=new(){Name="FeedRows",AutoGenerateColumns=false,IsReadOnly=true,CanUserAddRows=false,
         HeadersVisibility=DataGridHeadersVisibility.Column,MinHeight=90,Background=Brushes.White};
     CancellationTokenSource? running;
+    WorkNames works=WorkNames.Empty;
+    Dictionary<string,string> providers=[];
 
     public FeedMonitorPanel(){
         NameScope.SetNameScope(this,new NameScope());
@@ -51,9 +53,36 @@ public sealed class FeedMonitorPanel : UserControl {
         };
         foreach(var button in new[]{multi,import,refresh,cancel,pauses}){button.Margin=new Thickness(0,0,8,2);actions.Children.Add(button);}
         top.Children.Add(actions);top.Children.Add(status);DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
-        foreach(var (name,key,width) in new[]{("首次观察","LocalTime",153),("来源","Source",82),("番剧 ID","Show",86),("季","Season",46),("集","Episode",53),("标题","Title",0),("媒体来源","Media",128)})
-            table.Columns.Add(new DataGridTextColumn{Header=name,Binding=new Binding(key),MinWidth=width==0?110:40,
-                Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width)});
+        // Imported IDs may be site-specific. Show an exact library lookup
+        // alongside the original item title, never replace the feed's key.
+        foreach(var (name,key,width) in new[]{("番库对应","Show",170),("季","Season",46),("集","Episode",53),("条目标题","Title",0),
+            ("来源","Source",125),("首次观察","LocalTime",162),("媒体来源","Media",128)}){
+            var binding=new Binding(key){Mode=BindingMode.OneWay};
+            if(name=="番库对应")binding.Converter=new SourceUi.Display<string>(id=>works.ForShow(id));
+            if(name=="来源")binding.Converter=new SourceUi.Display<string>(id=>SourceWorkspace.Friendly(providers.GetValueOrDefault(id,id)));
+            var style=SourceUi.ReadableCell();
+            if(name is "番库对应" or "条目标题"){
+                style.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
+                style.Setters.Add(new Setter(MaxHeightProperty,62d));
+            }
+            table.Columns.Add(new DataGridTextColumn{Header=name,Binding=binding,ElementStyle=style,
+                MinWidth=width==0?120:width,Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width)});
+        }
+        // Technical identities remain inspectable without two repetitive
+        // columns. A narrow view keeps the work, episode, title and provider.
+        table.RowStyle=new Style(typeof(DataGridRow),TryFindResource(typeof(DataGridRow)) as Style){
+            Setters={new Setter(ToolTipProperty,new Binding{Converter=new SourceUi.Display<FeedEntry>(r=>
+                $"{r.LocalTime}　{r.Media}　来源代号 {r.Source}　番剧编号 {r.Show}")})}};
+        table.SizeChanged+=(_,e)=>{
+            if(!e.WidthChanged)return;
+            var width=e.NewSize.Width;
+            table.Columns[5].Visibility=width>=800?Visibility.Visible:Visibility.Collapsed;
+            table.Columns[6].Visibility=width>=975?Visibility.Visible:Visibility.Collapsed;
+            double text=width-25-46-53-125-(width>=800?162:0)-(width>=975?128:0);
+            double name=Math.Clamp(text*.59,170,420);
+            table.Columns[0].Width=name;
+            table.Columns[3].Width=Math.Max(120,text-name);
+        };
         root.Children.Add(table);Content=root;
         Loaded+=async (_,_)=>await Read(null);
         Unloaded+=(_,_)=>{running?.Cancel();consent.IsChecked=false;};
@@ -93,11 +122,14 @@ public sealed class FeedMonitorPanel : UserControl {
         source.IsEnabled=show.IsEnabled=season.IsEnabled=consent.IsEnabled=import.IsEnabled=refresh.IsEnabled=false;
         cancel.IsEnabled=true;status.Text="正在读取本机记录…";
         try{
-            var (result,rows)=await Task.Run(()=>{
+            var (result,rows,names,sources)=await Task.Run(()=>{
                 using var db=new Store(RuntimePaths.Database);
                 var report=path==null?null:db.ImportFeedSnapshot(label,id,n,ReadLocal(path),authorized,cts.Token);
-                return (report,db.FeedObservations());
+                var entries=db.FeedObservations();
+                return (report,entries,entries.Count==0?WorkNames.Empty:WorkNames.Read(db),
+                    entries.Count==0?new Dictionary<string,string>():db.SourceProviders().ToDictionary(p=>p.Id,p=>p.Name));
             },cts.Token);
+            works=names;providers=sources;
             table.ItemsSource=rows;
             var total=rows.Count==0?"暂无观察记录。":$"本机累计 {rows.Count} 条。";
             if(result==null){status.Text=total+" 此操作只刷新本机记录。";return;}

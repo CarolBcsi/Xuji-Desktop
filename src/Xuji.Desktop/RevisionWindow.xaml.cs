@@ -18,6 +18,8 @@ public partial class RevisionWindow : Window {
     RevisionProof[] proofs=[];
     public RevisionWindow(string search=""){
         InitializeComponent();Filter.Text=search;
+        foreach(var column in Rows.Columns.OfType<DataGridTextColumn>())
+            if(column.Binding is System.Windows.Data.Binding {Path.Path:{} path})column.ElementStyle=MediaSurface.Cell(path);
         Loaded+=(_,_)=>Reload();
         Rows.SelectionChanged+=(_,_)=>Invalidate();
         Filter.TextChanged+=(_,_)=>{Rows.ItemsSource=null;Invalidate();Status.Text="点击刷新候选，按当前原因筛选。";};

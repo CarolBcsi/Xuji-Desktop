@@ -51,18 +51,39 @@ public static class CreatorTitles {
                 basis="显式绑定合集默认模板";
             }
         }
-        var title=FormatTitle(template,episode);
+        var title=Canonicalize(FormatTitle(template,episode),show,episode);
         bool occupied=history.Any(h=>h.Collection==collection&&h.Episode==episode);
         bool duplicate=history.Any(h=>h.Title?.Trim()==title);
         if(occupied)basis+="；本地同合集同集已占用";
         if(duplicate)basis+="；本地标题重复";
         return new(title,basis,occupied||duplicate);
     }
-    static string DefaultTemplate(string show)=>$"第§N§话【{show}】【简中字幕】";
+    // Keep short names readable at a glance. Longer names put the episode first
+    // so the list remains scannable. The corner brackets are hollow and reserved
+    // for the work name. Subtitle tags keep their existing square brackets.
+    const int ShortNameLimit=12;
+    static string DefaultTemplate(string show)=>BuildTemplate(show,Marker,"简中字幕");
     internal static string FirstTitle(string show,int episode){
         if(string.IsNullOrWhiteSpace(show)||episode is <1 or >99999)
             throw new InvalidDataException("缺少首集番名或有效集号。");
         return FormatTitle(DefaultTemplate(show.Trim()),episode);
+    }
+
+    static string BuildTemplate(string show,string episode,string caption){
+        string work=$"『{show.Trim('『','』','【','】')}』";
+        bool shortName=show.Trim().Count(c=>!char.IsWhiteSpace(c))<=ShortNameLimit;
+        string ep=episode+"话";
+        string suffix=string.IsNullOrWhiteSpace(caption)?"":$"【{caption}】";
+        return shortName?$"{work}第{ep}{suffix}":$"第{ep}{work}{suffix}";
+    }
+
+    static string Canonicalize(string title,string show,int episode){
+        string cleanShow=show.Trim().Trim('『','』','【','】');
+        if(cleanShow.Length==0||!title.Contains(cleanShow,StringComparison.Ordinal))return title;
+        string caption="";
+        foreach(var tag in new[]{"简中字幕","繁中字幕","简繁字幕"})
+            if(title.Contains($"【{tag}】",StringComparison.Ordinal)){caption=tag;break;}
+        return FormatTitle(BuildTemplate(cleanShow,"§N§",caption),episode);
     }
     static string FormatTitle(string template,int episode){
         if(string.IsNullOrWhiteSpace(template)||!template.Contains(Marker)||

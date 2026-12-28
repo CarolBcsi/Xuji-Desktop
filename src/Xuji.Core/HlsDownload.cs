@@ -270,28 +270,33 @@ public static class HlsDownload {
     internal static async Task<string> DownloadCore(Uri manifest,string? body,HttpMessageHandler transport,string root,
         string encoder,IProgress<string>? progress,CancellationToken token,Action? guard=null,Uri? referer=null,bool programme=false){
         using var client=new HttpClient(new MediaRedirects(transport)){Timeout=TimeSpan.FromSeconds(60),MaxResponseContentBufferSize=PartLimit};
-        async Task<byte[]> Read(Uri url,bool playlist=false){
+        var requestGate=new object();
+        async Task<HttpResponseMessage> Open(Uri url,bool playlist,CancellationToken ct){
             CheckAddress(url);
-            guard?.Invoke();
+            lock(requestGate)guard?.Invoke();
             using var request=new HttpRequestMessage(HttpMethod.Get,url);
             request.Headers.UserAgent.ParseAdd("Xuji/0.52");
             if(referer!=null)request.Headers.Referrer=referer;
             var cookie=SiteCookieStore.Header(url);
             if(cookie.Length>0)request.Headers.TryAddWithoutValidation("Cookie",cookie);
-            using var response=await client.SendAsync(request,token).ConfigureAwait(false);
+            return await client.SendAsync(request,playlist?HttpCompletionOption.ResponseContentRead:
+                HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+        }
+        async Task<byte[]> ReadPlaylist(Uri url){
+            using var response=await Open(url,true,token).ConfigureAwait(false);
             if(response.StatusCode!=HttpStatusCode.OK||response.Headers.Location!=null)
                 throw new InvalidDataException($"媒体返回 HTTP {(int)response.StatusCode}，已停止接收。");
-            if(playlist)manifest=response.RequestMessage!.RequestUri!;
+            manifest=response.RequestMessage!.RequestUri!;
             return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
         }
         static string Text(byte[] b)=>new UTF8Encoding(false,true).GetString(b).TrimStart('\uFEFF');
-        byte[] first=body!=null?Encoding.UTF8.GetBytes(body):await SegmentTransfer.Read(()=>Read(manifest,true),token).ConfigureAwait(false);
+        byte[] first=body!=null?Encoding.UTF8.GetBytes(body):await SegmentTransfer.Read(()=>ReadPlaylist(manifest),token).ConfigureAwait(false);
         guard?.Invoke();
         var list=HlsManifest.Parse(manifest,Text(first));
         if(list.Variants.Length>0){
             var best=list.BestVariant(programme);
             manifest=best.Uri;
-            first=await SegmentTransfer.Read(()=>Read(manifest,true),token).ConfigureAwait(false);
+            first=await SegmentTransfer.Read(()=>ReadPlaylist(manifest),token).ConfigureAwait(false);
             guard?.Invoke();
             list=HlsManifest.Parse(manifest,Text(first));
             if(list.Variants.Length>0)throw new InvalidDataException("多级清晰度列表不支持。");
@@ -318,33 +323,18 @@ public static class HlsDownload {
         if(list.Map!=null)items[0]=list.Map;
         for(int i=0;i<list.Segments.Length;i++)items[i+(list.Map!=null?1:0)]=list.Segments[i].Uri;
         var checks=new string[items.Length];
+        var parallel=SourceNetwork.SegmentParallelism;
         var reception=new SegmentTransfer.Reception(items.Length,12L*1024*1024*1024,progress);
-        var sync=new object();
-        long nextCheck=0;
         async ValueTask Transfer(int i,CancellationToken ct){
+            // Open already guards each request, including retries. A complete
+            // local receipt performs no network access.
             string part=At($"{i:D6}.bin"),digest=At($"{i:D6}.sha256");
-            string hash;
-            int size;
-            if(File.Exists(part)&&File.Exists(digest)&&new FileInfo(part).Length<=PartLimit){
-                (hash,size)=await CheckPartAsync(part,ct).ConfigureAwait(false);
-                if(hash!=await File.ReadAllTextAsync(digest,ct))throw new InvalidDataException($"分片 {i+1} 校验失败。");
-            }else{
-                lock(sync){
-                    if(Environment.TickCount64>=nextCheck){guard?.Invoke();nextCheck=Environment.TickCount64+750;}
-                }
-                var b=await SegmentTransfer.Read(()=>Read(items[i]),ct).ConfigureAwait(false);
-                if(items[i].AbsolutePath.EndsWith(".ts",StringComparison.OrdinalIgnoreCase)&&!TransportStream(b))
-                    throw new InvalidDataException($"分片 {i+1} 不是完整的 TS。");
-                hash=Hash(b);
-                size=b.Length;
-                if(File.Exists(part)){
-                    if(new FileInfo(part).Length!=size||await CheckPartAsync(part,ct).ConfigureAwait(false)!=(hash,size))
-                        throw new InvalidDataException("中断文件冲突。");
-                }else await Publish(part,b,ct);
-                await Publish(digest,Encoding.ASCII.GetBytes(hash),ct);
-            }
-            checks[i]=hash;
-            reception.Received(size);
+            var kind=items[i].AbsolutePath.EndsWith(".ts",StringComparison.OrdinalIgnoreCase)?
+                SegmentTransfer.Packets.Header:SegmentTransfer.Packets.None;
+            var received=await SegmentTransfer.Receive(part,digest,PartLimit,kind,
+                cancel=>Open(items[i],false,cancel),ct).ConfigureAwait(false);
+            checks[i]=received.Digest;
+            reception.Received(received.Size);
         }
         int offset=0;
         if(programme&&list.Map==null){
@@ -367,7 +357,7 @@ public static class HlsDownload {
             }
         }
         await Parallel.ForEachAsync(Enumerable.Range(offset,items.Length-offset),new ParallelOptions{
-            MaxDegreeOfParallelism=4,CancellationToken=token},Transfer).ConfigureAwait(false);
+            MaxDegreeOfParallelism=parallel,CancellationToken=token},Transfer).ConfigureAwait(false);
         string batch=Guid.NewGuid().ToString("N");
         string listFile=At(batch+".ffconcat"),mp4=At(batch+".mp4");
         var markers=new List<string>();

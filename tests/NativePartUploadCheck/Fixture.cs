@@ -2,7 +2,7 @@ using System.Net;
 using System.Text.Json;
 
 sealed class Fixture(int uid=99,string scenario="ok"):HttpMessageHandler {
-    internal int Tickets,Merges,Writes,Puts;
+    internal int Tickets,Merges,Writes,Puts,Preuploads;
     internal string[] Expected=[];
     internal List<string> Titles=[],Files=[];
     FileStream? input;
@@ -21,17 +21,21 @@ sealed class Fixture(int uid=99,string scenario="ok"):HttpMessageHandler {
                 if(!got.AsSpan().SequenceEqual(expected))throw new InvalidDataException("分片内容不符");
                 return Json(new{});
             }
-            if(uri.Query.StartsWith("?uploads&"))return Json(new{upload_id="offline"});
+            if(uri.Query.StartsWith("?uploads=&"))return Json(new{upload_id="offline"});
             if(input!.Position!=input.Length)throw new InvalidDataException("未传输全部内容");
             input.Dispose();Merges++;
+            if(scenario=="lost-merge")throw new IOException("模拟合并确认丢失");
             return Json(new{OK=1});
         }
         var season=new{id=72,mid=uid,title="全12集【星港】【简中字幕】周三更新",epCount=2,state=0};
         var section=new{id=73,mid=uid,seasonId=72,epCount=2,state=0};
         var episodes=new[]{new{aid=1},new{aid=4}};
         if(uri.AbsolutePath=="/preupload"){
+            Preuploads++;
+            if(scenario=="406"&&Tickets==1)return new(HttpStatusCode.NotAcceptable);
+            if(scenario=="preupload-day"&&Tickets==1)return Json(new{code=-1,message="今日投稿次数已达上限"});
             if(scenario=="interrupt"&&Tickets==1)throw new IOException("模拟传输中断");
-            if(scenario=="disconnect"&&Tickets==1)throw new HttpRequestException(HttpRequestError.ConnectionError,
+            if((scenario=="disconnect"||scenario=="resume"&&Preuploads==2)&&Tickets==1)throw new HttpRequestException(HttpRequestError.ConnectionError,
                 "测试传输断线",new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset));
             input=File.OpenRead(Expected[Tickets++]);
             return Json(new{endpoint="//fixture.bilivideo.com",upos_uri=$"upos://offline/store{Tickets}.mp4",

@@ -76,7 +76,9 @@ public sealed class MigrationAuditWindow : Window {
         void Columns(params (string Name,string Property,int Width)[] columns){
             foreach(var (name,prop,width) in columns)
                 grid.Columns.Add(new DataGridTextColumn{Header=name,Binding=new Binding(prop),ElementStyle=wrapped,
-                    Width=width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width),MinWidth=70});
+                    Width=columns.Length>4?new DataGridLength(width,DataGridLengthUnitType.Star):
+                        width==0?new DataGridLength(1,DataGridLengthUnitType.Star):new DataGridLength(width),
+                    MinWidth=columns.Length>4?Math.Max(name.Length*14+20,prop is "Kind" or "Group"?82:52):75});
         }
         switch(view.SelectedIndex){
             case 0:

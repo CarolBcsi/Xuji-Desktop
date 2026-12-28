@@ -34,6 +34,9 @@ foreach(var (work,sid,title) in works){
 }
 Check(Policy.Listed(mx," 高　清線路（１２話）")&&!Policy.Listed(mx,"超高清")&&!Policy.Listed("FSDM","高清")&&
     !Policy.Listed(new Uri("https://example.org/play/20340-3-1/")),"同名按源隔离，兼容宽字符和集数");
+Check(Policy.Listed(mx,"高清简中")&&Policy.Listed(mx,"高清線路（１２話）繁中")&&Policy.Listed(mx,"高清 简繁")&&
+    !Policy.Listed(mx,"超高清简中")&&!Policy.Listed(mx,"高清备用简中")&&!Policy.Listed("FSDM","高清简中"),
+    "MX 高清整线屏蔽覆盖字幕后缀，不连带其他站或其他线路");
 Check(Policy.Listed(Page(20380,3))&&Policy.Listed(Page(20340,1))&&Policy.Listed(mx,"非凡線路（１１話）")&&
     Policy.Listed(mx,"非凡简中")&&!Policy.Listed(mx,"非凡之外")&&!Policy.Listed("FSDM","非凡"),"已证实广告的非凡及同线字幕别名");
 Check(!Policy.Listed(Page(20380,2))&&!Policy.Listed(Page(20513,1)),"不同作品同编号不连带封禁");
@@ -94,7 +97,13 @@ var preview=db.PreviewSweep(show,1,blocked);
 Check(preview.Rows.Single().Candidates==1&&preview.Routes.Length==0&&preview.Rows.Single().Episodes.Length==0,"联搜指定黑名单只留候选");
 Check(db.PreviewSweep(show,1,Plan("")).Routes.Single().Line=="量子","联搜自动选剩余唯一线路");
 var rules=Policy.Read();
-Policy.Save(rules,[]);
+var specific=new PlaybackLineRule(mx,"高清简中","人工单独记录");
+Policy.Save(rules,[..rules,specific]);
+Check(Policy.Read().SequenceEqual([..rules,specific]),"旧版整线规则和手动细分规则并存可读写");
+Policy.Save([..rules,specific],[specific]);
+Check(Policy.Listed(mx,"高清简中")&&!Policy.Listed(mx,"高清繁中")&&!Policy.Listed(mx,"高清"),
+    "移除整线规则后只按保留的细分规则筛选");
+Policy.Save([specific],[]);
 Check(Policy.Read().Length==0&&!Policy.Listed(Page(20380,1)),"隔离库禁用默认规则后重新读回");
 await Reject(()=>Policy.Save(rules,rules),"旧窗口保存冲突","另一窗口");
 var approved=db.PreviewSweep(show,1,blocked);
@@ -199,9 +208,17 @@ db.PinSource(show,1,mx);
 db.EnableSource("AniCh",false);
 db.EnableSource(preset[1],false);
 db.MoveSource("FSDM",1);
+db.UsePrimaryAndAniChDownloads(db.SourceProviders());
+Check(!db.SourceDownloadAllowed("AniCh")&&!db.SourceDownloadAllowed(preset[1])&&
+    db.SourceProviders().Where(p=>p.Id=="AniCh"||p.Id==preset[1]).All(p=>!p.Enabled),
+    "三源预设不重新开启手动关闭的搜索");
+db.EnableSource("AniCh",true);
+db.EnableSource(preset[1],true);
+db.SetSourceDownload(mx,true);
+db.MoveSource("FSDM",1);
 var previous=db.SourceProviders();
 var blockedBefore=Policy.Read();
-Check(db.UsePrimaryAndAniChDownloads(previous),"首次切换三源");
+Check(db.UsePrimaryAndAniChDownloads(previous),"人工重新开启后可切换三源");
 var selected=db.SourceProviders();
 Check(selected.Take(3).Select(p=>p.Id).SequenceEqual(preset)&&preset.All(db.SourceDownloadAllowed)&&
     selected.Where(p=>p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(preset),"三源顺序和下载授权一致");
@@ -219,10 +236,106 @@ Check(preset.Take(2).All(id=>Store.AutomaticEligible(Store.AutomaticEdition(id,u
 bool AniChAllowed(string caption)=>Store.AniChSimplified(new(caption,"","线路一",1));
 Check(AniChAllowed("简中")&&AniChAllowed("CHS")&&
     new[]{"","繁中","简繁","无字幕","简中 预告片"}.All(label=>!AniChAllowed(label)),
-    "AniCh 自动选线只接受明确简中正片");
+    "AniCh 单简标记不将简繁、繁中或预告误当单简");
+var automaticMarks=new[]{"简中","简繁","繁中","无字幕","简中 预告片",""}.Select(label=>EditionTags.Classify("",label)).ToArray();
+Check(automaticMarks.Select(Store.AutomaticEligible).SequenceEqual(new[]{true,true,true,false,false,false})&&
+    automaticMarks.Select(Store.WatchRank).SequenceEqual(new[]{0,0,1,2,2,2}),
+    "自动接收优先简中和简繁，允许繁中候补，拒绝无字幕、预告与未知");
+Check(db.AutomaticEligible(show,1,automaticMarks[2]),"默认本季允许已核准的繁中候补");
+var crossSite=new Store.WatchCaptionPlan<int>([2,5,3,0,4,1],i=>automaticMarks[i]);
+using(var order=crossSite.Choices().GetEnumerator()){
+    Check(order.MoveNext()&&order.Current==0&&crossSite.Defer(10,false)&&
+        order.MoveNext()&&order.Current==1&&order.MoveNext()&&order.Current==5&&
+        order.MoveNext()&&order.Current==10&&order.MoveNext()&&order.Current==2&&!order.MoveNext(),
+        "首站标简实繁必须暂存，先验其余简中和可能含简中的未知线，再回读实繁和已标繁中");
+}
+Check(crossSite.TryProbe("AniCh")&&crossSite.TryProbe("AniCh")&&!crossSite.TryProbe("AniCh")&&
+    crossSite.TryProbe(mx),"单站两次未知试探不能耗尽其他站的验片机会");
+crossSite.Missing("AniCh");
+Check(crossSite.TryProbe("AniCh")&&!crossSite.TryProbe("AniCh"),"HTTP 404 只恢复本站一次未标试探名额");
+var sameSite=new Store.WatchCaptionPlan<int>([5],i=>automaticMarks[i]);
+using(var order=sameSite.Choices().GetEnumerator()){
+    Check(order.MoveNext()&&order.Current==5&&sameSite.Defer(11,true)&&
+        order.MoveNext()&&order.Current==11&&!order.MoveNext()&&!sameSite.Defer(12,false),
+        "单站多线仍先查简中，最后的繁中不反复延后");
+}
+db.SaveEdition(db.PreviewEdition(db.ReadEdition(show,1),"仅简中",false));
+Check(!db.AutomaticEligible(show,1,automaticMarks[2])&&db.AutomaticEligible(show,1,automaticMarks[0])&&
+    db.AutomaticEligible(show,1,automaticMarks[1])&&!db.AutomaticEligible(show,1,automaticMarks[4]),
+    "保存仅简中后自动接收仍拒绝繁中与预告，不排斥可选简中的双语版");
 Check(db.UsePrimaryDownloads(selected)&&!db.SourceDownloadAllowed("AniCh")&&
     db.SourceProviders().Where(p=>p.DownloadAllowed).Select(p=>p.Id).SequenceEqual(preset.Take(2)),
     "双源预设仍独立可选");
+db.UseAllAdaptedSources();
+db.SetSourceDownload(preset[1],false);
+db.EnableSource("AniCh",false);
+db.MoveSource("AniCh",-1);
+var pausedList=db.SourceProviders();
+db.UseAllAdaptedSources(false);
+using(var restart=new Store(RuntimePaths.Database)){
+    restart.UseAllAdaptedSources();
+    Check(restart.SourceProviders().SequenceEqual(pausedList),"暂停扩展后重开不重排或恢复手动关闭项");
+    restart.UsePrimaryAndAniChDownloads(restart.SourceProviders());
+    restart.UsePrimaryDownloads(restart.SourceProviders());
+    restart.UseAllAdaptedSources();
+    Check(!restart.SourceDownloadAllowed(preset[1])&&!restart.SourceDownloadAllowed("AniCh")&&
+        restart.SourceDownloadAllowed(mx)&&Policy.Read().SequenceEqual(blockedBefore),
+        "双源、三源和全源切换保留手动关闭及黑名单，其他适配站可继续");
+    restart.SetSourceDownload(preset[1],true);
+    restart.EnableSource("AniCh",true);
+    restart.UsePrimaryAndAniChDownloads(restart.SourceProviders());
+    Check(preset.All(restart.SourceDownloadAllowed),"各开关显式恢复后允许再次启用三源");
+}
+var detected=new ProgrammeAdReport(ProgrammeAdState.Detected,"命中",99,[new(73,"广告","测试")],TimeSpan.Zero);
+db.RecordInspection(mx,"测试线路","星港",1,new string('A',64),detected);
+db.RecordInspection(mx,"测试线路","星港",2,new string('B',64),detected);
+db.RecordInspection(mx,"测试疑似","星港",3,new string('C',64),detected with{State=ProgrammeAdState.Suspected});
+using(var seed=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+RuntimePaths.Database)){
+    seed.Open();
+    using var fill=seed.CreateCommand();
+    fill.CommandText="""
+        UPDATE playback_inspection SET checked=1;
+        WITH RECURSIVE items(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM items WHERE n<2001)
+        INSERT INTO playback_inspection
+            SELECT 'FSDM','可用线路',printf('%064X',n),'星港',n,'简中','抽检未见广告',99,-1,n+1 FROM items;
+        """;
+    fill.ExecuteNonQuery();
+}
+db.RecordInspection("FSDM","可用线路","星港",2002,new string('F',64),
+    detected with{State=ProgrammeAdState.NoEvidence,Hits=[]});
+using(var reopened=new Store(RuntimePaths.Database)){
+    Check(reopened.PlaybackInspectionCount()==2001&&reopened.AllPlaybackInspections().Count==2001&&
+        reopened.PlaybackInspections(2000,1) is [{Line:"测试线路",Episode:2,FirstHit:73,Blocked:true}]&&
+        !Policy.Listed(mx,"测试疑似"),"跨月抽检保留最近两千条及每条线路最近一次确证，疑似不封禁");
+}
+var priorRoot=RuntimePaths.TestDirectory;
+try{
+    RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(root,"matrix")).FullName;
+    using var matrix=new Store(RuntimePaths.Database);
+    matrix.UseAllAdaptedSources();
+    var providers=matrix.SourceProviders().Where(p=>p.SupportsDownload&&Store.WatchSupported(p.Id)).ToArray();
+    Check(providers.Length>3&&preset.All(id=>providers.Any(p=>p.Id==id))&&providers.Any(p=>p.Id==mx),
+        "按当前适配器枚举可验片站点，覆盖番薯、稀饭、AniCh、MX 和其他站点");
+    const string line="同名测试线";
+    foreach(var provider in providers){
+        var id=provider.Id;
+        Check(!Policy.Listed(id,line),provider.Name+" · 他站同名线路不串封");
+        void Record(int ep,ProgrammeAdReport report)=>matrix.RecordInspection(id,line,"隔离验片",ep,ep.ToString("X64"),report);
+        Record(1,detected with{State=ProgrammeAdState.Unknown,Hits=[],Samples=0});
+        Record(2,detected with{State=ProgrammeAdState.Suspected});
+        Record(3,detected with{State=ProgrammeAdState.NoEvidence,Hits=[],Caption="繁中"});
+        Record(4,detected with{Hits=[new(0,"疑似推广","仅弱线索")]});
+        Record(5,detected with{Hits=[new(400,"画面推广","超出采样范围")]});
+        Check(!Policy.Listed(id,line),provider.Name+" · 未完成、疑似、未命中及异常证据均不封线");
+        Record(6,detected with{Hits=[new(0,"疑似推广","弱线索"),new(66,"画面推广","命中")]});
+        var latest=matrix.PlaybackInspections(0,1).Single();
+        Check(latest is {Blocked:true,FirstHit:66,Result:"检测到广告"}&&latest.Source==id&&
+            Policy.Listed(id,line)&&!Policy.Listed(id,line+"备用"),provider.Name+" · 仅确证的来源和线路被封，保留确证时间");
+    }
+    Check(matrix.PlaybackInspectionCount()==providers.Length*6&&
+        Policy.Read().Count(rule=>rule.Line==line)==providers.Length,
+        $"共 {providers.Length} 个可验片适配器，各 6 种模拟判定，无跨站误封");
+}finally{RuntimePaths.TestDirectory=priorRoot;}
 Console.WriteLine($"PASS {count} 项，隔离目录 {root}");
 sealed class Detail(string url,string body):HttpMessageHandler {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){

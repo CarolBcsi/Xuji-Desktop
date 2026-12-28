@@ -22,9 +22,36 @@ internal sealed class SourceNetwork:HttpMessageHandler {
             File.WriteAllText(tmp,value);File.Move(tmp,Setting,true);Preferred.Clear();
         }
     }
+    static string ParallelismPath=>Path.Combine(RuntimePaths.Data,"source-parallelism.txt");
+    internal static int SegmentParallelism{
+        get{
+            try{
+                if(!File.Exists(ParallelismPath))return 4;
+                MediaEngine.RejectLinks(ParallelismPath);
+                if(new FileInfo(ParallelismPath).Length==1&&File.ReadAllText(ParallelismPath) is [var digit]&&digit is >= '1' and <= '4')
+                    return digit-'0';
+            }catch(Exception error)when(error is IOException or InvalidDataException or UnauthorizedAccessException){}
+            return 1;
+        }
+        set{
+            if(value is <1 or >4)throw new ArgumentOutOfRangeException(nameof(value));
+            var file=ParallelismPath;
+            MediaEngine.RejectLinks(file);Directory.CreateDirectory(RuntimePaths.Data);
+            var tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+            bool owned=false;
+            try{
+                using(var data=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                    owned=true;data.WriteByte((byte)('0'+value));
+                }
+                File.Move(tmp,file,true);owned=false;
+            }finally{if(owned){MediaEngine.RejectLinks(tmp);File.Delete(tmp);}}
+        }
+    }
     static readonly ConcurrentDictionary<string,(bool Direct,long Until)> Preferred=new();
     readonly HttpMessageInvoker system,direct;
     internal SourceNetwork(bool catalog=false):this(Build(true,catalog),Build(false,catalog)){}
+    // A manual review allows just one lookup. Never switch routes on failure.
+    internal static HttpMessageHandler SingleCatalogRequest()=>Build(Mode!="直连",true);
     internal SourceNetwork(HttpMessageHandler proxy,HttpMessageHandler plain){
         system=new(proxy);direct=new(plain);
     }
