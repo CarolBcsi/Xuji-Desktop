@@ -54,6 +54,27 @@ public partial class MainWindow : Window {
  }
  CancellationTokenSource? renderCancel;
  readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(2)};
+ // Only the dispatcher owns this display connection. WorkerPoll checks the
+ // file, schema, stop generation and write protection before every reuse and
+ // repeats the full integrity check at most 20 seconds after the last one.
+ // Commands, login and background recovery keep their own Store instances.
+ Store.WorkerPoll? displayPoll;
+ string? displayFile;
+ Store? listReader;
+ string? listPage;
+ string? displayError;
+ long listRevision;
+ Store DisplayStore(){
+    Dispatcher.VerifyAccess();
+    var file=RuntimePaths.Database;
+    if(file!=displayFile){ReleaseDisplay();displayFile=file;}
+    displayPoll??=new Store.WorkerPoll(file);
+    return displayPoll.Next(out _);
+ }
+ void ReleaseDisplay(){
+    listReader=null;listPage=null;
+    displayPoll?.Dispose();displayPoll=null;
+ }
  public MainWindow(){
     InitializeComponent();
     bool local=Application.Current is App {LocalStart:true};
@@ -64,12 +85,12 @@ public partial class MainWindow : Window {
     StateChanged+=(_,_)=>{
         // Only suspend the shell repaint tick. Worker, account, and recovery
         // clocks must not depend on the window being visible.
-        if(WindowState==WindowState.Minimized)timer.Stop();
+        if(WindowState==WindowState.Minimized){timer.Stop();ReleaseDisplay();}
         else if(IsVisible&&!exiting&&!stopping&&!timer.IsEnabled){timer.Start();RefreshVisible();}
     };
     if(local)Title+=" · 本次未自动登录或恢复队列";
     else{Loaded+=StartCreatorCommands;Loaded+=RestoreStudioLogin;}
-    Closed+=(_,_)=>{timer.Stop();scanCancel?.Cancel();renderCancel?.Cancel();discoveryStop?.Cancel();};
+    Closed+=(_,_)=>{timer.Stop();ReleaseDisplay();scanCancel?.Cancel();renderCancel?.Cancel();discoveryStop?.Cancel();};
  }
  void ToggleTransfer(object sender,RoutedEventArgs e){
   try{
@@ -109,20 +130,21 @@ public partial class MainWindow : Window {
   catch(Exception ex){Status.Text=ex.Message;}
  }
  void RefreshVisible(){
-    if(!IsVisible||WindowState==WindowState.Minimized)return;
-    // Refresh only the visible workspace on periodic ticks. Hidden sample tables
-    // should not reset selections or perform I/O during a live upload.
-    if(ActiveKey is not ("工作台" or "多源追番与自动下载" or "实际逐集进度" or "B站投稿与扫码登录" or
-        "剪辑与投稿工具" or "运行记录" or "追番库" or "开发范围" or "环境与路径")){Refresh();return;}
-    try{
-        using var db=new Store(RuntimePaths.Database);
-        if(ActiveKey=="追番库")RefreshLibrary(db);
-        UpdateShell(db);
-    }catch(Exception ex){Status.Text="刷新未完成 · "+ex.GetType().Name;}
+    if(IsVisible&&WindowState!=WindowState.Minimized&&!stopping&&!exiting)RefreshPage(true);
  }
- void Refresh(){try{using var s=new Store(RuntimePaths.Database);
+ void Refresh()=>RefreshPage(false);
+ void RefreshPage(bool periodic){try{var s=DisplayStore();
  var page=ActiveKey;
- if(page=="追番库")RefreshLibrary(s);
+ // Version is sampled before the query, so a concurrent commit cannot be
+ // mistaken for a snapshot that has already been painted.
+ if(page is "追番库" or "运行记录"){
+    long version=s.DisplayRevision();
+    if(!periodic||listPage!=page||!ReferenceEquals(listReader,s)||listRevision!=version){
+        if(page=="追番库")RefreshLibrary(s);
+        else LogPanel.Refresh(s.Events());
+        listReader=s;listPage=page;listRevision=version;
+    }
+ }
  if(page=="样片接收")RefreshIntake(s);
  if(page=="离线投稿账本")QuotaSummary.Text=s.SampleQuotaSummary();
  if(page=="传输进度"){
@@ -169,7 +191,16 @@ public partial class MainWindow : Window {
  ReceiptHint.Text=pending.Count==0?"暂无待查记录。":$"待核实 {pending.Count} 条 · 结果未知 {pending.Count(x=>!x.Accepted)} · 已受理待回读 {pending.Count(x=>x.Accepted)}";
  }
  if(page=="导入冲突")ImportConflicts.ItemsSource=s.LastImportReport()?.Conflicts;
- UpdateShell(s);}catch(Exception e){Status.Text="读取失败（未重置数据库）："+e.Message;}}
+ UpdateShell(s);
+ // Never erase a command's newer result when a background refresh succeeds.
+ if(Status.Text==displayError||Status.Text=="正在读取本机记录…")
+    Status.Text=displayError==null?"本机记录已加载":"本机记录已恢复，已刷新当前页面。";
+ displayError=null;
+ }catch(Exception e){
+    ReleaseDisplay();
+    displayError="读取失败（未重置数据库）："+e.Message;
+    Status.Text=displayError;
+ }}
  // A stopped Worker has no heartbeat until run-queue. Identify the actual
  // server of this database's pipe, never a process found by name or stale PID.
  [System.Runtime.InteropServices.DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
@@ -275,7 +306,7 @@ public partial class MainWindow : Window {
         Status.Text=$"已导出 {events.Count} 条原始运行记录，未应用页面筛选。可能包含账号信息和本机路径，请勿直接转发。";
     }catch(Exception ex){Status.Text="运行记录导出失败。"+ex.Message;}
  }
- void SearchChanged(object sender,TextChangedEventArgs e){if(Shows!=null)Refresh();}
+ void SearchChanged(object sender,TextChangedEventArgs e){if(Shows!=null)ApplyLibraryFilter();}
  async void RenderFixture(object sender,RoutedEventArgs e){
   if(renderCancel!=null){Status.Text="已有出片测试运行";return;}
   string? ffmpeg;
@@ -392,7 +423,7 @@ public partial class MainWindow : Window {
  }
  void OpenPreflight(object sender,RoutedEventArgs e){
    if(RenderRows.SelectedItem is not RenderJob {State:"completed"} job){Status.Text="请在下方选择已出片的任务。";return;}
-   NavigatePage("投稿准备");PostPanel.SelectJob(job.Id);
+   NavigatePage("投稿准备");Panel<PostCheckPanel>("投稿准备").SelectJob(job.Id);
    Status.Text="已带入成片 #"+job.Id+"，这里只做本机预检。";
  }
  void ShowRenderEvidence(object sender,RoutedEventArgs e){

@@ -34,8 +34,22 @@ public partial class MainWindow {
         public object ConvertBack(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>
             System.Windows.Data.Binding.DoNothing;
     }
+    // Keep the grid's real ShowRow objects for edits. Search should never open
+    // the database or decode the two JSON alias lists on every keystroke.
+    readonly record struct LibraryEntry(ShowRow Row,bool Removed,string Subject,string Aliases,string Title){
+        internal bool Matches(string query)=>query.Length==0||
+            Row.Site.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            Row.Local.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            Row.Id.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            Row.Season.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            Subject.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            Aliases.Contains(query,StringComparison.OrdinalIgnoreCase)||
+            (Title!=Row.Site&&Title.Contains(query,StringComparison.OrdinalIgnoreCase));
+    }
+    LibraryEntry[] libraryIndex=[];
     Dictionary<string,int> librarySubjects=[];
-    void RefreshLibrary(Store store){
+    Dictionary<string,string> libraryFallbacks=[];
+    internal void RefreshLibrary(Store store){
         if(LibrarySubject.Binding==null){
             Shows.RowHeight=double.NaN;
             Shows.MinRowHeight=36;
@@ -50,6 +64,38 @@ public partial class MainWindow {
         }
         var flags=store.LibraryFlags();
         var subjects=store.BangumiOwners().ToDictionary(x=>x.Value,x=>x.Key);
+        var fallbacks=new Dictionary<string,string>();
+        Dictionary<int,BangumiEntry>? calendar=null;
+        var shows=store.Shows();
+        var index=new List<LibraryEntry>(shows.Count);
+        foreach(var item in shows){
+            if(Store.IsOfflineSample(item))continue;
+            var (removed,full)=flags.GetValueOrDefault(item.Id);
+            var row=full?item with{Full=true}:item;
+            if(index.Count<libraryIndex.Length&&libraryIndex[index.Count].Row==row)
+                row=libraryIndex[index.Count].Row;
+            var subject=subjects.GetValueOrDefault(row.Id);
+            var title=row.Site;
+            if(!WorkNames.IsName(title,row.Id,subject,row.Season)){
+                calendar??=store.BangumiEntries().ToDictionary(x=>x.Id);
+                title=WorkNames.WorkTitle(row,calendar.GetValueOrDefault(subject));
+                if(title.Length==0)title="未匹配番名";
+                fallbacks[row.Id]=title;
+            }
+            // Ordinary refreshes keep the same ordering. An insertion or
+            // reordering can only miss this shortcut, never reuse stale text.
+            var aliases=index.Count<libraryIndex.Length&&libraryIndex[index.Count].Row.Aliases==row.Aliases?
+                libraryIndex[index.Count].Aliases:row.DisplayAliases;
+            index.Add(new(row,removed,subject>0?subject.ToString(System.Globalization.CultureInfo.InvariantCulture):"待关联",
+                aliases,title));
+        }
+        if(LibrarySubject.Binding==null||fallbacks.Count!=libraryFallbacks.Count||
+            fallbacks.Any(x=>libraryFallbacks.GetValueOrDefault(x.Key)!=x.Value)){
+            libraryFallbacks=fallbacks;
+            ((DataGridTextColumn)Shows.Columns[1]).Binding=new System.Windows.Data.Binding{
+                Converter=new SourceUi.Display<ShowRow>(row=>fallbacks.GetValueOrDefault(row.Id,row.Site)),
+                Mode=System.Windows.Data.BindingMode.OneWay};
+        }
         bool changed=LibrarySubject.Binding==null||subjects.Count!=librarySubjects.Count||
             subjects.Any(x=>librarySubjects.GetValueOrDefault(x.Key)!=x.Value);
         if(changed){
@@ -57,31 +103,39 @@ public partial class MainWindow {
             LibrarySubject.Binding=new System.Windows.Data.Binding("Id"){
                 Converter=new SubjectLookup(subjects),Mode=System.Windows.Data.BindingMode.OneWay};
         }
+        libraryIndex=index.ToArray();
+        ApplyLibraryFilter();
+    }
+    void ApplyLibraryFilter(){
+        if(LibrarySubject?.Binding==null)return;
         var query=Search.Text.Trim();
-        var rows=store.Shows().Where(x=>!Store.IsOfflineSample(x)&&flags.GetValueOrDefault(x.Id).Removed==(Archived.IsChecked==true))
-            .Where(x=>new[]{x.Site,x.Local,x.Id,x.Season,x.DisplayAliases,subjects.TryGetValue(x.Id,out var subject)?subject.ToString():"待关联"}.Any(t=>t.Contains(query,StringComparison.OrdinalIgnoreCase)))
-            .Select(x=>x with{Full=flags.GetValueOrDefault(x.Id).Full}).ToArray();
-        int mapped=rows.Count(x=>subjects.ContainsKey(x.Id));
-        LibrarySummary.Text=$"当前显示 {rows.Length} 部   ·   已关联 Bangumi {mapped} 部   ·   待关联 {rows.Length-mapped} 部";
-        if(!changed&&Shows.ItemsSource is ShowRow[] old && old.SequenceEqual(rows))return;
-        // Display fallback only. Commands and edits must keep the original record.
-        var needsNames=rows.Any(x=>!WorkNames.IsName(x.Site,x.Id,subjects.GetValueOrDefault(x.Id),x.Season));
-        var names=needsNames?WorkNames.Read(store):WorkNames.Empty;
-        string Title(ShowRow row)=>WorkNames.IsName(row.Site,row.Id,subjects.GetValueOrDefault(row.Id),row.Season)?
-            row.Site:names.ForShow(row.Id);
-        ((DataGridTextColumn)Shows.Columns[1]).Binding=new System.Windows.Data.Binding{
-            Converter=new SourceUi.Display<ShowRow>(Title),Mode=System.Windows.Data.BindingMode.OneWay};
+        bool archived=Archived.IsChecked==true;
+        var matches=new List<ShowRow>();
+        int mapped=0;
+        bool local=false,season=false,aliases=false;
+        foreach(var entry in libraryIndex){
+            if(entry.Removed!=archived||!entry.Matches(query))continue;
+            var row=entry.Row;
+            matches.Add(row);
+            if(librarySubjects.ContainsKey(row.Id))mapped++;
+            if(!local&&row.Local!=entry.Title)local=WorkNames.HasText(row.Local);
+            if(!season)season=WorkNames.HasText(row.Season);
+            if(!aliases)aliases=WorkNames.HasText(entry.Aliases);
+        }
+        LibrarySummary.Text=matches.Count==0&&query.Length>0?
+            (archived?"已移出名单":"追番库")+"没有匹配项，清空关键词可查看全部。":
+            $"当前显示 {matches.Count} 部   ·   已关联 Bangumi {mapped} 部   ·   待关联 {matches.Count-mapped} 部";
         // Do not lose an actual name override, an alias or a collection ID
         // when a filter changes. Identical names need only one visible column.
-        void Show(int i,bool yes)=>Shows.Columns[i].Visibility=yes||rows.Length==0?Visibility.Visible:Visibility.Collapsed;
-        Show(2,rows.Any(x=>WorkNames.HasText(x.Local)&&!string.Equals(x.Local,Title(x),StringComparison.Ordinal)));
-        Show(3,rows.Any(x=>WorkNames.HasText(x.Season)));
-        Show(5,rows.Any(x=>WorkNames.HasText(x.DisplayAliases)));
+        void Show(int i,bool yes)=>Shows.Columns[i].Visibility=yes||matches.Count==0?Visibility.Visible:Visibility.Collapsed;
+        Show(2,local);Show(3,season);Show(5,aliases);
+        if(Shows.ItemsSource is ShowRow[] old&&old.SequenceEqual(matches))return;
+        var rows=matches.ToArray();
         var ids=Shows.SelectedItems.Cast<ShowRow>().Select(x=>x.Id).ToHashSet();
         Shows.ItemsSource=rows;
         foreach(var row in rows.Where(x=>ids.Contains(x.Id)))Shows.SelectedItems.Add(row);
     }
-    void LibraryFilter(object sender,RoutedEventArgs e)=>Refresh();
+    void LibraryFilter(object sender,RoutedEventArgs e)=>ApplyLibraryFilter();
     void AddShow(object sender,RoutedEventArgs e)=>ShowBangumi();
     void EditShow(object sender,RoutedEventArgs e){
         if(Shows.SelectedItems.Count==1)EditLibrary((ShowRow)Shows.SelectedItem);

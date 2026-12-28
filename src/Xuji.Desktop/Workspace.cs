@@ -54,6 +54,9 @@ public partial class MainWindow {
         ("离线演练","清理演练","清理演练","\uE74D")
     ];
     readonly Dictionary<string,Button> navButtons=[];
+    // Only create the icon and label when a destination becomes visible.
+    // Matching a keyword or expanding a section can reuse the same controls.
+    readonly Dictionary<string,Button> linksByKey=[];
     readonly Dictionary<string,TabItem> destinations=[];
     Brush ActivePage=Brushes.Transparent;
     Brush ActiveInk=Brushes.DarkSlateBlue;
@@ -86,13 +89,13 @@ public partial class MainWindow {
     }
     void InspectEpisodes(object sender,RoutedEventArgs args){
         if(DiscoveryGrid.SelectedItem is not DiscoveryRow row){DiscoverySummary.Text="请先选中要核对的番季。";return;}
-        Episodes.SelectDiscovery(row);
+        Panel<EpisodePanel>("逐集进度").SelectDiscovery(row);
         NavigatePage("逐集进度");
     }
     void ViewTitleHistory(object sender,RoutedEventArgs e){
         var id=Shows.SelectedItems.Count==1&&Shows.SelectedItem is ShowRow x?x.Id:"";
         NavigatePage("名称记录");
-        TitleBoard.FilterBy(id);
+        Panel<TitleHistoryPanel>("名称记录").FilterBy(id);
     }
     bool fullScreen;
     WindowState previousState;
@@ -156,23 +159,6 @@ public partial class MainWindow {
         NavScroll.SizeChanged+=(_,_)=>RevealDestination();
         Title="序集 "+DesktopInstance.VersionLabel+" · 桌面工作台";
         Closed+=(_,_)=>CloseCreator();
-        TitleBoard.OpenLibrary+=id=>{
-            using var db=new Store(RuntimePaths.Database);
-            NavigatePage("追番库");
-            Archived.IsChecked=db.IsShowRemoved(id);
-            Search.Text=id;RefreshLibrary(db);Shows.UnselectAll();
-            var row=Shows.Items.OfType<ShowRow>().SingleOrDefault(x=>x.Id==id);
-            if(row!=null){Shows.SelectedItem=row;Shows.ScrollIntoView(row);}
-            else Status.Text="该条目不在当前名单，未改动记录。";
-        };
-        CatalogBoard.OpenDiscovery+=()=>{
-            NavigatePage("发现与差集");
-            RefreshDiscovery(this,new RoutedEventArgs());
-        };
-        Episodes.Handoff+=pick=>{
-            InboxBoard.Preselect(pick);
-            NavigatePage("批量收件");
-        };
         foreach(TabItem tab in Pages.Items)destinations.Add((string)tab.Header,tab);
         VersionText.Text="序集  ·  "+DesktopInstance.VersionLabel;
         Pages.SelectedItem=destinations["工作台"];
@@ -182,23 +168,6 @@ public partial class MainWindow {
             if(key=="多源追番与自动下载")ShowWatchLibrary();
             else if(key=="Bangumi")ShowBangumi();
             else NavigatePage(key);
-        };
-        ArchiveGateView.CollectRequested+=account=>{
-            NavigatePage("档案汇总");
-            CaptureViewPanel.Prefill(account);
-        };
-        CaptureViewPanel.CheckRequested+=async (account,row)=>{
-            NavigatePage("档案查重");
-            ArchiveGateView.Prefill(account,row.SiteId,row.Collection,row.Season,row.Episode);
-            await ArchiveGateView.CheckCurrent();
-        };
-        PostPanel.IdentityCleared+=()=>{
-            ArchiveGateView.Prefill("","","",0,0);
-            CaptureViewPanel.Prefill("");
-        };
-        PostPanel.CompareRequested+=(draft,site)=>{
-            NavigatePage("档案查重");
-            ArchiveGateView.Prefill(draft.Account,site,draft.Collection,draft.Season,draft.Episode);
         };
         Pages.SelectionChanged+=(_,e)=>{if(e.OriginalSource==Pages) SyncPage();};
         PageFilter.TextChanged+=(_,_)=>{BuildMenu();if(string.IsNullOrEmpty(PageFilter.Text))RevealDestination();};
@@ -257,13 +226,82 @@ public partial class MainWindow {
     static bool HasWorkflowAction(string key)=>key is "工作台" or "多源追番与自动下载" or "实际逐集进度" or
         "B站投稿与扫码登录" or "剪辑与投稿工具" or "运行记录" or "环境与路径";
     readonly HashSet<string> expanded=[];
+    T Panel<T>(string key) where T:UserControl {
+        var tab=destinations[key];
+        if(tab.Content==null)EnsurePanel(tab);
+        return tab.Content as T??throw new InvalidOperationException("页面组件与导航配置不一致："+key);
+    }
+    // A handoff can need the target before it becomes visible. Build each panel
+    // once, connect its events, then attach it so Loaded sees a complete view.
+    void EnsurePanel(TabItem tab){
+        if(tab.Tag is not Type type||!typeof(UserControl).IsAssignableFrom(type))return;
+        var content=(UserControl)Activator.CreateInstance(type)!;
+        switch(content){
+            case TitleHistoryPanel titles:
+                RegisterName("TitleBoard",titles);
+                titles.OpenLibrary+=SelectLibraryEntry;
+                break;
+            case CatalogWatchPanel catalog:
+                RegisterName("CatalogBoard",catalog);
+                catalog.OpenDiscovery+=()=>{
+                    if(ActiveKey=="发现与差集")RefreshDiscovery(this,new RoutedEventArgs());
+                    else NavigatePage("发现与差集");
+                };
+                break;
+            case EpisodePanel episodes:
+                RegisterName("Episodes",episodes);
+                episodes.Handoff+=pick=>{
+                    Panel<InboxPanel>("批量收件").Preselect(pick);
+                    NavigatePage("批量收件");
+                };
+                break;
+            case InboxPanel inbox:
+                RegisterName("InboxBoard",inbox);
+                break;
+            case ArchiveGatePanel gate:
+                RegisterName("ArchiveGateView",gate);
+                gate.CollectRequested+=account=>{
+                    NavigatePage("档案汇总");
+                    Panel<CapturePanel>("档案汇总").Prefill(account);
+                };
+                break;
+            case CapturePanel capture:
+                RegisterName("CaptureViewPanel",capture);
+                capture.CheckRequested+=async (account,row)=>{
+                    NavigatePage("档案查重");
+                    var target=Panel<ArchiveGatePanel>("档案查重");
+                    target.Prefill(account,row.SiteId,row.Collection,row.Season,row.Episode);
+                    await target.CheckCurrent();
+                };
+                break;
+            case PostCheckPanel post:
+                RegisterName("PostPanel",post);
+                post.IdentityCleared+=()=>{
+                    (destinations["档案查重"].Content as ArchiveGatePanel)?.Prefill("","","",0,0);
+                    (destinations["档案汇总"].Content as CapturePanel)?.Prefill("");
+                };
+                post.CompareRequested+=(draft,site)=>{
+                    NavigatePage("档案查重");
+                    Panel<ArchiveGatePanel>("档案查重").Prefill(draft.Account,site,draft.Collection,draft.Season,draft.Episode);
+                };
+                break;
+        }
+        tab.Content=content;
+    }
+    void SelectLibraryEntry(string id){
+        if(ActiveKey=="追番库")Refresh();else NavigatePage("追番库");
+        var entry=libraryIndex.FirstOrDefault(x=>x.Row.Id==id);
+        Archived.IsChecked=entry.Removed;
+        if(Search.Text==id)ApplyLibraryFilter();else Search.Text=id;
+        Shows.UnselectAll();
+        var row=Shows.Items.OfType<ShowRow>().SingleOrDefault(x=>x.Id==id);
+        if(row!=null){Shows.SelectedItem=row;Shows.ScrollIntoView(row);}
+        else Status.Text="该条目不在当前名单，未改动记录。";
+    }
     void SyncPage(){
         var key=ActiveKey;
         MarkVisit();
-        // Only named, compiled local panel types are marked in MainWindow.xaml.
-        // Keep the created panel for this session so a draft survives navigation.
-        if(Pages.SelectedItem is TabItem {Content:null,Tag:Type panel} tab&&typeof(UserControl).IsAssignableFrom(panel))
-            tab.Content=Activator.CreateInstance(panel);
+        if(Pages.SelectedItem is TabItem {Content:null,Tag:Type} tab)EnsurePanel(tab);
         ScheduleFitTables();
         var page=MenuPages.First(x=>x.Key==key);
         if(!IsPrimary(page.Group)&&expanded.Add(page.Group))BuildMenu();
@@ -331,16 +369,26 @@ public partial class MainWindow {
                 topic=guide.Topic;
                 Navigation.Children.Add(new TextBlock{Text=topic,Foreground=RailHint,FontSize=12,Margin=new Thickness(10,8,0,2)});
             }
-            var line=new StackPanel{Orientation=Orientation.Horizontal};
-            line.Children.Add(new TextBlock{Text=icon,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,Width=23,VerticalAlignment=VerticalAlignment.Center});
-            line.Children.Add(new TextBlock{Text=label,VerticalAlignment=VerticalAlignment.Center});
-            var button=new Button{Style=(Style)FindResource("NavButton"),MinHeight=compactShell==true?30:desk.Spacing==2?42:36,Content=line,Background=ActiveKey==key?ActivePage:Brushes.Transparent,
-                Foreground=ActiveKey==key?ActiveInk:RailInk,FontWeight=ActiveKey==key?FontWeights.SemiBold:FontWeights.Normal,
-                Visibility=fold&&!expanded.Contains(section)?Visibility.Collapsed:Visibility.Visible};
-            AutomationProperties.SetName(button,label);
-            AutomationProperties.SetHelpText(button,guide.Tip);
+            bool visible=!fold||expanded.Contains(section);
+            if(!linksByKey.TryGetValue(key,out var button)){
+                button=new Button{Style=(Style)FindResource("NavButton")};
+                AutomationProperties.SetName(button,label);
+                AutomationProperties.SetHelpText(button,guide.Tip);
+                button.Click+=(_,_)=>OpenPage(key);
+                linksByKey.Add(key,button);
+            }
+            if(visible&&button.Content==null){
+                var line=new StackPanel{Orientation=Orientation.Horizontal};
+                line.Children.Add(new TextBlock{Text=icon,FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=15,Width=23,VerticalAlignment=VerticalAlignment.Center});
+                line.Children.Add(new TextBlock{Text=label,VerticalAlignment=VerticalAlignment.Center});
+                button.Content=line;
+            }
+            button.MinHeight=compactShell==true?30:desk.Spacing==2?42:36;
+            button.Background=ActiveKey==key?ActivePage:Brushes.Transparent;
+            button.Foreground=ActiveKey==key?ActiveInk:RailInk;
+            button.FontWeight=ActiveKey==key?FontWeights.SemiBold:FontWeights.Normal;
+            button.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
             button.ToolTip=(favorite?label+"  ·  Ctrl+"+(Array.IndexOf(pinned,key)+1):label)+"\n"+guide.Tip;
-            button.Click+=(_,_)=>OpenPage(key);
             Navigation.Children.Add(button);navButtons.Add(key,button);
         }
         if(navButtons.Count==0)Navigation.Children.Add(new TextBlock{Text="没有匹配的功能\n按 Esc 清空搜索",Foreground=RailHint,Margin=new Thickness(10)});
@@ -368,7 +416,7 @@ public partial class MainWindow {
     }
     void UpdateShell(Store store){
         var state=store.Control();
-        PostPanel.Observe(store);
+        (destinations["投稿准备"].Content as PostCheckPanel)?.Observe(store);
         var setting=store.Dispatch();
         var label="已保存："+setting.Label+" · "+setting.PriorityLabel;
         if(AppliedMode.Text!=label){
@@ -415,7 +463,6 @@ public partial class MainWindow {
         PauseSummary.Text="已暂停："+string.Join("、",pauses);
         if(ActiveKey=="工作台")store.ReadHome(()=>Home.Refresh(store,studio));
         LiveEpisodes.SetAccount(studio?.CurrentUid??0,studio?.CurrentDirectory);
-        if(ActiveKey=="运行记录")LogPanel.Refresh(store.Events());
     }
 }
 public sealed class StatusLabel : System.Windows.Data.IValueConverter {

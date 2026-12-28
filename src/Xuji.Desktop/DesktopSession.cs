@@ -124,7 +124,7 @@ public partial class MainWindow {
         if(stopping||exiting)return;
         stopping=true;SuspendWorkerChecks();
         try{
-            timer.Stop();
+            timer.Stop();ReleaseDisplay();
             using(var db=new Store(RuntimePaths.Database))db.Stop();
             CloseCreator();
             if(!quit&&ActiveKey=="B站投稿与扫码登录")NavigatePage("工作台");

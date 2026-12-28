@@ -556,9 +556,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
             "。目录核实后才会重新安排查集。";
     }
     void Refresh(Store db,bool bind=false){
-        var list=db.BangumiWatchlist(bind);
-        var library=db.Shows().Where(x=>!Store.IsOfflineSample(x)).ToDictionary(x=>x.Id);
-        var entries=db.BangumiEntries().ToDictionary(x=>x.Id);
+        var (list,library,calendar)=db.WatchLibrarySnapshot(bind);
+        var entries=calendar.ToDictionary(x=>x.Id);
         var studio=WatchStudio();
         if(IsLoaded)ObservePostingModes(studio);
         var uid=studio?.CurrentUid??0;

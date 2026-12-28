@@ -13,8 +13,21 @@ public sealed partial class Store {
 
     public static string[] AliasNames(string json,string property="aliases"){
         using var doc=JsonDocument.Parse(json);
-        if(!doc.RootElement.TryGetProperty(property,out var value))return [];
+        return ReadAliasList(doc.RootElement,property);
+    }
+    internal static string AliasLabel(string json){
+        if(json is "{}" or "[]" or "{\"aliases\":[],\"localAliases\":[]}")return "";
+        using var doc=JsonDocument.Parse(json);
+        var names=ReadAliasList(doc.RootElement,"aliases");
+        var local=ReadAliasList(doc.RootElement,"localAliases");
+        if(names.Length+local.Length==0)return "";
+        return string.Join("、",names.Concat(local).Distinct());
+    }
+    static string[] ReadAliasList(JsonElement root,string property){
+        if(!root.TryGetProperty(property,out var value))return [];
         // Older imports stored the JSON array as an encoded string.
+        if(value.ValueKind==JsonValueKind.Array)
+            return value.GetArrayLength()==0?[]:value.Deserialize<string[]>()??[];
         var raw=value.ValueKind==JsonValueKind.String?value.GetString():value.GetRawText();
         return string.IsNullOrWhiteSpace(raw)?[]:JsonSerializer.Deserialize<string[]>(raw)??[];
     }

@@ -60,6 +60,9 @@ public sealed partial class Store {
     }
 
     internal Store(string path,bool pooling){db=OpenStore(path,pooling);}
+    // Compare only on this connection. Another connection (including a
+    // Worker writing to WAL) invalidates previously displayed snapshots.
+    public long DisplayRevision()=>(long)Raw(db,"PRAGMA main.data_version")!;
     internal void FreezeTrial(){
         if(Raw(db,"PRAGMA journal_mode=DELETE") as string!="delete")
             throw new IOException("试开分支无法固化，保留临时目录。");

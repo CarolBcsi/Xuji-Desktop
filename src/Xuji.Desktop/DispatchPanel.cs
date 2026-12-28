@@ -9,8 +9,7 @@ public partial class MainWindow {
     DispatchSettings Selection()=>new((WorkMode)ModeChoice.SelectedIndex,(PriorityMode)PriorityChoice.SelectedIndex);
     void LoadDispatch(){
         try{
-            using var s=new Store(RuntimePaths.Database);
-            var setting=s.Dispatch();
+            var setting=DisplayStore().Dispatch();
             ModeChoice.SelectedIndex=(int)setting.Mode;
             PriorityChoice.SelectedIndex=(int)setting.Priority;
             AppliedMode.Text="已保存："+setting.Label+" · "+setting.PriorityLabel;

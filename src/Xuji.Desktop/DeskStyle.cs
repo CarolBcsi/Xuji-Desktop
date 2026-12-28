@@ -33,8 +33,7 @@ public partial class MainWindow {
         InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException;
     void LoadDesk(){
         try{
-            using var db=new Store(RuntimePaths.Database);
-            desk=db.DeskLayout();
+            desk=DisplayStore().DeskLayout();
             desk=desk with{
                 Pinned=string.Join('|',desk.Pins.Where(k=>MenuPages.Any(p=>p.Key==k))),
                 Startup=StartupKeys.Contains(desk.Startup)?desk.Startup:"工作台"

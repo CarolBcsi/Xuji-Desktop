@@ -5,12 +5,16 @@ namespace Xuji.Core;
 public sealed record BangumiWatchRow(int Subject,string Name,string Show,bool Tracking,
     bool Download,bool Upload,int Weekday,string Status);
 
+public sealed record WatchLibraryView(BangumiWatchRow[] Rows,IReadOnlyDictionary<string,ShowRow> Shows,BangumiEntry[] Calendar);
+
 public sealed partial class Store {
-    public BangumiWatchRow[] BangumiWatchlist(bool bindExact=false){
-        if(bindExact)return Atomic(()=>ProjectBangumiWatchlist(true));
-        BangumiWatchRow[] result=[];
-        ReadHome(()=>result=ProjectBangumiWatchlist(false));
-        return result;
+    public BangumiWatchRow[] BangumiWatchlist(bool bindExact=false)=>ReadWatchView(bindExact,false).Rows;
+    public WatchLibraryView WatchLibrarySnapshot(bool bindExact=false)=>ReadWatchView(bindExact,true);
+    WatchLibraryView ReadWatchView(bool apply,bool libraryOnly){
+        if(apply)return Atomic(()=>ProjectBangumiWatchlist(true,false));
+        WatchLibraryView? result=null;
+        ReadHome(()=>result=ProjectBangumiWatchlist(false,libraryOnly));
+        return result!;
     }
 
     // Parse the season from titles only: ShowRow.Season is a Bilibili collection ID.
@@ -27,7 +31,7 @@ public sealed partial class Store {
             parts.Any(p=>p.Invalid)||seasons.Length>1||years.Length>1||cours.Length>1);
     }
 
-    BangumiWatchRow[] ProjectBangumiWatchlist(bool apply){
+    WatchLibraryView ProjectBangumiWatchlist(bool apply,bool libraryOnly){
         if(apply&&Control().Intent!="stopped")
             throw new InvalidOperationException("请先停止队列，再批量关联 Bangumi 名单。");
         var calendar=BangumiEntries();
@@ -36,14 +40,23 @@ public sealed partial class Store {
         var linked=owners.Values.ToHashSet();
         var flags=LibraryFlags();
         var blocks=ReviewBlocks().ToLookup(x=>x.Show);
+        var excluded=new HashSet<string>();
+        if(MigrationTable("migration_exclusion")){
+            using var cmd=Cmd("SELECT id FROM migration_exclusion WHERE cleared=0");
+            using var reader=cmd.ExecuteReader();
+            while(reader.Read())excluded.Add(reader.GetString(0));
+        }
         var holds=new Dictionary<string,string>();
         foreach(var id in shows.Keys){
             if(flags.GetValueOrDefault(id).Removed)holds[id]="已移出";
             else if(blocks[id].Any(b=>b.Season==0||b.Episode==0))holds[id]="审核暂停";
             else if(blocks.Contains(id))holds[id]="部分分集审核暂停";
-            else if(MigrationExcluded(id))holds[id]="旧上传排除";
+            else if(excluded.Contains(id))holds[id]="旧上传排除";
         }
-        var identities=shows.Values.ToDictionary(s=>s.Id,s=>WatchNames(
+        // Only a read of the personal library can skip calendar-only candidate
+        // rows. Discovery and every binding command still compare all names,
+        // including already bound and removed titles.
+        var identities=shows.Values.Where(s=>!libraryOnly||!linked.Contains(s.Id)).ToDictionary(s=>s.Id,s=>WatchNames(
             new[]{s.Site,s.Local}.Concat(AliasNames(s.Aliases)).Concat(AliasNames(s.Aliases,"localAliases"))));
         var index=identities.SelectMany(x=>x.Value.Keys.Select(key=>(key,id:x.Key))).ToLookup(x=>x.key,x=>x.id);
         var matches=new List<(int Subject,string Id)>();
@@ -51,7 +64,7 @@ public sealed partial class Store {
         var review=new HashSet<string>();
         // Construct both directions before writing anything. Even a removed or
         // already-bound namesake must not silently donate its alias to another show.
-        foreach(var entry in calendar){
+        if(identities.Count>0)foreach(var entry in calendar){
             var target=WatchNames([entry.Name,entry.Chinese],entry.Year);
             foreach(var id in target.Keys.SelectMany(key=>index[key]).Distinct()){
                 var old=identities[id];
@@ -81,6 +94,7 @@ public sealed partial class Store {
         }
         var rows=new List<BangumiWatchRow>();
         foreach(var entry in calendar){
+            if(libraryOnly&&(!owners.TryGetValue(entry.Id,out var owner)||!shows.ContainsKey(owner)))continue;
             string status=owners.ContainsKey(entry.Id)?"已关联":Candidate(entry.Id);
             string name=entry.Chinese!=""?entry.Chinese:entry.Name;
             if(!owners.TryGetValue(entry.Id,out var id)){
@@ -100,6 +114,6 @@ public sealed partial class Store {
                 0,holds.GetValueOrDefault(show.Id,status)));
         }
         if(added.Count>0)Event("BANGUMI_LIBRARY_SYNC",$"原名单按条目编号关联 {added.Count} 项，保留原开关与合集。");
-        return rows.ToArray();
+        return new(rows.ToArray(),shows,calendar);
     }
 }

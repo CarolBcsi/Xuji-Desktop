@@ -2,7 +2,10 @@ using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Security.Cryptography;
 namespace Xuji.Core;
-public sealed record ShowRow(string Id,string Site,string Local,bool Tracking,bool Download,bool Upload,string Aliases,string Season){ [System.Text.Json.Serialization.JsonIgnore] public bool Full {get;init;} [System.Text.Json.Serialization.JsonIgnore] public string DisplayAliases=>string.Join("、",Store.AliasNames(Aliases).Concat(Store.AliasNames(Aliases,"localAliases")).Distinct()); }
+public sealed record ShowRow(string Id,string Site,string Local,bool Tracking,bool Download,bool Upload,string Aliases,string Season){
+ [System.Text.Json.Serialization.JsonIgnore] public bool Full {get;init;}
+ [System.Text.Json.Serialization.JsonIgnore] public string DisplayAliases=>Store.AliasLabel(Aliases);
+}
 public sealed record JobRow(long Id,string Content,string Stage,string State,long Generation);
 public sealed record EventRow(long Id,string At,string Kind,string Detail);
 public sealed record ImportConflict(string Id,string[] Fields,ShowRow Current,ShowRow Incoming) { public string FieldsText => string.Join(", ",Fields); }

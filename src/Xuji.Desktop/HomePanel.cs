@@ -238,21 +238,10 @@ public sealed class HomePanel : UserControl {
         var uid=studio?.CurrentUid??0;
         bool suggest=shortcut.Visibility==Visibility.Visible;
         bool metrics=stats.Visibility==Visibility.Visible;
-        int bound=0,watched=0,allowed=0,missing=0;
-        if(metrics||suggest){
-            var calendar=store.BangumiEntries().Select(x=>x.Id).ToHashSet();
-            var links=store.BangumiOwners().Where(x=>calendar.Contains(x.Key)).Select(x=>x.Value).ToHashSet();
-            foreach(var show in store.Shows()){
-                if(!show.Tracking||Store.IsOfflineSample(show))continue;
-                if(!links.Contains(show.Id)){missing++;continue;}
-                bound++;
-                if(!show.Download)continue;
-                watched++;
-                if(show.Upload)allowed++;
-            }
-        }
-        var posts=uid>0&&(metrics||suggest||showSummary)?store.NativePosts(uid):[];
-        var unresolved=posts.Count(p=>p.Aid<=0||string.IsNullOrEmpty(p.Bvid));
+        var (bound,watched,allowed,missing)=metrics||suggest?store.HomeTrackingCounts():default;
+        var (done,pending,held,unresolved)=metrics||suggest||showSummary?store.HomePostCounts(uid):default;
+        int resolved=done+pending+held;
+        bool hasSummary=showSummary&&resolved+unresolved>0;
         var live=studio?.ContinuousRunning==true;
         var stage=studio?.StageLabel;
         bool preparing=Window.GetWindow(this) is MainWindow {PreparingFlow:true};
@@ -264,14 +253,7 @@ public sealed class HomePanel : UserControl {
         bool heldState=paused||status.Text.Contains("暂停");
         stateIcon.Text=heldState?"\uE769":active?"\uE768":"\uE9D2";
         stateIcon.Foreground=status.Foreground=heldState?Warning:active?Success:accent;
-        if(showSummary&&posts.Length>0){
-            int done=0,pending=0,held=0;
-            foreach(var post in posts){
-                if(post.Aid<=0||string.IsNullOrEmpty(post.Bvid))continue;
-                if(post.Stage=="已公开入集并核序")done++;
-                else if(post.Stage is "已受理" or "等待排序" or "入集待核" or "排序待核")pending++;
-                else held++;
-            }
+        if(hasSummary){
             stageSummary.Text=$"已公开核序 {done}    ·    回查中 {pending}    ·    其他状态 {held}    ·    待确认 {unresolved}";
             int n=0;
             foreach(int count in new[]{done,pending,held,unresolved}){
@@ -280,11 +262,11 @@ public sealed class HomePanel : UserControl {
             }
             summaryLink.ToolTip="按当前账号的本机投稿回执统计，点击查看稿件与回查记录。";
         }else stageSummary.Text="";
-        summaryLink.Visibility=showSummary&&posts.Length>0?Visibility.Visible:Visibility.Collapsed;
+        summaryLink.Visibility=hasSummary?Visibility.Visible:Visibility.Collapsed;
         tracking.Text=bound.ToString("N0");
         downloads.Text=watched.ToString("N0");
         publishing.Text=allowed.ToString("N0");
-        receipts.Text=uid>0?(posts.Length-unresolved).ToString("N0"):"—";
+        receipts.Text=uid>0?resolved.ToString("N0"):"—";
         account.Text=uid<=0?"可先添加追番、核对本地素材，登录后同步账号目录。":
             directory==null?"账号已登录，正在等待完整目录。":
             $"账号目录   {directory.Videos.Length:N0} 条稿件    ·    {directory.Seasons.Length:N0} 个合集    ·    {directory.Captured.ToLocalTime():MM-dd HH:mm} 同步";

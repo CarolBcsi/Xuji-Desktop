@@ -352,7 +352,7 @@
 <TabItem Header="导入冲突"><DockPanel Margin="12"><TextBlock DockPanel.Dock="Top" Text="同ID字段变化保留新端当前值，不自动覆盖；原始导入报告持久化保存。" Margin="0,0,0,10"/><Grid><DataGrid x:Name="ImportConflicts" MinColumnWidth="95" IsReadOnly="True" AutoGenerateColumns="False"><DataGrid.Columns><DataGridTextColumn Header="ID" Binding="{Binding Id}"/><DataGridTextColumn Header="新端站名" Binding="{Binding Current.Site}" Width="*"/><DataGridTextColumn Header="源站名" Binding="{Binding Incoming.Site}" Width="*"/><DataGridTextColumn Header="新端合集" Binding="{Binding Current.Season}"/><DataGridTextColumn Header="源合集" Binding="{Binding Incoming.Season}"/><DataGridTextColumn Header="差异字段" Binding="{Binding FieldsText}" Width="*"/></DataGrid.Columns></DataGrid>
 <TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="当前没有导入冲突。只有同一条目出现资料差异时才会列在这里。">
  <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=ImportConflicts}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-</TextBlock></Grid></DockPanel></TabItem><TabItem Header="投稿准备"><local:PostCheckPanel x:Name="PostPanel"/></TabItem><TabItem Header="传输进度"><DockPanel Margin="12">
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="投稿准备" Tag="{x:Type local:PostCheckPanel}"/><TabItem Header="传输进度"><DockPanel Margin="12">
 <StackPanel DockPanel.Dock="Top">
 <TextBlock TextWrapping="Wrap" Text="仅本机模拟：逐块读取成片，模拟端保存分块摘要，不复制视频。100% 仅代表传输校验完成，不等于受理。复用时仍核对本地内容。"/>
 <WrapPanel Margin="0,8">
@@ -426,8 +426,8 @@
 </DataGrid.Columns></DataGrid>
 <TextBlock IsHitTestVisible="False" Margin="16,32,16,0" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#61708B" FontSize="13" Text="还未载入可核对的合集。请先选择本地合集快照。">
  <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasItems,ElementName=CollectionRows}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-</TextBlock></Grid></DockPanel></TabItem><TabItem Header="档案汇总"><local:CapturePanel x:Name="CaptureViewPanel"/></TabItem>
-<TabItem Header="档案查重"><local:ArchiveGatePanel x:Name="ArchiveGateView"/></TabItem>
+</TextBlock></Grid></DockPanel></TabItem><TabItem Header="档案汇总" Tag="{x:Type local:CapturePanel}"/>
+<TabItem Header="档案查重" Tag="{x:Type local:ArchiveGatePanel}"/>
 <TabItem Header="回账等待">
 <DockPanel Margin="12">
 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
@@ -628,11 +628,11 @@
 <TabItem Header="后台接续"><local:ResumePanel x:Name="ResumeBoard"/></TabItem>
 <TabItem Header="连续证据" Tag="{x:Type local:ContinuityPanel}"/>
 <TabItem Header="下载等待" Tag="{x:Type local:DownloadWaitPanel}"/>
-<TabItem Header="逐集进度"><local:EpisodePanel x:Name="Episodes"/></TabItem>
-<TabItem Header="批量收件"><local:InboxPanel x:Name="InboxBoard"/></TabItem>
+<TabItem Header="逐集进度" Tag="{x:Type local:EpisodePanel}"/>
+<TabItem Header="批量收件" Tag="{x:Type local:InboxPanel}"/>
 <TabItem Header="每日投稿统计" Tag="{x:Type local:ReceiptSummaryPanel}"/>
-<TabItem Header="名称记录"><local:TitleHistoryPanel x:Name="TitleBoard"/></TabItem>
-<TabItem Header="目录监测"><local:CatalogWatchPanel x:Name="CatalogBoard"/></TabItem>
+<TabItem Header="名称记录" Tag="{x:Type local:TitleHistoryPanel}"/>
+<TabItem Header="目录监测" Tag="{x:Type local:CatalogWatchPanel}"/>
 <TabItem Header="站点监测" Tag="{x:Type local:FeedMonitorPanel}"/>
 <TabItem Header="历史稿件核对" Tag="{x:Type local:ArchiveReconcilePanel}"/>
 <TabItem Header="开发范围"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24" MaxWidth="840" HorizontalAlignment="Left">
