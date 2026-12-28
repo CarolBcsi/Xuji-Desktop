@@ -88,6 +88,12 @@ static partial class Program {
                 (await Mcp(listing,page,true)).GetProperty("expected_version").GetString()==version,
                 "独立工具和 desktop_control 返回同一停投名单版本");
             Check((await Call(listing,new{offset=0,limit=51})).State=="invalid","限制停投读取分页");
+            Task<CreatorReply> Redo(string episodes,bool confirm=true,string? expected=null)=>
+                Call("request_mosaic_redo",new{expected_version=expected??version,collection_id=72,episodes,confirm});
+            Check((await Redo("2",false)).State=="confirmationRequired","未确认不重做");
+            Check((await Redo("2",true,new string('0',64))).State=="stale","名单变化不重做");
+            Check((await Redo("2,2")).State=="invalid"&&(await Redo("02")).State=="invalid","重做拒绝重复或歧义集号");
+            Check((await Redo("2")).State=="blocked"&&version==await Version(),"普通换源回执不进入重做，名单不变");
             object Target()=>new{expected_version=version,collection_id=72,episode=2,aid=41};
             object Recover(string token,bool confirm=true)=>new{expected_version=version,collection_id=72,episode=2,aid=41,
                 source_version=token,mode="split",confirm,split=new{target_seconds=90,jitter_seconds=5,tail="none",tail_index=0}};

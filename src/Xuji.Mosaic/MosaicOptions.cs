@@ -1,15 +1,16 @@
 namespace Xuji.Mosaic;
 
-internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secondary){
+internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secondary,bool Precision=false){
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
-        bool enhanced=false;
+        bool enhanced=false,precision=false;
         string? secondary=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
+            if(name=="--precision"&&!precision){precision=true;continue;}
             if(name=="--enhanced"&&!enhanced){enhanced=true;continue;}
             if(name is not ("--sticker" or "--secondary")||++index>=arguments.Length)
                 throw new InvalidDataException("打码选项缺失、重复或无法识别。");
@@ -28,6 +29,6 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
                     throw new InvalidDataException("贴纸中央必须不透明。");
             }else throw new InvalidDataException("请勿重复提供贴纸或检测模型。");
         }
-        return new(enhanced,sticker,secondary);
+        return new(enhanced,sticker,secondary,precision);
     }
 }

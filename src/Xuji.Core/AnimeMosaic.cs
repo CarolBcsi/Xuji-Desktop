@@ -69,7 +69,7 @@ public sealed partial class Store {
 internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary){
     public string Style {get;init;}="马赛克 · 动漫检测";
 }
-internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary);
+internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary,bool Precision=true);
 
 internal static class AnimeMosaic {
     static readonly SemaphoreSlim Slot=new(1,1);
@@ -104,8 +104,9 @@ internal static class AnimeMosaic {
     }
     // Listing a saved preview never grants permission to replace the source.
     // Playback pins and checks the preview. Approval validates both files again.
-    internal static AnimeMosaicResult? SavedPreview(PostingHold item){
-        var index=IndexPath(item);
+    internal static AnimeMosaicResult? SavedPreview(PostingHold item,bool earlier=false){
+        var index=IndexPath(item)+(earlier?".previous":"");
+        MediaEngine.RejectLinks(index);
         if(!File.Exists(index)||new FileInfo(index).Length is <=0 or >=16384)return null;
         var copy=JsonSerializer.Deserialize<AnimeMosaicResult>(File.ReadAllBytes(index));
         if(copy is not {Regions:>0,File.Length:>0,SourceHash.Length:64,ResultHash.Length:64,Summary:not null}||
@@ -138,14 +139,24 @@ internal static class AnimeMosaic {
         var temp=cache+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             await File.WriteAllBytesAsync(temp,JsonSerializer.SerializeToUtf8Bytes(copy),token).ConfigureAwait(false);
-            File.Move(temp,cache,true);
-            // Only retire the earlier generated preview after a new one is durable.
+            token.ThrowIfCancellationRequested();
             if(previous!=null&&previous.File!=copy.File&&copy.Regions>0&&previous.SourceHash==copy.SourceHash){
+                // Preserve the last known preview for comparison. Replacing
+                // both indices together is the commit point for a redo.
+                var older=SavedPreview(item,true);
+                MediaEngine.RejectLinks(cache+".previous");
+                if(SavedPreview(item)!=previous)throw new InvalidDataException("审阅版本已变化，已保留上次副本。");
+                token.ThrowIfCancellationRequested();
+                File.Replace(temp,cache,cache+".previous");
+                if(older==null||older.SourceHash!=copy.SourceHash||older.File==previous.File||older.File==copy.File)return copy;
                 try{
-                    using var old=Pin(previous.File,true);
-                    if((await Hash(old,token).ConfigureAwait(false))==previous.ResultHash)TryDelete(previous.File);
+                    using var old=Pin(older.File,true);
+                    if((await Hash(old,token).ConfigureAwait(false))==older.ResultHash){
+                        TryDelete(older.File);
+                        if(!File.Exists(older.File))TryDelete(Path.Combine(Path.GetDirectoryName(older.File)!,"区域记录.csv"));
+                    }
                 }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException){}
-            }
+            }else File.Move(temp,cache,true);
         }finally{TryDelete(temp);}
         return copy;
     }
@@ -180,6 +191,7 @@ internal static class AnimeMosaic {
             foreach(var arg in new[]{ffmpeg,source,partial,before.Width.ToString(CultureInfo.InvariantCulture),
                 before.Height.ToString(CultureInfo.InvariantCulture),before.NominalFrameRate,before.VideoLength.ToString("R",CultureInfo.InvariantCulture)})
                 info.ArgumentList.Add(arg);
+            if(options?.Precision==true)info.ArgumentList.Add("--precision");
             if(options?.Tiled==true)info.ArgumentList.Add("--enhanced");
             if(options?.Secondary==true){
                 var model=Path.Combine(Path.GetDirectoryName(helper)!,"640m.onnx");
@@ -236,7 +248,10 @@ internal static class AnimeMosaic {
             return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测"};
         }finally{
             Slot.Release();
-            if(partial!=null)TryDelete(partial);
+            if(partial!=null){
+                TryDelete(partial);
+                TryDelete(Path.Combine(Path.GetDirectoryName(partial)!,"区域记录.csv"));
+            }
             if(sticker!=null)TryDelete(sticker);
         }
     }

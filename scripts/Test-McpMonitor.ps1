@@ -106,7 +106,7 @@ try{
         'list_render_tasks','cancel_render_task','retry_render_task','get_creator_account','list_creator_collections','list_creator_receipts','inspect_creator_receipt','inspect_creator_processing',
         'list_unbound_creator_seasons','manage_creator_season','create_creator_season',
         'get_media_paths','set_media_paths','list_creator_collection_members','list_membership_audit','list_edit_receipts',
-        'list_posting_holds','check_posting_source','resume_posting_hold',
+        'list_posting_holds','check_posting_source','resume_posting_hold','request_mosaic_redo',
         'list_desktop_pages','navigate_desktop_page','get_desktop_preferences','set_desktop_preferences',
         'get_desktop_info','stop_all_work','shutdown_desktop')
     $declaredNativeNames=@($desktopEnvelope.inputSchema.properties.operation.enum)

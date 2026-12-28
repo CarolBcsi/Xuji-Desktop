@@ -64,8 +64,10 @@ public sealed partial class CreatorWorkspace {
         var args=request.Arguments;
         bool list=request.Operation=="list_posting_holds",resume=request.Operation=="resume_posting_hold";
         try{
-            if(!list&&!resume&&request.Operation!="check_posting_source")throw new ArgumentException("不支持此操作。");
-            if(list)RequireArguments(args,"offset","limit");
+            bool redo=request.Operation=="request_mosaic_redo";
+            if(!list&&!resume&&!redo&&request.Operation!="check_posting_source")throw new ArgumentException("不支持此操作。");
+            if(redo)RequireArguments(args,"expected_version","collection_id","episodes","confirm");
+            else if(list)RequireArguments(args,"offset","limit");
             else if(!resume)RequireArguments(args,"expected_version","collection_id","episode","aid");
             else{
                 var required=new List<string>{"expected_version","collection_id","episode","aid","mode","confirm"};
@@ -109,11 +111,26 @@ public sealed partial class CreatorWorkspace {
                 }).ToArray();
                 return Reply(true,"ok","已读取本机停投与换源名单，未启动或更改投稿。",new{
                     source="local_receipts",current=true,expected_version=version,
-                    directory_state=DirectoryState(directory),total=rows.Length,offset,limit,
+                    directory_state=DirectoryState(directory),total=rows.Length,offset,limit,mosaic_redo=MosaicRedoStatus,
                     has_more=offset+items.Length<rows.Length,items
                 });
             }
             long collection=RequiredLong(args,"collection_id",1,9_007_199_254_740_991);
+            if(redo){
+                if(!RequiredBoolean(args,"confirm"))return Reply(false,"confirmationRequired","请确认仅重做所选打码副本。");
+                if(!Version(version)||!string.Equals(RequiredString(args,"expected_version",64),version,StringComparison.OrdinalIgnoreCase))
+                    return Reply(false,"stale","账号、目录或停投名单已变化，请重新读取。");
+                var requested=RequiredString(args,"episodes",143).Split(',');
+                if(requested.Length is <1 or >24||requested.Any(v=>v.Length is <1 or >5||v[0]=='0'||!v.All(char.IsAsciiDigit)))
+                    return Reply(false,"invalid","请明确列出 1 至 24 个集号，用英文逗号分隔。");
+                var episodes=requested.Select(int.Parse).ToArray();
+                if(episodes.Distinct().Count()!=episodes.Length)return Reply(false,"invalid","不能重复选择同一话。");
+                if(directory==null||episodes.Any(n=>rows.Count(r=>r.Collection==collection&&r.Episode==n&&r.RequiresManualCheck&&r.CheckBlock==""&&r.Aid>0)!=1))
+                    return Reply(false,"blocked","所选各集须有唯一的可重做停投回执。");
+                bool queued=TryRequestMosaicRedos(collection,episodes,out var explanation);
+                return Reply(queued,queued?"accepted":"blocked",explanation,
+                    new{collection_id=collection,episodes,queued,preview_only=true});
+            }
             long aid=RequiredLong(args,"aid",0,9_007_199_254_740_991);
             int ep=RequiredInteger(args,"episode",resume?0:1,99999);
             string expected=RequiredString(args,"expected_version",64);

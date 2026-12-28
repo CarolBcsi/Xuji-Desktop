@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using Xuji.Core;
 
@@ -21,6 +22,8 @@ public sealed partial class CreatorWorkspace {
         var space=HoldAction("ManageDiskSpace","空间管理");
         IdentityChanged+=user=>{storageWindow?.Close();WatchStorage(user?.Uid??0);};
         space.Click+=(_,_)=>OpenStorage();
+        IdentifyMosaic(reviewHome,reviewHome.Name,"打开打码审阅");
+        IdentifyMosaic(reviewShortcut,reviewShortcut.Name,"从停投名单打开打码审阅");
         reviewHome.Click+=(_,_)=>OpenMosaicReview();
         reviewShortcut.Click+=(_,_)=>OpenMosaicReview();
         reviewHome.Foreground=CreatorVisual.Accent;
@@ -95,13 +98,16 @@ public sealed partial class CreatorWorkspace {
             Width=Math.Min(820,SystemParameters.WorkArea.Width),Height=Math.Min(660,SystemParameters.WorkArea.Height),
             MinHeight=370,MinWidth=500};
         CreatorVisual.WindowStyle(host);
+        IdentifyMosaic(host,"MosaicReviewWindow","打码审阅");
         var body=new StackPanel{Margin=new(18,14,18,14)};
         body.Children.Add(CreatorVisual.Text("打码审阅",CreatorVisual.Ink,22,true));
         body.Children.Add(CreatorVisual.Text("先看整集副本，确认遮挡效果后再恢复本集。未确认前保留原片与停投状态。"));
         reviewNotice.Text="";
         body.Children.Add(MosaicOptionsPanel());
+        body.Children.Add(MosaicRedoControls());
         var folder=Path.Combine(AppContext.BaseDirectory,"tools","mosaic");
         var models=HoldAction("OpenDetectorFolder","打开模型目录");
+        IdentifyMosaic(models,models.Name,"打开模型目录");
         var installed=new[]{"model.onnx","640m.onnx"}.Select(name=>new FileInfo(Path.Combine(folder,name))).ToArray();
         string sizes=string.Join("    ",installed.Select((f,i)=>(i==0?"动漫模型":"辅助模型")+(f.Exists?$" {f.Length/1048576d:N1} MiB":" 未安装")));
         models.ToolTip=folder;models.IsEnabled=Directory.Exists(folder);
@@ -115,6 +121,8 @@ public sealed partial class CreatorWorkspace {
         body.Children.Add(reviewRows);
         host.Content=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         host.Closed+=(_,_)=>{
+            MosaicSettingsReady=true;
+            CloseMosaicRedoControls();
             body.Children.Clear();
             reviewRows.Children.Clear();
             reviewStop?.Cancel();
@@ -126,7 +134,43 @@ public sealed partial class CreatorWorkspace {
         host.Show();
     }
 
+    static AnimeMosaicResult? PreviousMosaic(PostingHold item,AnimeMosaicResult latest){
+        var earlier=AnimeMosaic.SavedPreview(item,true);
+        if(earlier==null||earlier.Source!=latest.Source||earlier.SourceHash!=latest.SourceHash||
+           earlier.File.Equals(latest.File,StringComparison.OrdinalIgnoreCase)||
+           earlier.SourceHash.Equals(earlier.ResultHash,StringComparison.OrdinalIgnoreCase))return null;
+        return earlier;
+    }
+
+    async Task ComparePreviousMosaic(PostingHold item,MosaicKey key,AnimeMosaicResult latest,AnimeMosaicResult earlier){
+        if(reviewWindow is not {} owner||reviewStop!=null||holdBusy||MosaicRedoPending(item)||
+           mosaicStop!=null&&lastMosaic==key||SavedKey(item)!=key||!holdRows.Contains(item))return;
+        using var stop=new CancellationTokenSource();
+        reviewStop=stop;
+        var token=stop.Token;
+        bool Current()=>owner==reviewWindow&&holdRows.Contains(item)&&SavedKey(item)==key&&!MosaicRedoPending(item)&&
+            mosaicCopies.GetValueOrDefault(key)==latest&&AnimeMosaic.SavedPreview(item)==latest&&PreviousMosaic(item,latest)==earlier;
+        try{
+            RefreshMosaicList();
+            reviewNotice.Text="正在核对上次副本…";
+            if(!Current())throw new InvalidDataException("副本已变化，请重新打开审阅清单。");
+            MediaEngine.RejectLinks(earlier.File);
+            using var pin=new FileStream(earlier.File,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+            Store.CheckMosaicFile(pin);
+            await VerifyMosaic(pin,earlier,token);
+            var feedback=await Task.Run(()=>MosaicFeedback(item),token);
+            token.ThrowIfCancellationRequested();
+            if(!Current())throw new InvalidDataException("副本或停投记录已更新，请重新选择。");
+            reviewNotice.Text="";
+            await MosaicPlayer.CompareAsync(owner,HoldName(item)+" · "+earlier.Style,feedback,earlier,token);
+        }catch(OperationCanceledException)when(token.IsCancellationRequested){}
+        catch(Exception ex)when(ex is not OutOfMemoryException){
+            if(owner==reviewWindow&&SavedKey(item)==key)reviewNotice.Text="无法对照上次副本。"+ex.Message;
+        }finally{reviewStop=null;RefreshMosaicList();UpdatePostingHoldControls();}
+    }
+
     void RefreshMosaicList(){
+        RefreshMosaicRedoControls();
         var items=holdRows.Where(h=>h.RequiresManualCheck&&h.Episode>0).OrderBy(HoldTitle).ThenBy(h=>h.Episode).ToArray();
         int ready=items.Count(h=>SavedKey(h) is {} key&&mosaicCopies.ContainsKey(key));
         reviewHome.Content=reviewShortcut.Content=ready>0?$"打码审阅 · {ready} 集待审":items.Length>0?$"打码审阅 · {items.Length} 集待处理":"打码审阅";
@@ -139,20 +183,44 @@ public sealed partial class CreatorWorkspace {
             var copy=saved is {} k?mosaicCopies.GetValueOrDefault(k):null;
             var busy=mosaicStop!=null&&saved!=null&&saved==lastMosaic;
             var row=new StackPanel();
-            row.Children.Add(CreatorVisual.Text(HoldName(item),CreatorVisual.Ink,16,true));
+            string episodeKey=$"{item.Collection}_{item.Episode}_{item.Aid}";
+            string title=HoldName(item);
+            row.Children.Add(CreatorVisual.Text(title,CreatorVisual.Ink,16,true));
+            if(copy!=null)row.Children.Add(MosaicRedoChoice(item));
             var note=CreatorVisual.Text(saved is {} id&&mosaicNotes.TryGetValue(id,out var msg)?msg:
                 copy!=null?$"待审阅 · {copy.Style} · {copy.Regions} 段遮挡":busy?"正在准备…":
                 item.CheckBlock.Length>0?item.CheckBlock:CurrentMosaic(item)==null?"等待账号目录同步或核对原片。":"等待打码",copy!=null?CreatorVisual.Success:CreatorVisual.Muted);
+            AutomationProperties.SetAutomationId(note,"MosaicStatus_"+episodeKey);
+            if(!busy&&copy!=null&&saved is {} proof&&mosaicNotes.ContainsKey(proof))
+                note.Text=$"现有副本 · {copy.Style} · {copy.Regions} 段遮挡\n"+note.Text;
             if(busy){progressLabel=note;progressKey=saved;}
             row.Children.Add(note);
             var actions=new WrapPanel{Margin=new(0,6,0,0)};
             if(copy!=null&&saved is {} key){
                 var play=HoldAction("ReviewPreview","审阅副本");
+                IdentifyMosaic(play,"ReviewPreview_"+episodeKey,title+" · 审阅副本");
                 play.Foreground=CreatorVisual.Accent;
-                play.IsEnabled=reviewStop==null&&!busy&&!holdBusy;
+                play.IsEnabled=reviewStop==null&&!busy&&!holdBusy&&!MosaicRedoPending(item);
+                if(MosaicRedoPending(item)){
+                    play.ToolTip="本集已排队重做，完成后请审阅新副本。";
+                    ToolTipService.SetShowOnDisabled(play,true);
+                }
                 play.Click+=async(_,_)=>await ReviewSavedMosaic(item,key,copy);
                 actions.Children.Add(play);
+                try{
+                    if(PreviousMosaic(item,copy) is {} earlier){
+                        var compare=HoldAction("ComparePreviousPreview","对照上次副本");
+                        IdentifyMosaic(compare,"ComparePreviousPreview_"+episodeKey,title+" · 对照上次副本");
+                        compare.ToolTip=earlier.Style+" · 只读播放，不能换片或恢复投稿。";
+                        compare.IsEnabled=play.IsEnabled;
+                        compare.Click+=async(_,_)=>await ComparePreviousMosaic(item,key,copy,earlier);
+                        actions.Children.Add(compare);
+                    }
+                }catch(Exception ex)when(ex is not OutOfMemoryException){
+                    row.Children.Add(CreatorVisual.Text("上次副本暂时无法读取，当前副本仍可审阅。",CreatorVisual.Danger));
+                }
                 var folder=HoldAction("FindPreview","打开所在文件夹");
+                IdentifyMosaic(folder,"FindPreview_"+episodeKey,title+" · 打开副本所在文件夹");
                 folder.ToolTip=copy.File;
                 folder.Click+=(_,_)=>{
                     try{
@@ -164,13 +232,19 @@ public sealed partial class CreatorWorkspace {
                 actions.Children.Add(folder);
             }
             var generate=HoldAction("PreparePreview",busy?"取消打码":copy==null?"开始打码":"按当前设置重做");
-            generate.IsEnabled=busy||mosaicStop==null&&reviewStop==null&&CurrentMosaic(item)!=null&&!holdBusy&&pendingHold==null;
+            IdentifyMosaic(generate,(busy?"CancelPreview_":"PreparePreview_")+episodeKey,title+" · "+generate.Content);
+            generate.ToolTip=busy?"仅取消这一集，保留停投状态。":!MosaicSettingsReady?"请先完成上方设置。":
+                "用当前已保存的遮挡方式和检测设置生成审阅副本，不会自动替换原片或恢复投稿。";
+            ToolTipService.SetShowOnDisabled(generate,true);
+            generate.IsEnabled=busy||!MosaicRedoBusy&&MosaicSettingsReady&&mosaicStop==null&&reviewStop==null&&
+                CurrentMosaic(item)!=null&&!holdBusy&&pendingHold==null;
             generate.Click+=async(_,_)=>{
                 if(busy){if(lastMosaic==saved)mosaicStop?.Cancel();return;}
-                if(holdRows.Contains(item))await MosaicPostingHold(true,item);
+                if(!MosaicRedoBusy&&MosaicSettingsReady&&holdRows.Contains(item))await MosaicPostingHold(true,item);
             };
             actions.Children.Add(generate);
             var details=HoldAction("ShowPreviewHold","查看停投原因");
+            IdentifyMosaic(details,"ShowPreviewHold_"+episodeKey,title+" · 查看停投原因");
             details.IsEnabled=reviewStop==null&&!holdBusy&&pendingHold==null;
             details.Click+=(_,_)=>{reviewWindow?.Close();SelectHeldEpisode(item);};
             actions.Children.Add(details);

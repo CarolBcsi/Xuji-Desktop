@@ -210,25 +210,61 @@ static partial class Program {
             space.Close();Settle();
             var review=Open(creator,"MosaicReviewHome","打码审阅");
             static ComboBox Option(Window w,string choice)=>Children<ComboBox>(w).Single(c=>c.Items.Contains(choice));
+            const BindingFlags privateMember=BindingFlags.Instance|BindingFlags.NonPublic;
+            MosaicOptions ActiveOptions()=>(MosaicOptions)typeof(CreatorWorkspace).GetMethod("ActiveMosaicOptions",privateMember)!.Invoke(creator,null)!;
+            void ClearStyleCache()=>typeof(CreatorWorkspace).GetField("currentStyle",privateMember)!.SetValue(creator,null);
             var style=Option(review,"马赛克");
             var detector=Option(review,"动漫检测");
+            var precision=Named<CheckBox>(review,"MosaicPrecision");
             string file=Path.Combine(work,"单集打码","遮挡设置.json");
             Check(style.SelectedIndex==0&&detector.SelectedIndex==1&&Named<Button>(review,"ChooseSticker").IsVisible,
                 "默认马赛克和双模型，手动选图入口可见");
+            Check(precision is {IsVisible:true,IsEnabled:true,IsChecked:true}&&
+                AutomationProperties.GetAutomationId(precision)=="MosaicPrecision"&&AutomationProperties.GetName(precision)=="减少误遮"&&
+                AutomationProperties.GetAutomationId(review)=="MosaicReviewWindow"&&
+                ActiveOptions() is {Precision:true,Tiled:false,Secondary:true,Sticker:null},"首次使用默认减少误遮，检测与贴纸设置独立");
+            Check(Children<TextBlock>(review).Any(t=>t.Text.Contains("误判")&&t.Text.Contains("漏遮")),"说明模型局限和复核要求");
             style.SelectedIndex=2;Settle();
             Check(!File.Exists(file)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),"没有 PNG 时拒绝保存自选贴纸");
             style.SelectedIndex=1;detector.SelectedIndex=2;Settle();
+            precision.IsChecked=false;Settle();
             using(var json=JsonDocument.Parse(File.ReadAllBytes(file))){
                 Check(json.RootElement.GetProperty("Mode").GetInt32()==1&&json.RootElement.GetProperty("Detector").GetInt32()==2&&
+                    !json.RootElement.GetProperty("Precision").GetBoolean()&&
+                    ActiveOptions() is {Precision:false,Tiled:true,Secondary:true,Sticker.Length:262144}&&
                     Children<Image>(review).Any(i=>i.IsVisible&&i.Source is BitmapSource {PixelWidth:256,PixelHeight:256}),
-                    "笑脸贴纸有预览，分块放大设置写入模拟目录");
+                    "关闭减少误遮与双模型分块、笑脸贴纸同时保存并传入新任务");
             }
-            review.Close();Settle();
+            review.Close();Settle();ClearStyleCache();
             Click(creator,"OpenPostingHolds");Verify(5);
             Check(!Named<Button>(creator,"ResumePostingHold").IsEnabled,"没有可恢复的退回单集时禁止解除停投");
             review=Open(creator,"MosaicReviewHolds","打码审阅");
-            Check(Option(review,"马赛克").SelectedIndex==1&&Option(review,"动漫检测").SelectedIndex==2,
-                "从停投名单重新打开审阅，显示已保存的设置");
+            precision=Named<CheckBox>(review,"MosaicPrecision");
+            Check(Option(review,"马赛克").SelectedIndex==1&&Option(review,"动漫检测").SelectedIndex==2&&precision.IsChecked==false,
+                "从停投名单重开审阅，读取已保存的关闭选择");
+            precision.IsChecked=true;Settle();
+            using(var json=JsonDocument.Parse(File.ReadAllBytes(file)))
+                Check(json.RootElement.GetProperty("Precision").GetBoolean()&&ActiveOptions() is {Precision:true,Tiled:true,Secondary:true},
+                    "重新开启减少误遮不会重置分块和双模型");
+            review.Close();Settle();ClearStyleCache();
+            const string legacy="""{"Mode":1,"Detector":0,"Custom":null}""";
+            File.WriteAllText(file,legacy);
+            review=Open(creator,"MosaicReviewHolds","打码审阅");
+            Check(Named<CheckBox>(review,"MosaicPrecision").IsChecked==true&&Option(review,"马赛克").SelectedIndex==1&&
+                Option(review,"动漫检测").SelectedIndex==0&&ActiveOptions() is {Precision:true,Tiled:false,Secondary:false}&&
+                File.ReadAllText(file)==legacy,"旧设置缺少减少误遮时默认勾选，保留模型和贴纸且不主动改写原设置");
+            // No media is opened. Check the previous-copy player before playback.
+            var compare=MosaicPlayer.CompareAsync(review,"模拟单集","",new AnimeMosaicResult("","",
+                Path.Combine(work,"模拟副本.mp4"),"",1,"仅测试窗口"),CancellationToken.None);
+            Settle();
+            var player=review.OwnedWindows.OfType<Window>().Single(w=>AutomationProperties.GetAutomationId(w)=="MosaicComparisonWindow");
+            player.Opacity=0;player.ShowInTaskbar=false;player.UpdateLayout();
+            Check(!Children<Button>(player).Any(b=>b.Name=="ApplyMosaic")&&!Children<CheckBox>(player).Any(b=>b.Name=="ReviewedMosaic")&&
+                Named<Button>(player,"KeepMosaicHold").Content is "关闭对照","上次副本仅供对照，不显示确认和替换入口");
+            Click(player,"KeepMosaicHold");
+            var compareWait=Stopwatch.StartNew();
+            while(!compare.IsCompleted&&compareWait.Elapsed<TimeSpan.FromSeconds(3)){Thread.Sleep(10);Settle();}
+            Check(compare.IsCompletedSuccessfully&&!player.IsVisible,"关闭对照不会触发替换或恢复流程");
             review.Close();Settle();
             shell.Width=1510;shell.Height=900;Settle();
             Check(!picker.IsVisible&&Named<StackPanel>(creator,"CreatorPostPages").IsVisible,"宽窗显示投稿分组按钮");

@@ -188,6 +188,7 @@ static partial class Program {
                 ["list_replacement_cleanup"]=["offset","limit"],
                 ["set_replacement_cleanup"]=["expected_revision","enabled","confirm"],
                 ["list_posting_holds"]=["offset","limit"],
+                ["request_mosaic_redo"]=["expected_version","collection_id","episodes","confirm"],
                 ["check_posting_source"]=["expected_version","collection_id","episode","aid"],
                 ["resume_posting_hold"]=["expected_version","collection_id","episode","aid","mode","confirm","source_version","split"],
                 ["list_membership_audit"]=["offset","limit","collection_id","aid","state","query"],

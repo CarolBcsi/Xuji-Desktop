@@ -25,8 +25,25 @@ try{
     Console.WriteLine("逐帧检查 · "+detector.Device+(options.Enhanced?" · 分块放大":"")+
         (secondary==null?"":" · 辅助模型 "+secondary.Device)+(options.Sticker==null?"":" · 贴纸遮挡"));
     var work=new MosaicVideo(encoder,source,target,int.Parse(width),int.Parse(height),rate,double.Parse(length));
+    // Diagnostics contain geometry and scores only. No frames, titles or
+    // account identifiers. Never read these back as an approval signal.
+    void Audit(int w,int h,List<MosaicVideo.Hit> raw,List<MosaicVideo.Hit> masks){
+        if(Path.GetFileName(target)!="处理中.mp4")return;
+        using var file=new FileStream(Path.Combine(Path.GetDirectoryName(target)!,"区域记录.csv"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        using var output=new StreamWriter(file,new UTF8Encoding(false));
+        output.WriteLine("stage,frame,scene,model,score,x,y,right,bottom,width,height");
+        void Rows(int stage,List<MosaicVideo.Hit> rows){
+            foreach(var r in rows){
+                var b=r.Area;
+                output.WriteLine($"{stage},{r.Frame},{r.Scene},{(int)r.Source},{r.Score:F5},{b.X},{b.Y},{b.Right},{b.Bottom},{w},{h}");
+            }
+        }
+        Rows(0,raw);
+        Rows(1,masks);
+    }
     var report=work.ProcessVideo(frame=>detector.Detect(frame,640,640),Console.WriteLine,
-        options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640));
+        options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
+        precision:options.Precision,reuseIdentical:true,audit:Audit);
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
 }catch(Exception ex){

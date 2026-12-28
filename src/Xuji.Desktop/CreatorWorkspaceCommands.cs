@@ -47,7 +47,7 @@ public sealed partial class CreatorWorkspace
         if(mediaPaths is not null)return mediaPaths;
         var members=HandleMcpCollectionMembersControl(request);
         if(members is not null)return members;
-        if(request.Operation is "list_posting_holds" or "check_posting_source" or "resume_posting_hold")
+        if(request.Operation is "list_posting_holds" or "check_posting_source" or "resume_posting_hold" or "request_mosaic_redo")
             return await HandlePostingHoldControl(request);
         if(request.Operation is "refresh_animeko_sources" or "inspect_animeko_catalog")return await AnimekoSourceCommand(request);
         if(request.Operation=="refresh_animeflow_sources")return await RefreshAnimeFlowSources(request);

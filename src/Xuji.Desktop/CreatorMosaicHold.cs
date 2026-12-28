@@ -15,12 +15,12 @@ public sealed partial class CreatorWorkspace {
     readonly Dictionary<MosaicKey,DateTimeOffset> mosaicAttempts=new();
     bool mosaicScheduled;
     void ScheduleMosaic(){
-        if(mosaicScheduled||closed||mosaicStop!=null||holdBusy||pendingHold!=null||!ContinuousRunning||
+        if(mosaicScheduled||closed||MosaicRedoBusy||mosaicStop!=null||holdBusy||pendingHold!=null||!ContinuousRunning||
            CreatorProfile.Paused||VerificationPending||!RuntimePaths.IsInstalled)return;
         mosaicScheduled=true;
         _=Dispatcher.InvokeAsync(async ()=>{
             mosaicScheduled=false;
-            if(closed||mosaicStop!=null||holdBusy||pendingHold!=null||slot is not {Continuous:true} permit||
+            if(closed||MosaicRedoBusy||mosaicStop!=null||holdBusy||pendingHold!=null||slot is not {Continuous:true} permit||
                 CreatorProfile.Paused||VerificationPending)return;
             foreach(var item in holdRows){
                 if(item is not {SeriesEnabled:true,Policy:not null,Review.SeriesRound:not null}||
@@ -47,6 +47,11 @@ public sealed partial class CreatorWorkspace {
         redoMosaic.Click+=async(_,_)=>await MosaicPostingHold(true);
         cancelMosaic.Click+=(_,_)=>{mosaicStop?.Cancel();cancelMosaic.IsEnabled=false;};
         IdentityChanged+=owner=>{
+            if(owner?.Uid!=redoUid||closed){
+                CancelMosaicRedos();
+                redoSelection.Clear();
+                redoUid=0;
+            }
             if(owner?.Uid!=holdUid||closed){
                 reviewStop?.Cancel();
                 reviewWindow?.Close();
@@ -77,13 +82,14 @@ public sealed partial class CreatorWorkspace {
         bool ready=copy!=null;
         bool busy=mosaicStop!=null;
         mosaicHold.Visibility=!asking&&item is {Episode:>0,RequiresManualCheck:true}?Visibility.Visible:Visibility.Collapsed;
-        mosaicHold.IsEnabled=(ready||CurrentMosaic(item)!=null)&&!holdBusy&&reviewStop==null&&(!busy||ready);
+        mosaicHold.IsEnabled=(ready||CurrentMosaic(item)!=null)&&!holdBusy&&reviewStop==null&&(!busy||ready)&&
+            (!MosaicRedoBusy||ready&&item!=null&&!MosaicRedoPending(item));
         mosaicHold.Content=ready?"复核打码副本":"一键打码";
         mosaicHold.ToolTip=ready?"重新预览本集副本。替换原片须先核对目录和停投状态。":
             "本机检查整集，生成独立副本。确认后可按原分段方案恢复本集，其他稿件继续上传。";
         cancelMosaic.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
         cancelMosaic.IsEnabled=mosaicStop is {IsCancellationRequested:false};
-        redoMosaic.Visibility=ready&&CurrentMosaic(item)!=null&&reviewStop==null&&!busy&&!holdBusy&&!asking?Visibility.Visible:Visibility.Collapsed;
+        redoMosaic.Visibility=ready&&CurrentMosaic(item)!=null&&reviewStop==null&&!busy&&!MosaicRedoBusy&&!holdBusy&&!asking?Visibility.Visible:Visibility.Collapsed;
         bool mine=lastMosaic?.Uid==holdUid&&holdUid>0;
         mosaicStatus.Text=mine&&(busy||item==null||key==lastMosaic)&&mosaicMessage.Length>0?mosaicMessage:
             copy!=null?HoldName(item!)+" · 副本已保留，可重新复核。 "+copy.File:"";
@@ -99,10 +105,13 @@ public sealed partial class CreatorWorkspace {
         }
         if(holdBusy||pendingHold!=null||mosaicStop!=null||(automatic??holdTable.SelectedItem) is not PostingHold item||
            CurrentMosaic(item) is not {} key||client?.ObservedDirectory is not {} directory)return;
+        var redo=currentRedo;
+        if(MosaicRedoBusy&&(!regenerate||automatic==null||redo==null||redo.Key!=key||redo.Hold!=item||
+            redoStop is not {IsCancellationRequested:false}))return;
         var permit=automatic==null?null:slot;
         var label=HoldName(item);
         lastMosaic=key;
-        using var stop=new CancellationTokenSource();
+        using var stop=redo!=null&&redoStop!=null?CancellationTokenSource.CreateLinkedTokenSource(redoStop.Token):new CancellationTokenSource();
         mosaicStop=stop;
         var token=stop.Token;
         if(automatic==null){inspectedHold=null;holdResult="";}
@@ -118,7 +127,7 @@ public sealed partial class CreatorWorkspace {
 
         try{
             if(!mosaicCopies.TryGetValue(key,out var copy)||regenerate){
-                var options=ActiveMosaicOptions();
+                var options=redo?.Options??ActiveMosaicOptions();
                 Report("核对本集原片与退回回执…");
                 var progress=new Progress<string>(message=>{
                     if(ReferenceEquals(mosaicStop,stop)&&!token.IsCancellationRequested)Report(message);
@@ -132,11 +141,25 @@ public sealed partial class CreatorWorkspace {
                             throw new InvalidDataException("本集暂未获得当前流程授权。");
                         input=db.MosaicInput(key.Uid,item,directory,token);
                     }
+                    if(redo!=null&&(input.File!=redo.Previous.Source||AnimeMosaic.SavedPreview(item)!=redo.Previous))
+                        throw new InvalidDataException("本集原片或待审副本已变化，未重做。");
+                    using var original=redo==null?null:await PinMosaicRedo(input.File,redo.Previous.SourceHash,token);
+                    using var previous=redo==null?null:await PinMosaicRedo(redo.Previous.File,redo.Previous.ResultHash,token);
                     var result=await AnimeMosaic.PrepareAsync(input.File,input.Ffmpeg,item,regenerate,progress,token,options);
                     if(!string.IsNullOrWhiteSpace(result.File)&&result.Source!=input.File)
                         throw new InvalidDataException("打码副本与本集原片不符。");
                     return result;
                 },token);
+                if(redo!=null){
+                    if(closed||holdUid!=key.Uid||client?.Account?.Uid!=key.Uid||!holdRows.Contains(item))return;
+                    // Cancellation can race with the final atomic index swap.
+                    // Keep the in-memory selection consistent with that commit.
+                    if(token.IsCancellationRequested&&copy.Regions>0&&AnimeMosaic.SavedPreview(item)==copy){
+                        mosaicCopies[key]=copy;
+                        Report("本集副本已保存，等待审阅，未替换原片。");
+                        return;
+                    }
+                }
                 token.ThrowIfCancellationRequested();
                 if(string.IsNullOrWhiteSpace(copy.File)||copy.Regions<=0){
                     mosaicAttempts[key]=DateTimeOffset.MaxValue;
@@ -147,7 +170,7 @@ public sealed partial class CreatorWorkspace {
             token.ThrowIfCancellationRequested();
             mosaicCopies[key]=copy;
             Report("已完成，打开“打码审阅”查看。原片未替换。");
-            if(automatic==null)await ReviewSavedMosaic(item,key,copy);
+            if(automatic==null&&redo==null)await ReviewSavedMosaic(item,key,copy);
         }catch(OperationCanceledException){mosaicAttempts[key]=DateTimeOffset.MaxValue;Report("打码已取消。本集仍停投。");}
         catch(Exception ex)when(ex is not OutOfMemoryException){Report(ex.Message+" 本集仍停投。");}
         finally{
@@ -223,7 +246,7 @@ public sealed partial class CreatorWorkspace {
     }
 
     async Task ReviewSavedMosaic(PostingHold current,MosaicKey key,AnimeMosaicResult copy){
-        if(reviewStop!=null||closed||holdBusy||client?.Account is not {} active||active.Uid!=key.Uid||
+        if(reviewStop!=null||closed||holdBusy||MosaicRedoPending(current)||client?.Account is not {} active||active.Uid!=key.Uid||
            !holdRows.Contains(current)||mosaicCopies.GetValueOrDefault(key)!=copy)return;
         using var stop=new CancellationTokenSource();
         reviewStop=stop;

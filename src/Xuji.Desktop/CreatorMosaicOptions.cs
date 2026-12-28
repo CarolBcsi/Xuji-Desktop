@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -10,7 +11,11 @@ using Xuji.Core;
 namespace Xuji.Desktop;
 public sealed partial class CreatorWorkspace {
     // Persist the rendered sticker, not a dependency on a removable or network path.
-    sealed record LocalStyle(int Mode,int Detector,byte[]? Custom);
+    sealed record LocalStyle(int Mode,int Detector,byte[]? Custom){
+        // Existing settings only contain Mode, Detector and Custom.
+        public bool Precision {get;init;}=true;
+    }
+    bool MosaicSettingsReady {get;set;}=true;
     static string StyleFile=>Path.Combine(MediaLibraryPaths.MediaWorkRoot,"单集打码","遮挡设置.json");
     LocalStyle? currentStyle;
     LocalStyle ReadStyle(){
@@ -59,28 +64,46 @@ public sealed partial class CreatorWorkspace {
     static readonly string[] Detectors=["动漫检测","双模型","双模型 + 分块放大"];
     MosaicOptions ActiveMosaicOptions(){
         var style=ReadStyle();
-        return new(Styles[style.Mode]+" · "+Detectors[style.Detector],
-            style.Mode switch{1=>ComposeSticker(null),2=>style.Custom,_=>null},style.Detector==2,style.Detector>0);
+        return new(Styles[style.Mode]+" · "+Detectors[style.Detector]+(style.Precision?" · 减少误遮":" · 常规遮挡"),
+            style.Mode switch{1=>ComposeSticker(null),2=>style.Custom,_=>null},style.Detector==2,style.Detector>0,style.Precision);
+    }
+
+    static void IdentifyMosaic(FrameworkElement element,string id,string label){
+        AutomationProperties.SetAutomationId(element,id);
+        AutomationProperties.SetName(element,label);
     }
 
     FrameworkElement MosaicOptionsPanel(){
         LocalStyle initial;
-        try{initial=ReadStyle();}catch(Exception ex)when(ex is not OutOfMemoryException){initial=new(0,1,null);reviewNotice.Text=ex.Message;}
+        try{initial=ReadStyle();MosaicSettingsReady=true;}
+        catch(Exception ex)when(ex is not OutOfMemoryException){
+            initial=new(0,1,null);reviewNotice.Text=ex.Message;MosaicSettingsReady=false;
+        }
         var custom=initial.Custom;
-        var style=new ComboBox{ItemsSource=Styles,SelectedIndex=initial.Mode,MinWidth=114,Margin=new(4,2,8,2)};
-        var model=new ComboBox{ItemsSource=Detectors,SelectedIndex=initial.Detector,MinWidth=162,Margin=new(4,2,8,2)};
+        var style=new ComboBox{Name="MosaicStyle",ItemsSource=Styles,SelectedIndex=initial.Mode,MinWidth=114,Margin=new(4,2,8,2)};
+        var model=new ComboBox{Name="MosaicDetector",ItemsSource=Detectors,SelectedIndex=initial.Detector,MinWidth=162,Margin=new(4,2,8,2)};
+        var precision=new CheckBox{Name="MosaicPrecision",Content="减少误遮",IsChecked=initial.Precision,
+            VerticalAlignment=VerticalAlignment.Center,Margin=new(0,3,14,3),
+            ToolTip="更谨慎地决定哪些区域要遮挡，可能漏掉一些目标。新任务和重做时生效。"};
         var choose=HoldAction("ChooseSticker","选贴纸…");
+        IdentifyMosaic(style,style.Name,"遮挡方式");
+        IdentifyMosaic(model,model.Name,"检测方式");
+        IdentifyMosaic(precision,precision.Name,"减少误遮");
+        IdentifyMosaic(choose,choose.Name,"选择 PNG 贴纸");
         var sample=new Image{Width=36,Height=36,Margin=new(0,0,6,0)};
-        var hint=CreatorVisual.Text("设置用于新任务。已有副本可逐集重做，分块放大较慢。");
+        var hint=CreatorVisual.Text("重做使用当前已保存的设置。请审阅新副本，原片不会自动替换。");
+        hint.Name="MosaicSettingsStatus";
         void Preview(){
             var data=style.SelectedIndex switch{1=>ComposeSticker(null),2=>custom,_=>null};
             sample.Source=data==null?null:BitmapSource.Create(256,256,96,96,PixelFormats.Bgra32,null,data,1024);
             sample.Visibility=data==null?Visibility.Collapsed:Visibility.Visible;
         }
         void Save(){
+            bool ready=false;
             try{
-                if(style.SelectedIndex==2&&custom==null){hint.Text="请先选择 PNG 贴纸。";return;}
-                var next=new LocalStyle(style.SelectedIndex,model.SelectedIndex,custom);
+                if(style.SelectedIndex<0||model.SelectedIndex<0){hint.Text="请先选择检测与遮挡方式。";return;}
+                if(style.SelectedIndex==2&&custom==null){Preview();hint.Text="请先选择 PNG 贴纸。";return;}
+                var next=new LocalStyle(style.SelectedIndex,model.SelectedIndex,custom){Precision=precision.IsChecked==true};
                 Preview();
                 var file=StyleFile;
                 MediaLibraryPaths.PrepareFolder(Path.GetDirectoryName(file)!);
@@ -89,8 +112,14 @@ public sealed partial class CreatorWorkspace {
                 try{File.WriteAllBytes(temp,JsonSerializer.SerializeToUtf8Bytes(next));File.Move(temp,file,true);}
                 finally{if(File.Exists(temp))File.Delete(temp);}
                 currentStyle=next;
-                hint.Text="已保存。已有副本保持原样，可逐集重做。"+(model.SelectedIndex==2?"分块放大耗时较长。":"");
+                ready=true;
+                hint.Text="已保存。新任务和重做使用本次设置。请审阅副本，不会自动替换原片。"+
+                    (model.SelectedIndex==2?"分块放大耗时较长。":"");
             }catch(Exception ex)when(ex is not OutOfMemoryException){hint.Text="未保存。"+ex.Message;}
+            finally{
+                if(MosaicSettingsReady!=ready){MosaicSettingsReady=ready;RefreshMosaicList();}
+                else RefreshMosaicRedoControls();
+            }
         }
         Preview();
         choose.Click+=(_,_)=>{
@@ -103,7 +132,12 @@ public sealed partial class CreatorWorkspace {
         };
         style.SelectionChanged+=(_,_)=>Save();
         model.SelectionChanged+=(_,_)=>Save();
-        return new StackPanel{Margin=new(0,10,0,0),Children={new WrapPanel{Children={
-            CreatorVisual.Text("检测"),model,CreatorVisual.Text("遮挡"),style,sample,choose}},hint}};
+        precision.Checked+=(_,_)=>Save();
+        precision.Unchecked+=(_,_)=>Save();
+        return new StackPanel{Margin=new(0,10,0,0),Children={
+            new WrapPanel{Children={
+                new WrapPanel{Children={CreatorVisual.Text("检测"),model}},
+                new WrapPanel{Children={CreatorVisual.Text("遮挡"),style,sample,choose}},precision}},
+            CreatorVisual.Text("双模型和分块放大仍可能误判。开启「减少误遮」后也可能漏遮，请核对整集和退回片段。"),hint}};
     }
 }

@@ -23,17 +23,28 @@ internal static class MosaicPlayer {
         }
     }
 
-    internal static async Task<bool> ReviewAsync(Window? owner,string title,string reviewReason,
-        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct){
+    internal static Task<bool> ReviewAsync(Window? owner,string title,string reviewReason,
+        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct)=>
+        ShowAsync(owner,title,reviewReason,copy,block,rejoin,ct,false);
+
+    // A previous copy is available for comparison only. No approval result
+    // is returned to the caller, even after the entire video has been watched.
+    internal static Task CompareAsync(Window owner,string title,string reviewReason,AnimeMosaicResult copy,CancellationToken ct)=>
+        ShowAsync(owner,title,reviewReason,copy,"上次副本仅供对照。请回到清单审阅当前副本。",false,ct,true);
+
+    static async Task<bool> ShowAsync(Window? owner,string title,string reviewReason,
+        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct,bool comparison){
         if(ct.IsCancellationRequested)return false;
         var area=SystemParameters.WorkArea;
         var window=new Window{
-            Title="复核打码副本 · "+title,Owner=owner,
+            Title=(comparison?"对照上次副本 · ":"复核打码副本 · ")+title,Owner=owner,
             WindowStartupLocation=owner==null?WindowStartupLocation.CenterScreen:WindowStartupLocation.CenterOwner,
             Width=Math.Min(1150,area.Width),Height=Math.Min(790,area.Height),
             MinWidth=Math.Min(720,area.Width),MinHeight=Math.Min(520,area.Height)
         };
         CreatorVisual.WindowStyle(window);
+        System.Windows.Automation.AutomationProperties.SetAutomationId(window,
+            comparison?"MosaicComparisonWindow":"MosaicPlayerWindow");
         NameScope.SetNameScope(window,new NameScope());
         T Named<T>(string name,T element) where T:FrameworkElement{
             element.Name=name;
@@ -65,12 +76,12 @@ internal static class MosaicPlayer {
         var reviewed=Named("ReviewedMosaic",new CheckBox{IsEnabled=false,Margin=new(0,8,0,4),
             Content=CreatorVisual.Text("我已完整检查打码副本，确认所有需要遮挡的画面都已处理。",CreatorVisual.Ink,14,true)});
         var apply=ButtonFor("ApplyMosaic",rejoin?"备份换片并恢复分 P":"备份并替换原片");
-        var keep=ButtonFor("KeepMosaicHold","保留副本，暂不替换");
+        var keep=ButtonFor("KeepMosaicHold",comparison?"关闭对照":"保留副本，暂不替换");
         var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(150)};
         bool opening=false,opened=false,playing=false,ended=false,updating=false,previewed=false,confirmed=false,closed=false;
         double pending=0,lastPosition=0;
-        bool CanReview()=>!closed&&!ct.IsCancellationRequested&&block.Length==0&&copy.Regions>0&&previewed;
+        bool CanReview()=>!comparison&&!closed&&!ct.IsCancellationRequested&&block.Length==0&&copy.Regions>0&&previewed;
         void UpdateConfirmation(){
             reviewed.IsEnabled=CanReview();
             if(!reviewed.IsEnabled&&reviewed.IsChecked==true)reviewed.IsChecked=false;
@@ -169,7 +180,7 @@ internal static class MosaicPlayer {
             ended=true;
             Controls();
             Display(timeline.Maximum);
-            status.Text="播放已结束。确认整集检查完毕后再勾选。";
+            status.Text=comparison?"上次副本播放结束。":"播放已结束。确认整集检查完毕后再勾选。";
         };
         timer.Tick+=(_,_)=>Guard(()=>{
             if(!playing||timeline.IsMouseCaptureWithin)return;
@@ -205,7 +216,7 @@ internal static class MosaicPlayer {
                 if(process==null){status.Text="无法确认系统播放器已启动，请使用窗口内播放。";return;}
                 previewed=true;
                 UpdateConfirmation();
-                status.Text="请在系统播放器中完整检查副本，关闭播放器后再确认。";
+                status.Text=comparison?"已打开上次副本，仅供对照。":"请在系统播放器中完整检查副本，关闭播放器后再确认。";
             }catch(Exception ex)when(ex is not OutOfMemoryException){
                 status.Text=video?"无法打开系统播放器。请检查本机 MP4 播放设置。":"无法打开副本目录。";
             }
@@ -230,6 +241,8 @@ internal static class MosaicPlayer {
         markers.Children.Add(reason);
         markers.Children.Add(CreatorVisual.Heading("\uE8B2","自动识别片段"));
         var ranges=Ranges(copy.Summary,false).Take(12).ToArray();
+        if(ranges.Length>0&&copy.Summary.IndexOf('\n') is int end&&end>0)
+            markers.Children.Add(CreatorVisual.Text(copy.Summary[..end].Trim()));
         markers.Children.Add(CreatorVisual.Text(ranges.Length==0?copy.Summary:
             $"共 {copy.Regions} 个区域，显示前 {ranges.Length} 段。点击时间播放。"));
         for(int i=0;i<ranges.Length;i++)AddJump("MosaicRange"+i,ranges[i],false);
@@ -248,8 +261,11 @@ internal static class MosaicPlayer {
         var decision=CreatorVisual.Text(block.Length>0?block+"  副本已保留，本集仍停投。":
             rejoin?"确认后备份原片，按本集原方案恢复分 P。提交前会重新核对原稿权限。":
                 "确认后备份并替换原片。本集继续停投，需另行确认恢复。",block.Length>0?CreatorVisual.Danger:CreatorVisual.Muted);
-        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Children={keep,apply}};
-        var footer=CreatorVisual.Card(new StackPanel{Children={note,reviewed,decision,actions}},12);
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Children={keep}};
+        var footerContent=new StackPanel{Children={note}};
+        if(!comparison){actions.Children.Add(apply);footerContent.Children.Add(reviewed);}
+        footerContent.Children.Add(decision);footerContent.Children.Add(actions);
+        var footer=CreatorVisual.Card(footerContent,12);
         footer.Margin=new(0,10,0,0);
         DockPanel.SetDock(footer,Dock.Bottom);
         window.Content=new DockPanel{Margin=new(14),Children={heading,footer,side,videoCard}};
@@ -267,7 +283,7 @@ internal static class MosaicPlayer {
         window.Closed+=(_,_)=>{
             closed=true;
             try{Release();}
-            finally{result.TrySetResult(confirmed&&!ct.IsCancellationRequested);}
+            finally{result.TrySetResult(!comparison&&confirmed&&!ct.IsCancellationRequested);}
         };
         using var registration=ct.Register(()=>window.Dispatcher.InvokeAsync(()=>{if(!closed)window.Close();}));
         if(ct.IsCancellationRequested)return false;

@@ -52,10 +52,10 @@ internal sealed partial class MosaicVideo {
         return (filter,tiles.ToArray());
     }
 
-    internal static void MergeSticker(List<Box> regions,Box box){
+    internal static void MergeSticker(List<Box> regions,Box box,bool precision=false){
         var bounds=box.Sticker();
         for(int i=0;i<regions.Count;){
-            if(!bounds.Overlaps(regions[i].Sticker())){i++;continue;}
+            if(precision?!box.Overlaps(regions[i]):!bounds.Overlaps(regions[i].Sticker())){i++;continue;}
             box=box.Union(regions[i]);
             regions.RemoveAt(i);
             bounds=box.Sticker();
@@ -64,7 +64,7 @@ internal sealed partial class MosaicVideo {
         regions.Add(box);
     }
 
-    internal static void DrawSticker(byte[] mask,byte[] sticker,int width,int height,Box box){
+    internal static void DrawSticker(byte[] mask,byte[] sticker,int width,int height,Box box,bool precision=false){
         var rect=box.Sticker();
         int size=rect.Right-rect.X;
         const int side=MosaicOptions.StickerSize;
@@ -78,6 +78,7 @@ internal sealed partial class MosaicVideo {
                 // must never reveal the frame underneath a protected pixel.
                 if(x>=box.X&&x<box.Right&&y>=box.Y&&y<box.Bottom&&color<0xff000000u)
                     color=0xff35415bu;
+                if(precision&&(pixels[y*width+x]>>24)>(color>>24))continue;
                 pixels[y*width+x]=color;
             }
         }
