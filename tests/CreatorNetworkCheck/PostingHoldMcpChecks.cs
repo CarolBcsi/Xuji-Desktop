@@ -94,6 +94,8 @@ static partial class Program {
             Check((await Redo("2",true,new string('0',64))).State=="stale","名单变化不重做");
             Check((await Redo("2,2")).State=="invalid"&&(await Redo("02")).State=="invalid","重做拒绝重复或歧义集号");
             Check((await Redo("2")).State=="blocked"&&version==await Version(),"普通换源回执不进入重做，名单不变");
+            Check((await Call("request_mosaic_redo",new{expected_version=version,collection_id=72,episodes="2,3",confirm=true,
+                scan_hashes=new string('A',64)})).State=="invalid"&&version==await Version(),"记录摘要数量必须与所选集号一致");
             object Target()=>new{expected_version=version,collection_id=72,episode=2,aid=41};
             object Recover(string token,bool confirm=true)=>new{expected_version=version,collection_id=72,episode=2,aid=41,
                 source_version=token,mode="split",confirm,split=new{target_seconds=90,jitter_seconds=5,tail="none",tail_index=0}};

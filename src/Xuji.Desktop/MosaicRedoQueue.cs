@@ -84,7 +84,7 @@ public sealed partial class CreatorWorkspace {
         redoMessage="正在取消整批，保留已完成的副本。";
         RefreshMosaicRedoControls();
     }
-    internal bool TryRequestMosaicRedos(long collection,int[] episodes,out string message){
+    internal bool TryRequestMosaicRedos(long collection,int[] episodes,out string message,string[]? hashes=null){
         if(!Dispatcher.CheckAccess()){message="请从工作台界面线程请求重做。";return false;}
         if(collection<=0||episodes is not {Length:>0}||episodes.Length>holdRows.Length||
             episodes.Any(ep=>ep<=0)||episodes.Distinct().Count()!=episodes.Length){
@@ -97,9 +97,9 @@ public sealed partial class CreatorWorkspace {
             }
             selected.Add(row);
         }
-        return StartMosaicRedos(selected.ToArray(),false,out message);
+        return StartMosaicRedos(selected.ToArray(),false,out message,hashes);
     }
-    bool StartMosaicRedos(PostingHold[] selected,bool confirm,out string message){
+    bool StartMosaicRedos(PostingHold[] selected,bool confirm,out string message,string[]? hashes=null){
         message="请先同步账号目录，确认每集都有可用的待审副本。";
         if(closed||holdUid<=0||client?.Account?.Uid!=holdUid||client.ObservedDirectory is not {} directory||
             !NativeRepairPlan.Complete(directory)||selected.Length==0)return false;
@@ -120,7 +120,7 @@ public sealed partial class CreatorWorkspace {
                     slot?.IsClaiming(row.Collection,row.Episode)==true||jobs.Any(job=>job.Key==key)){
                     message=HoldName(row)+"的回执或副本待核，整批未开始。";return false;
                 }
-                jobs.Add(new(key,row,copy,options));
+                jobs.Add(new(key,row,copy,options with{ExpectedTraceHash=hashes?[jobs.Count]}));
             }
             if(confirm){
                 if(reviewWindow==null)return false;

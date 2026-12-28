@@ -66,7 +66,9 @@ public sealed partial class CreatorWorkspace {
         try{
             bool redo=request.Operation=="request_mosaic_redo";
             if(!list&&!resume&&!redo&&request.Operation!="check_posting_source")throw new ArgumentException("不支持此操作。");
-            if(redo)RequireArguments(args,"expected_version","collection_id","episodes","confirm");
+            if(redo&&args.TryGetProperty("scan_hashes",out _))
+                RequireArguments(args,"expected_version","collection_id","episodes","confirm","scan_hashes");
+            else if(redo)RequireArguments(args,"expected_version","collection_id","episodes","confirm");
             else if(list)RequireArguments(args,"offset","limit");
             else if(!resume)RequireArguments(args,"expected_version","collection_id","episode","aid");
             else{
@@ -125,9 +127,15 @@ public sealed partial class CreatorWorkspace {
                     return Reply(false,"invalid","请明确列出 1 至 24 个集号，用英文逗号分隔。");
                 var episodes=requested.Select(int.Parse).ToArray();
                 if(episodes.Distinct().Count()!=episodes.Length)return Reply(false,"invalid","不能重复选择同一话。");
+                string[]? hashes=null;
+                if(args.TryGetProperty("scan_hashes",out _)){
+                    hashes=RequiredString(args,"scan_hashes",1559).Split(',');
+                    if(hashes.Length!=episodes.Length||hashes.Any(x=>x.Length!=64||!x.All(char.IsAsciiHexDigit)))
+                        return Reply(false,"invalid","检测记录摘要与所选集号不匹配。");
+                }
                 if(directory==null||episodes.Any(n=>rows.Count(r=>r.Collection==collection&&r.Episode==n&&r.RequiresManualCheck&&r.CheckBlock==""&&r.Aid>0)!=1))
                     return Reply(false,"blocked","所选各集须有唯一的可重做停投回执。");
-                bool queued=TryRequestMosaicRedos(collection,episodes,out var explanation);
+                bool queued=TryRequestMosaicRedos(collection,episodes,out var explanation,hashes);
                 return Reply(queued,queued?"accepted":"blocked",explanation,
                     new{collection_id=collection,episodes,queued,preview_only=true});
             }

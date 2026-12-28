@@ -16,7 +16,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
     // one mask per frame, including empty masks for sections with no hits.
     internal ScanReport ProcessVideo(Detector detect,Action<string> status,byte[]? sticker=null,bool enhanced=false,
         Detector? secondary=null,bool precision=false,bool reuseIdentical=false,
-        Action<int,int,List<Hit>,List<Hit>>? audit=null){
+        Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null){
         if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
@@ -39,7 +39,32 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             clock.Restart();
             status($"{label} · {Math.Min(99,(int)(100*count/total))}% · 已处理 {count} 帧");
         }
-        Pipe(false,["-map","0:v:0","-an","-vf",filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
+        bool replayed=false;
+        if(precision&&trace!=null&&Math.Round(length*fps) is >0 and <int.MaxValue&&
+            TryReadTrace(trace,w,h,fps,(int)Math.Round(length*fps),secondary!=null,enhanced,out var saved)){
+            status("核实原片镜头与上次检测记录…");
+            int cursor=0;
+            bool aligned=true;
+            var full=ScanViews(timing,w,h,false);
+            Pipe(false,["-map","0:v:0","-an","-vf",full.Filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
+                var pixels=new byte[Size*Size*3];
+                while(true){
+                    int got=input.ReadAtLeast(pixels,pixels.Length,false);
+                    if(got==0)break;
+                    if(got!=pixels.Length)throw new InvalidDataException("镜头核对解码不完整。");
+                    cuts!.Observe(pixels);
+                    while(cursor<saved.Count&&saved[cursor].Frame==frames){
+                        aligned&=saved[cursor].Scene==cuts.Scene;
+                        cursor++;
+                    }
+                    Progress("复核逐帧镜头",++frames,length*fps);
+                }
+            });
+            replayed=aligned&&cursor==saved.Count&&frames==(int)Math.Round(length*fps)&&saved.Count>0;
+            if(replayed)hits=saved;
+            else {frames=0;cuts=new SceneTracker(w,h);}
+        }
+        if(!replayed)Pipe(false,["-map","0:v:0","-an","-vf",filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var rgb=new byte[Size*Size*3];
             // At most one RGB input and its projected detections per view.
             // Full view and zoom tiles must never share a projection cache.
@@ -130,7 +155,8 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             }
         });
         return new(plan?.Kept??hits.Count,frames,masked,$"已检查 {frames} 帧，遮挡 {masked} 帧，共 {ranges} 段。"+plan?.Summary+
-            (ranges>stamps.Count?"前 12 段":"建议重点检查")+"  "+string.Join("、",stamps)+"。其余画面仍需检查。");
+            (ranges>stamps.Count?"前 12 段":"建议重点检查")+"  "+string.Join("、",stamps)+"。其余画面仍需检查。"+
+            (replayed?"本次复用已核验的检测记录，重新解码核对镜头并生成遮挡。":""));
     }
 
     void Pipe(bool write,string[] args,Action<Stream> work){

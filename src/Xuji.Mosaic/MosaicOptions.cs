@@ -1,20 +1,28 @@
 namespace Xuji.Mosaic;
 
 internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secondary,bool Precision=false){
+    internal string? Trace {get;init;}
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
         bool enhanced=false,precision=false;
-        string? secondary=null;
+        string? secondary=null,trace=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
             if(name=="--precision"&&!precision){precision=true;continue;}
             if(name=="--enhanced"&&!enhanced){enhanced=true;continue;}
-            if(name is not ("--sticker" or "--secondary")||++index>=arguments.Length)
+            if(name is not ("--sticker" or "--secondary" or "--review-trace")||++index>=arguments.Length)
                 throw new InvalidDataException("打码选项缺失、重复或无法识别。");
             var file=arguments[index];
+            // This optional cache may disappear before startup. TryReadTrace
+            // rejects an unsafe handle or path and falls back to full inference.
+            if(name=="--review-trace"){
+                if(trace!=null||Path.GetFileName(file)!="区域记录.csv")throw new InvalidDataException("无效或重复的检测记录。");
+                trace=file;
+                continue;
+            }
             if(!Path.IsPathFullyQualified(file)||file[0] is '/' or '\\'||file.AsSpan(2).Contains(':')||
                !File.Exists(file)||(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)
                 throw new InvalidDataException("请指定有效的本机贴纸或检测模型文件。");
@@ -29,6 +37,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
                     throw new InvalidDataException("贴纸中央必须不透明。");
             }else throw new InvalidDataException("请勿重复提供贴纸或检测模型。");
         }
-        return new(enhanced,sticker,secondary,precision);
+        if(trace!=null&&!precision)throw new InvalidDataException("仅精确模式支持复核检测记录。");
+        return new(enhanced,sticker,secondary,precision){Trace=trace};
     }
 }

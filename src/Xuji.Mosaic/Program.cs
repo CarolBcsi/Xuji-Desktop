@@ -43,7 +43,7 @@ try{
     }
     var report=work.ProcessVideo(frame=>detector.Detect(frame,640,640),Console.WriteLine,
         options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
-        precision:options.Precision,reuseIdentical:true,audit:Audit);
+        precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace);
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
 }catch(Exception ex){

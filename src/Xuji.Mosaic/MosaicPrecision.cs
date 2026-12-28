@@ -40,6 +40,9 @@ internal sealed partial class MosaicVideo {
         return (double)intersection/((a.Right-a.X)*(a.Bottom-a.Y)+(b.Right-b.X)*(b.Bottom-b.Y)-intersection);
     }
 
+    static bool Sustained(Hit h)=>h.Score>=(h.Source switch{
+        Origin.Secondary=>.47f,Origin.Tile=>.43f,_=>.40f});
+
     static bool Supported(List<Hit> raw,int index,int first,double fps){
         var at=raw[index];
         bool aux=at.Source==Origin.Secondary;
@@ -47,8 +50,6 @@ internal sealed partial class MosaicVideo {
         // Tiled views use the same primary weights. Corroboration requires
         // a genuinely different model, or distinct consecutive timestamps.
         if(at.Score<(aux?.36f:.32f))return false;
-        static bool Sustained(Hit h)=>h.Score>=(h.Source switch{
-            Origin.Secondary=>.47f,Origin.Tile=>.43f,_=>.40f});
         static bool Pair(Hit h)=>h.Score>=(h.Source==Origin.Secondary?.65f:.58f);
         int neighbors=0;
         for(int i=first;i<raw.Count&&raw[i].Frame<=at.Frame+2;i++){
@@ -67,11 +68,46 @@ internal sealed partial class MosaicVideo {
         return (neighbors&0b00011)==0b00011||(neighbors&0b01010)==0b01010||(neighbors&0b11000)==0b11000;
     }
 
-    internal static PrecisionPlan Refine(List<Hit> raw,int w,int h,double fps){
+    // Work from each actual low-scoring detection toward three consecutive
+    // original anchors. Neither a recovered detection nor an interpolated
+    // mask can start a new run. Match against both the preceding box and the
+    // initial candidate to prevent a gradual drift onto a nearby object.
+    static bool NearStableTrack(List<Hit> raw,bool[] direct,int index,int direction,int limit){
+        var at=raw[index];
+        if(at.Score<.30f||at.Source==Origin.Interpolated)return false;
+        int cursor=index,anchors=0;
+        var previous=at.Area;
+        for(int step=1;step<=limit+2;step++){
+            int frame=at.Frame+direction*step;
+            while((uint)cursor<(uint)raw.Count&&(raw[cursor].Frame-frame)*direction<0)cursor+=direction;
+            int best=-1;
+            double quality=.65;
+            for(;(uint)cursor<(uint)raw.Count&&raw[cursor].Frame==frame;cursor+=direction){
+                var next=raw[cursor];
+                if(next.Scene!=at.Scene||next.Source!=at.Source||next.Score<.30f)continue;
+                double overlap=Overlap(previous,next.Area);
+                if(overlap<quality||Overlap(at.Area,next.Area)<.60)continue;
+                best=cursor;
+                quality=overlap;
+            }
+            if(best<0)return false;
+            previous=raw[best].Area;
+            if(direct[best]&&Sustained(raw[best])){
+                if(++anchors==3)return true;
+            }else if(anchors>0||step>=limit)return false;
+        }
+        return false;
+    }
+
+    internal static PrecisionPlan Refine(List<Hit> raw,int w,int h,double fps,bool continuity=true){
         int first=0;
         var masks=new List<Hit>();
         var weak=new List<string>();
         int main=0,aux=0,tiles=0;
+        // Freeze the 0.56.44 decisions before looking in either direction.
+        // 23.976 and 24 fps both permit three real candidates, never more.
+        int limit=continuity&&fps>=8?Math.Min(3,(int)((fps+.05)/8)):0;
+        var direct=new bool[raw.Count];
         for(int i=0;i<raw.Count;i++){
             var at=raw[i];
             if(!(at.Score>=0&&at.Score<=1)||at.Frame<0||i>0&&at.Frame<raw[i-1].Frame)
@@ -80,7 +116,13 @@ internal sealed partial class MosaicVideo {
             else if(at.Source==Origin.Secondary)aux++;
             else tiles++;
             while(raw[first].Frame<at.Frame-2)first++;
-            if(Supported(raw,i,first,fps)){
+            direct[i]=Supported(raw,i,first,fps);
+        }
+        var canBridge=new bool[raw.Count];
+        for(int i=0;i<raw.Count;i++){
+            var at=raw[i];
+            if(direct[i]||limit>0&&(NearStableTrack(raw,direct,i,-1,limit)||NearStableTrack(raw,direct,i,1,limit))){
+                canBridge[masks.Count]=direct[i];
                 masks.Add(at);
                 continue;
             }
@@ -96,6 +138,7 @@ internal sealed partial class MosaicVideo {
         if(fps>=12){
             int gapStart=kept;
             for(int i=0;i<kept;i++){
+                if(!canBridge[i])continue;
                 var from=masks[i];
                 while(gapStart<masks.Count&&masks[gapStart].Frame<from.Frame+1)gapStart++;
                 int best=-1;
@@ -106,7 +149,7 @@ internal sealed partial class MosaicVideo {
                     double match=Overlap(from.Area,to.Area);
                     if(to.Frame==from.Frame+1){
                         if(match>=.32){best=-1;break;}
-                    }else if(match>=quality){quality=match;best=j;}
+                    }else if(canBridge[j]&&match>=quality){quality=match;best=j;}
                 }
                 if(best<0)continue;
                 var a=from.Area;

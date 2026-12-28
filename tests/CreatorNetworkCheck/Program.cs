@@ -188,7 +188,7 @@ static partial class Program {
                 ["list_replacement_cleanup"]=["offset","limit"],
                 ["set_replacement_cleanup"]=["expected_revision","enabled","confirm"],
                 ["list_posting_holds"]=["offset","limit"],
-                ["request_mosaic_redo"]=["expected_version","collection_id","episodes","confirm"],
+                ["request_mosaic_redo"]=["expected_version","collection_id","episodes","confirm","scan_hashes"],
                 ["check_posting_source"]=["expected_version","collection_id","episode","aid"],
                 ["resume_posting_hold"]=["expected_version","collection_id","episode","aid","mode","confirm","source_version","split"],
                 ["list_membership_audit"]=["offset","limit","collection_id","aid","state","query"],
@@ -202,6 +202,7 @@ static partial class Program {
             var expectedRequired=new Dictionary<string,string[]>(expectedProperties,StringComparer.Ordinal)
             { ["list_creator_receipts"]=["offset","limit"],["list_membership_audit"]=["offset","limit"],["set_desktop_preferences"]=["expected_version"] };
             expectedRequired["resume_posting_hold"]=["expected_version","collection_id","episode","aid","mode","confirm"];
+            expectedRequired["request_mosaic_redo"]=["expected_version","collection_id","episodes","confirm"];
             expectedRequired["list_edit_receipts"]=["offset","limit"];
             expectedRequired["inspect_creator_processing"]=["aid"];
             bool NativeSchemaMatches(string operation){

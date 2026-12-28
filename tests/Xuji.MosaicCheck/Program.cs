@@ -44,6 +44,8 @@ raw[4*8400]=float.NaN;
 await Reject(()=>Task.FromResult(AnimeDetector.Decode(raw)),"invalid scores");
 await StickerChecks.Run(encoder,folder,Check,Reject,FF);
 PrecisionChecks.Run(encoder,folder,Check,FF);
+TraceChecks.Run(folder,Check);
+TraceChecks.Replay(folder,encoder,FF,Check);
 FF("-f","lavfi","-i","testsrc2=size=1920x1080:rate=24000/1001","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
     "-t","20","-c:v","libx264","-threads","3","-preset","ultrafast","-c:a","aac","-n",input);
 string original=Hash(input);
@@ -79,6 +81,19 @@ double Difference(int frame,int x){
 var inside=Difference(142,324);var outside=Difference(142,1512);var previous=Difference(42,324);
 Check(inside>1&&inside>3*outside&&inside>3*previous,$"visible local change {inside:F3}, outside {outside:F3}, unrelated {previous:F3}");
 var result=new AnimeMosaicResult(input,original,video,Hash(video),report.Regions,report.Summary);
+var tracePath=Path.Combine(job,"区域记录.csv");
+await File.WriteAllTextAsync(tracePath,"proof only");
+var precisionStyle=new Xuji.Core.MosaicOptions("马赛克 · 双模型 · 减少误遮",null,false,true);
+var preview=result with{Style=precisionStyle.Style,TraceHash=Hash(tracePath)};
+using(var data=await AnimeMosaic.PinTrace(preview,precisionStyle,input,original,default))
+    Check(data!=null&&data.Name==tracePath,"scan cache pinned to original, preview and trace");
+Check(await AnimeMosaic.PinTrace(preview,precisionStyle,input,"different",default)==null&&
+    await AnimeMosaic.PinTrace(preview,precisionStyle with{Tiled=true},input,original,default)==null&&
+    await AnimeMosaic.PinTrace(preview with{ResultHash="changed"},precisionStyle,input,original,default)==null&&
+    await AnimeMosaic.PinTrace(preview with{TraceHash=null},precisionStyle,input,original,default)==null,
+    "changed source, model, preview or missing fingerprint triggers rescan");
+await File.AppendAllTextAsync(tracePath,"changed");
+Check(await AnimeMosaic.PinTrace(preview,precisionStyle,input,original,default)==null,"changed scan record triggers rescan");
 await Reject(()=>AnimeMosaic.ApplyAsync(result with{SourceHash="changed"},default),"changed original");
 await Reject(()=>AnimeMosaic.ApplyAsync(result with{ResultHash="changed"},default),"changed preview");
 await Reject(()=>AnimeMosaic.ApplyAsync(result with{Regions=0},default),"zero hits");

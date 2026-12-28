@@ -68,8 +68,11 @@ public sealed partial class Store {
 
 internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary){
     public string Style {get;init;}="马赛克 · 动漫检测";
+    public string? TraceHash {get;init;}
 }
-internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary,bool Precision=true);
+internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary,bool Precision=true){
+    internal string? ExpectedTraceHash {get;init;}
+}
 
 internal static class AnimeMosaic {
     static readonly SemaphoreSlim Slot=new(1,1);
@@ -134,7 +137,7 @@ internal static class AnimeMosaic {
             }catch(JsonException){/* An interrupted preview index can be rebuilt from the original. */}
         }
         var previous=redo?SavedPreview(item):null;
-        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token,options).ConfigureAwait(false);
+        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token,options,previous).ConfigureAwait(false);
         if(redo&&copy.Regions<=0&&previous!=null)return copy;
         var temp=cache+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -162,8 +165,32 @@ internal static class AnimeMosaic {
     }
     static bool PreviewPath(string file)=>Path.GetDirectoryName(file) is {} dir&&Path.GetDirectoryName(dir)==Root&&
         Guid.TryParseExact(Path.GetFileName(dir),"N",out _)&&Path.GetFileName(file)=="打码预览.mp4";
+    // A trace is a cache of model output, never a posting or approval
+    // decision. Pin all three files and verify the model selection.
+    internal static async Task<FileStream?> PinTrace(AnimeMosaicResult? prior,MosaicOptions? settings,
+        string source,string digest,CancellationToken ct){
+        if(prior==null||settings is not {Precision:true}||settings.Tiled&&!settings.Secondary||
+            prior.Source!=source||prior.SourceHash!=digest||
+            prior.Regions<=0||!PreviewPath(prior.File))return null;
+        string detector=settings.Tiled?"双模型 + 分块放大":settings.Secondary?"双模型":"动漫检测";
+        if(prior.Style?.EndsWith(" · "+detector+" · 减少误遮",StringComparison.Ordinal)!=true)return null;
+        var expected=prior.TraceHash??settings.ExpectedTraceHash;
+        if(expected is not {Length:64})return null;
+        FileStream? trace=null;
+        try{
+            using var video=Pin(prior.File);
+            if(await Hash(video,ct).ConfigureAwait(false)!=prior.ResultHash)return null;
+            trace=Pin(Path.Combine(Path.GetDirectoryName(prior.File)!,"区域记录.csv"));
+            if(trace.Length is <=0 or >16*1024*1024||
+                !string.Equals(await Hash(trace,ct).ConfigureAwait(false),expected,StringComparison.OrdinalIgnoreCase))return null;
+            var ready=trace;
+            trace=null;
+            return ready;
+        }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or InvalidDataException){return null;}
+        finally{trace?.Dispose();}
+    }
     internal static async Task<AnimeMosaicResult> RunAsync(string source,string ffmpeg,string outputDirectory,
-        IProgress<string> progress,CancellationToken token,MosaicOptions? options=null){
+        IProgress<string> progress,CancellationToken token,MosaicOptions? options=null,AnimeMosaicResult? previous=null){
         if(!Path.IsPathFullyQualified(source)||Path.GetDirectoryName(source)!=outputDirectory||
            !Path.GetExtension(source).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||
            !Path.IsPathFullyQualified(ffmpeg)||Path.GetPathRoot(source)?.Equals(@"C:\",StringComparison.OrdinalIgnoreCase)!=false)
@@ -183,6 +210,7 @@ internal static class AnimeMosaic {
             var before=await engine.Probe(source,token).ConfigureAwait(false);
             CheckMedia(before);
             var digest=await Hash(original,token).ConfigureAwait(false);
+            using var trace=await PinTrace(previous,options,source,digest,token).ConfigureAwait(false);
             string folder=MediaLibraryPaths.PrepareFolder(Path.Combine(Root,Guid.NewGuid().ToString("N")));
             partial=Path.Combine(folder,"处理中.mp4");
             string result=Path.Combine(folder,"打码预览.mp4");
@@ -192,6 +220,7 @@ internal static class AnimeMosaic {
                 before.Height.ToString(CultureInfo.InvariantCulture),before.NominalFrameRate,before.VideoLength.ToString("R",CultureInfo.InvariantCulture)})
                 info.ArgumentList.Add(arg);
             if(options?.Precision==true)info.ArgumentList.Add("--precision");
+            if(trace!=null){info.ArgumentList.Add("--review-trace");info.ArgumentList.Add(trace.Name);}
             if(options?.Tiled==true)info.ArgumentList.Add("--enhanced");
             if(options?.Secondary==true){
                 var model=Path.Combine(Path.GetDirectoryName(helper)!,"640m.onnx");
@@ -243,9 +272,15 @@ internal static class AnimeMosaic {
                 if(resultHash==digest)throw new InvalidDataException("副本没有变化。");
             }
             token.ThrowIfCancellationRequested();
+            string? traceHash=null;
+            string candidate=Path.Combine(folder,"区域记录.csv");
+            if(options?.Precision==true&&File.Exists(candidate)){
+                using var data=Pin(candidate);
+                if(data.Length is >0 and <=16*1024*1024)traceHash=await Hash(data,token).ConfigureAwait(false);
+            }
             File.Move(partial,result,false);
             partial=null;
-            return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测"};
+            return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测",TraceHash=traceHash};
         }finally{
             Slot.Release();
             if(partial!=null){
