@@ -115,7 +115,10 @@ internal abstract class LocalReviewDetector : IDisposable {
         }catch{model.Dispose();throw;}
     }
 
-    internal List<(int X,int Y,int W,int H,float Score)> Detect(byte[] rgb){
+    internal List<(int X,int Y,int W,int H,float Score)> Detect(byte[] rgb)=>
+        DetectLabelled(rgb).Select(h=>(h.X,h.Y,h.W,h.H,h.Score)).ToList();
+
+    internal List<(int X,int Y,int W,int H,float Score,int Label)> DetectLabelled(byte[] rgb){
         ArgumentNullException.ThrowIfNull(rgb);
         if(rgb.Length!=3*pixels)throw new InvalidDataException($"{spec.Name}检测需要完整的 {spec.Width}×{spec.Height} RGB 图像。");
         lock(gate){
@@ -130,29 +133,32 @@ internal abstract class LocalReviewDetector : IDisposable {
         }
     }
 
-    List<(int X,int Y,int W,int H,float Score)> Run(InferenceSession model){
+    List<(int X,int Y,int W,int H,float Score,int Label)> Run(InferenceSession model){
         // Request only the detection output, never the prototype mask.
         model.Run(options,Inputs,inputs,Outputs,outputs);
         for(int i=0;i<spec.Anchors;i++)
-            if(output[i]>1&&output[spec.Anchors+i]>1)return DecodeFrame(output,spec);
+            if(output[i]>1&&output[spec.Anchors+i]>1)return DecodeLabelled(output,spec);
         throw new InvalidDataException(spec.Name+"模型未返回像素坐标。");
     }
 
-    private protected static List<(int X,int Y,int W,int H,float Score)> DecodeFrame(ReadOnlySpan<float> values,Model spec){
+    private protected static List<(int X,int Y,int W,int H,float Score)> DecodeFrame(ReadOnlySpan<float> values,Model spec)=>
+        DecodeLabelled(values,spec).Select(h=>(h.X,h.Y,h.W,h.H,h.Score)).ToList();
+    static List<(int X,int Y,int W,int H,float Score,int Label)> DecodeLabelled(ReadOnlySpan<float> values,Model spec){
         int anchors=spec.Anchors;
         if(values.Length!=spec.Channels*anchors)throw new InvalidDataException(spec.Name+"模型输出不完整。");
-        var boxes=new List<(int X,int Y,int W,int H,float Score)>();
+        var boxes=new List<(int X,int Y,int W,int H,float Score,int Label)>();
         for(int i=0;i<anchors;i++){
             float cx=values[i],cy=values[anchors+i],w=values[2*anchors+i],h=values[3*anchors+i];
             if(!float.IsFinite(cx)||!float.IsFinite(cy)||!float.IsFinite(w)||!float.IsFinite(h))
                 throw new InvalidDataException(spec.Name+"检测坐标异常。");
             float score=0,other=0;
+            int chosen=-1;
             // XL channels 11..42 are mask coefficients, not probabilities.
             for(int label=0;label<spec.Classes;label++){
                 float value=values[(label+4)*anchors+i];
                 if(!(value>=0&&value<=1))throw new InvalidDataException(spec.Name+"检测置信度异常。");
-                if(spec.Target(label))score=Math.Max(score,value);
-                else other=Math.Max(other,value);
+                if(!spec.Target(label))other=Math.Max(other,value);
+                else if(value>score){score=value;chosen=label;}
             }
             // Background anchors can have negative regressed dimensions even
             // on black frames. Only selected anchors describe actual boxes.
@@ -163,7 +169,7 @@ internal abstract class LocalReviewDetector : IDisposable {
             int x=Math.Max(0,(int)MathF.Floor(cx-w/2)),y=Math.Max(0,(int)MathF.Floor(cy-h/2));
             int right=Math.Min(spec.Width,(int)MathF.Ceiling(cx+w/2)),bottom=Math.Min(spec.Height,(int)MathF.Ceiling(cy+h/2));
             if(right<=x||bottom<=y)throw new InvalidDataException(spec.Name+"检测框未落在画面内。");
-            boxes.Add((x,y,right-x,bottom-y,score));
+            boxes.Add((x,y,right-x,bottom-y,score,chosen));
         }
         boxes.Sort(static (a,b)=>b.Score.CompareTo(a.Score));
         int kept=0;

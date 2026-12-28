@@ -55,7 +55,8 @@ try{
         precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace,
         opinion:review==null?null:review.DetectCandidate,face:review==null?null:review.DetectFace,
         highResolution:high==null?null:high.Detect,recordClues:rows=>clues=rows,savedDigest:options.SavedDigest,
-        independent:independent==null?null:independent.Detect);
+        independent:independent==null?null:independent.DetectLabelled,
+        preciseDetail:high==null?null:high.DetectLabelled);
     var version=typeof(MosaicVideo).Assembly.GetName().Version?.ToString(3);
     report=report with{DetectorNote=$"{version} · {report.DetectorNote}"+
         (options.Independent!=null&&!wide?" · 非 16:9，未独立抽查":"")};

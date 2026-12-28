@@ -43,11 +43,11 @@ internal static class TraceChecks {
         ScanReport Offset(bool veto)=>new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),
             320,180,"24/1",.5).ProcessVideo(_=>[],_=>{},secondary:_=>[],precision:true,opinion:_=>[],
             face:_=>veto?[(200,450,60,50,.9f)]:[],
-            highResolution:_=>[(424,956,24,30,.79f)],
+            preciseDetail:_=>[(424,956,24,30,.79f,1)],
             independent:picture=>{
                 if(picture.Length!=1024*576*3)throw new Exception("offset geometry");
                 offsetFrames++;
-                return [(340,540,36,36,.81f)];
+                return [(340,540,36,36,.81f,6)];
             });
         var filled=Offset(false);
         check(offsetFrames==12&&filled.MaskedFrames==12&&filled.DetectorNote.Contains("独立抽查 12 帧"),

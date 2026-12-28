@@ -1,6 +1,8 @@
 namespace Xuji.Mosaic;
 
 internal sealed partial class MosaicVideo {
+    internal delegate List<(int X,int Y,int W,int H,float Score,int Label)> LabelledDetector(byte[] frame);
+
     // Both review passes use the same trace category. Keep the stable
     // ordering of primary, secondary and tile rows and restore score order
     // for this category only, as required by TryReadTrace.
@@ -27,42 +29,75 @@ internal sealed partial class MosaicVideo {
 
     // The two models must each see this location on consecutive frames.
     // A single strong box, a large overlapping figure or a face is insufficient.
-    internal static List<Hit> OffsetAgreement(List<Hit> measured,List<Hit> detail,List<Hit> faces){
+    internal static List<Hit> OffsetAgreement(List<Hit> measured,List<Hit> detail,List<Hit> faces,
+        Dictionary<Hit,int>? broadLabels=null,Dictionary<Hit,int>? detailLabels=null){
+        // Class IDs are from the pinned Nevermore and XL heads respectively.
+        // Never combine unrelated targets just because they occupy one area.
+        static bool Compatible(int broad,int xl)=>(broad,xl) is (2 or 6,1) or (7,2) or (9,3) or (11,0);
+        int Label(Hit h)=>broadLabels?.GetValueOrDefault(h,-1)??-1;
+        int Class(Hit h)=>detailLabels?.GetValueOrDefault(h,-1)??-1;
         var high=detail.GroupBy(h=>h.Frame).ToDictionary(g=>g.Key,g=>g.OrderByDescending(h=>h.Score).ToList());
         var near=faces.ToLookup(f=>f.Frame);
         var matches=new List<Hit>();
+        var nested=new List<(Hit Outer,Hit Inner)>();
         foreach(var h in measured.OrderByDescending(x=>x.Score)){
             if(h.Score<.45f||!high.TryGetValue(h.Frame,out var available))continue;
             var guards=near[h.Frame-1].Concat(near[h.Frame]).Concat(near[h.Frame+1]);
-            int i=available.FindIndex(x=>AgreesWithDetail(h,x,guards));
-            if(i<0)continue;
-            matches.Add(h);
+            int i=available.FindIndex(x=>(broadLabels==null&&detailLabels==null||Compatible(Label(h),Class(x)))&&
+                AgreesWithDetail(h,x,guards));
+            if(i>=0)matches.Add(h);
+            else{
+                // When one detector locates a whole region and the other
+                // locates its small subpart, retain only the measured inner
+                // box. Never promote an enclosing figure or a lone detail.
+                if(Label(h)!=2||h.Score<.65f||AreaOf(h.Area)>640*360/8)continue;
+                i=available.FindIndex(x=>Class(x)==1&&x.Scene==h.Scene&&x.Score>=.60f&&
+                    AreaOf(x.Area)>=4&&AreaOf(h.Area)>7*AreaOf(x.Area)&&Shared(h.Area,x.Area)==AreaOf(x.Area)&&
+                    !guards.Any(f=>f.Scene==h.Scene&&(CrossFace(h.Area,f.Area)||CrossFace(x.Area,f.Area))));
+                if(i<0)continue;
+                nested.Add((h,available[i]));
+            }
             available.RemoveAt(i);
         }
         var byFrame=matches.ToLookup(x=>x.Frame);
-        return matches.Where(x=>byFrame[x.Frame-1].Concat(byFrame[x.Frame+1]).Any(
-            n=>x.Scene==n.Scene&&Overlap(x.Area,n.Area)>=.45)).OrderBy(x=>x.Frame).ToList();
+        var keep=matches.Where(x=>byFrame[x.Frame-1].Concat(byFrame[x.Frame+1]).Any(
+            n=>x.Scene==n.Scene&&Label(x)==Label(n)&&Overlap(x.Area,n.Area)>=.45)).ToHashSet();
+        var inside=nested.ToLookup(p=>p.Inner.Frame);
+        foreach(var (outer,inner) in nested){
+            bool Aligned((Hit Outer,Hit Inner) other)=>other.Inner.Scene==inner.Scene&&
+                Overlap(outer.Area,other.Outer.Area)>=.60&&Overlap(inner.Area,other.Inner.Area)>=.45;
+            foreach(var prev in inside[inner.Frame-1].Where(Aligned))
+                foreach(var next in inside[inner.Frame+1].Where(Aligned)){
+                    keep.Add(prev.Inner);
+                    keep.Add(inner);
+                    keep.Add(next.Inner);
+                }
+        }
+        return keep.OrderBy(x=>x.Frame).ThenByDescending(x=>x.Score).ToList();
     }
 
     // Sample halfway between the existing probes. Use a separate original
     // decode at native detector resolution. Probe both sides of a new hit,
     // and check short internal gaps even when neither base detector fired.
     (List<Hit> Rows,List<Hit> Accepted,string Note) OffsetReview(List<int> scenes,List<Hit> masks,
-        double fps,string timing,Detector independent,Detector high,Detector face,List<Hit> faceChecks,Action<string> status){
+        double fps,string timing,LabelledDetector independent,LabelledDetector high,Detector face,List<Hit> faceChecks,Action<string> status){
         int step=Math.Max(1,(int)Math.Round(fps/2)),offset=step/2;
         var covered=masks.ToLookup(m=>m.Frame);
         var extra=ShortHoles(masks);
         var candidates=new List<Hit>();
+        var broadLabels=new Dictionary<Hit,int>();
+        var detailLabels=new Dictionary<Hit,int>();
         var probes=new HashSet<int>();
         int scanned=0;
         void Inspect(int n,byte[] rgb){
             scanned++;
-            foreach(var (x,y,w,h,score) in independent(rgb)){
+            foreach(var (x,y,w,h,score,label) in independent(rgb)){
                 if(x<0||y<0||w<=0||h<=0||x>1024-w||y>576-h||!(score>=.45f&&score<=1))
                     throw new InvalidDataException("独立检测位置无效。");
                 var b=new Box(x*5/8,y*5/8,((x+w)*5+7)/8,((y+h)*5+7)/8);
                 if(AreaOf(b)>640*360/8||covered[n].Any(m=>Shared(m.Area,b)*5>=AreaOf(b)*3))continue;
                 candidates.Add(new(n,b,score,Origin.Corroborated,scenes[n]));
+                broadLabels[candidates[^1]]=label;
                 probes.Add(n);
             }
             if(scanned%100==0)status($"独立抽查 · 已检查 {scanned} 帧");
@@ -98,13 +133,16 @@ internal sealed partial class MosaicVideo {
                 int top=Math.Max(y-140,0),bottom=Math.Min(y+h-140,360);
                 if(bottom>top)faceChecks.Add(new(n,new(x,top,x+w,bottom),score,Origin.Face,scenes[n]));
             }
-            foreach(var (x,y,w,h,score) in high(rgb)){
+            foreach(var (x,y,w,h,score,label) in high(rgb)){
                 int top=Math.Max(y-280,0),bottom=Math.Min(y+h-280,720);
-                if(bottom>top)detail.Add(new(n,new(x/2,top/2,(x+w+1)/2,(bottom+1)/2),score,Origin.Corroborated,scenes[n]));
+                if(bottom<=top)continue;
+                detail.Add(new(n,new(x/2,top/2,(x+w+1)/2,(bottom+1)/2),score,Origin.Corroborated,scenes[n]));
+                detailLabels[detail[^1]]=label;
             }
             if(++inspected%20==0)status($"独立抽查 · 高清核对 {inspected} / {wanted.Length} 帧");
         });
-        var accepted=OffsetAgreement(supported,detail,faceChecks);
+        var accepted=OffsetAgreement(supported,detail,faceChecks,broadLabels,detailLabels);
+        supported.AddRange(accepted.Where(x=>!broadLabels.ContainsKey(x)));
         return (supported,accepted,$"独立抽查 {scanned} 帧，另核高清 {inspected} 帧，共同确认 {accepted.Count} 处");
     }
 

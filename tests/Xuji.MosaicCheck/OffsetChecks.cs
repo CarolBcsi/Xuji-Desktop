@@ -17,5 +17,17 @@ internal static class OffsetChecks {
         check(OffsetAgreement(rows,rows,[face]).Count==0,"face overlap vetoes new detector votes");
         check(OffsetAgreement(rows,[spot],[]).Count==0,"an isolated XL vote cannot be reused by adjacent frames");
         check(OffsetAgreement(rows,rows.Select(h=>h with{Score=.48f}).ToList(),[]).Count==0,"weak XL matches stay in review only");
+        var broad=rows.Select(h=>h with{Area=new(389,206,498,345),Score=.87f}).ToList();
+        var small=rows.Select(h=>h with{Area=new(436,285,455,304),Score=.78f}).ToList();
+        var categories=broad.ToDictionary(h=>h,_=>2);
+        var xl=small.ToDictionary(h=>h,_=>1);
+        check(OffsetAgreement(broad,small,[],categories,xl).SequenceEqual(small),"retain only the measured tight interior when both models agree for three frames");
+        check(OffsetAgreement(broad,small[..2],[],categories,xl).Count==0&&
+            OffsetAgreement(broad,small,[],categories,small.ToDictionary(h=>h,_=>3)).Count==0,
+            "two frames or incompatible categories must not promote an inner box");
+        check(OffsetAgreement(broad,small,[face with{Area=new(412,244,467,322)}],categories,xl).Count==0,
+            "a face near the smaller area rejects the entire three-frame match");
+        check(OffsetAgreement(rows,rows,[],rows.ToDictionary(h=>h,_=>2),rows.ToDictionary(h=>h,_=>3)).Count==0,
+            "overlap does not turn two different labels into a confirmation");
     }
 }
