@@ -8,7 +8,7 @@ namespace Xuji.Desktop;
 
 // A launch is a single decision. The choice is read only from this dialog instance.
 internal sealed class FlowStartWindow:Window {
-    readonly CheckBox cleanup=new(){
+    readonly CheckBox cleanup=new(){Name="CleanupReplacedDraft",
         Content="新稿正常公开、入集并核序后，自动删除已替换的旧稿",
         FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,12,0,2)
     };

@@ -35,6 +35,9 @@ public sealed class HomePanel : UserControl {
     readonly TextBlock stateIcon=Glyph("\uE9D2",Accent,15);
     readonly UniformGrid stats=new(){Columns=4,Margin=new Thickness(0,4,0,2)};
     readonly UniformGrid steps=new(){Columns=3};
+    readonly WrapPanel quickTools=new(){Margin=new(0,2,0,0)};
+    readonly TextBlock quickReview=Text("打码审阅",13,Ink,true);
+    internal Func<CreatorWorkspace>? PostingTools {get;set;}
     readonly DockPanel shortcut=new(){Margin=new Thickness(5,8,5,3)};
     readonly TextBlock stageTitle=Text("本机投稿回执",14,Ink,true);
     readonly TextBlock stageSummary=Text("",13,Soft);
@@ -78,6 +81,7 @@ public sealed class HomePanel : UserControl {
         summaryLink.Visibility=showSummary&&stageSummary.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
         logLink.Visibility=settings.ShowNews?Visibility.Visible:Visibility.Collapsed;
         steps.Visibility=shortcut.Visibility=settings.ShowShortcuts?Visibility.Visible:Visibility.Collapsed;
+        quickTools.Visibility=settings.ShowShortcuts?Visibility.Visible:Visibility.Collapsed;
     }
 
     Button Link(string page,UIElement content,Brush? fill=null){
@@ -188,6 +192,21 @@ public sealed class HomePanel : UserControl {
         steps.Children.Add(Guide("\uE9D5","核对分集","对照原片、成片和合集","实际逐集进度"));
         steps.Children.Add(Guide("\uE713","环境与路径","设置工具和存储位置","环境与路径"));
         body.Children.Add(steps);
+        void Quick(string label,string hint,Action<CreatorWorkspace> open,TextBlock? content=null){
+            var button=new Button{Content=content??Text(label,13,Ink,true),Margin=new(5,2,2,6),ToolTip=hint,
+                Padding=new(12,6,12,6),BorderBrush=Line,Background=Brushes.White};
+            AutomationProperties.SetName(button,label);
+            button.Click+=(_,_)=>{
+                Navigate?.Invoke("B站投稿与扫码登录");
+                if(PostingTools?.Invoke() is {} desk)open(desk);
+            };
+            quickTools.Children.Add(button);
+        }
+        Quick("停投与恢复","核对退回原因，调整普通或分 P 投稿",s=>s.OpenDailyHolds());
+        Quick("打码审阅","查看整集打码副本并选择遮挡样式",s=>s.OpenMosaicReview(),quickReview);
+        Quick("批量投稿","核对多集或多 P 成片",s=>s.OpenDailyBatch());
+        Quick("空间管理","查看磁盘占用与自动回收记录",s=>s.OpenStorage());
+        body.Children.Add(quickTools);
         var log=new StackPanel();
         var caption=new DockPanel{Margin=new Thickness(0,0,0,9)};
         DockPanel.SetDock(more,Dock.Right);caption.Children.Add(more);
@@ -213,6 +232,8 @@ public sealed class HomePanel : UserControl {
     internal void Refresh(Store store,CreatorWorkspace? studio){
         // Use the same current binding and switch definitions as 我的追番. A legacy
         // library row without a calendar entry cannot grant upload permission.
+        quickTools.Visibility=shortcut.Visibility;
+        quickReview.Text=studio?.DailyMosaicLabel??"打码审阅";
         var directory=studio?.CurrentDirectory;
         var uid=studio?.CurrentUid??0;
         bool suggest=shortcut.Visibility==Visibility.Visible;

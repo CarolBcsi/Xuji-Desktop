@@ -5,7 +5,7 @@ internal sealed record ReviewMediaSource(string Source,string SourceDigest,strin
     internal NativeReview? Restart {get;init;}
 }
 
-internal static class NativeReviewMedia {
+internal static partial class NativeReviewMedia {
     internal static CutRequest CreateRevisionRequest(Store db,NativeReview row,string source,string tail,string output,
         Action? beforeSave=null){
         var preferences=LocalEpisodeRender.ForAutomatic(db.GetRenderPreferences());
@@ -53,9 +53,7 @@ internal static class NativeReviewMedia {
         using var db=new Store(database);
         var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg。");
         var folder=MediaLibraryPaths.PrepareFolder(OutputFolder(row.Uid));
-        string gate=Path.Combine(folder,$"{row.Aid}.lock");
-        MediaEngine.RejectLinks(gate);
-        using var claim=new FileStream(gate,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        using var claim=ClaimRevision(row,folder);
         ReviewMediaSource? media;
         try{media=db.FindReviewMedia(row,ct);}
         catch(Exception e)when(CreatorFreshProof.Rejected(e)){return null;}
@@ -90,16 +88,8 @@ internal static class NativeReviewMedia {
             }catch{
                 // Delete only this run's generated outputs after confirming no receipt was committed.
                 try{
-                    if(!db.NativeReviews(row.Uid).Any(r=>r.Output==parts[0].File)){
-                        var directoryName=Path.GetDirectoryName(parts[0].File)!;
-                        if(Path.GetDirectoryName(directoryName)==folder&&
-                            Path.GetFileName(directoryName).StartsWith($"{row.Aid}-分P-",StringComparison.Ordinal)&&
-                            parts.All(p=>p.File==Path.Combine(directoryName,$"P{p.Number:D3}.mp4"))){
-                            MediaEngine.RejectLinks(directoryName);
-                            foreach(var p in parts){MediaEngine.RejectLinks(p.File);File.Delete(p.File);}
-                            Directory.Delete(directoryName,false);
-                        }
-                    }
+                    if(!db.NativeReviews(row.Uid).Any(r=>r.Output==parts[0].File))
+                        db.DiscardUnclaimedParts(row,parts);
                 }catch(Exception e)when(e is not OutOfMemoryException){
                     progress?.Report("未能核实分 P 保存状态，请核对 "+parts[0].File);
                 }
@@ -112,25 +102,100 @@ internal static class NativeReviewMedia {
         var scan=await ProgrammeAdGuard.RequireClean(media.Source,encoder,programme,media.SourceDigest,ct,progress).ConfigureAwait(false);
         var caption=scan.Caption is "简中" or "繁中" or "简繁"?scan.Caption:media.Local?.Caption;
         Confirm();
+        string tailVersion=AutoTailSettings.Read().Version;
         var selected=await AutoTailSettings.ResolveRevisionAsync(
             CreateRevisionRequest(db,row,media.Source,tail,output),encoder,ct,progress).ConfigureAwait(false);
         tail=selected.Tail;
         ValidateOutput(row,media.Source,tail,output);
         using var ending=File.OpenRead(tail);
-        var request=selected with{BeforeRevisionSave=Confirm};
-        var result=await VideoCoverFrames.RenderRevisionAsync(request,encoder,ct,progress,database).ConfigureAwait(false);
-        try{
+        var tailHash=await Store.RevisionSourceDigestAsync(ending,ct).ConfigureAwait(false);
+        double boundary=VideoCoverFrames.Duration(programme);
+        var recipe=db.RevisionRenderRecipe(row,media,selected,encoder,tailHash,boundary);
+        var destination=db.RevisionFolder(row);
+        var archived=Path.Combine(destination,Path.GetFileName(output));
+        if(!db.IsManagedRevisionFile(row,archived))throw new InvalidDataException("未能确定本集的修订成片目录。");
+        void ConfirmRecipe(){
             Confirm();
-            db.SaveRevision(row,result,media.SourceDigest,caption);
+            var currentRequest=CreateRevisionRequest(db,row,media.Source,tail,output);
+            if(tailVersion!=AutoTailSettings.Read().Version||db.RevisionFolder(row)!=destination||
+               recipe!=db.RevisionRenderRecipe(row,media,currentRequest,encoder,tailHash,boundary))
+                throw new InvalidOperationException("修订配方、编码参数或原稿版本已变化，请重新排片。");
+        }
+        // This path is entered only after the same live eligibility, original
+        // source, ad and caption checks as a fresh render. Hold source, tail,
+        // per-AID mutex and cached bytes through the database commit.
+        if(db.CachedRevisionRender(row,recipe) is {} cache){
+            FileStream? cached=null;
+            try{
+                CutResult? reuse=null;
+                try{
+                    ct.ThrowIfCancellationRequested();
+                    MediaEngine.RejectLinks(cache.Path);
+                    cached=File.OpenRead(cache.Path);
+                    if(Store.PartIsLocal(cached)&&await Store.RevisionSourceDigestAsync(cached,ct).ConfigureAwait(false)==cache.Digest){
+                        var engine=new MediaEngine(encoder,Path.Combine(Path.GetDirectoryName(encoder)!,"ffprobe.exe"));
+                        var probe=await engine.Probe(cache.Path,ct).ConfigureAwait(false);
+                        var tailInfo=await engine.Probe(tail,ct).ConfigureAwait(false);
+                        double expected=programme.Duration+tailInfo.Duration;
+                        bool Complete(double seconds)=>double.IsFinite(seconds)&&seconds>programme.Duration&&Math.Abs(seconds-expected)<=.25;
+                        if(probe.StandardTracks&&probe.DisplayOk&&probe.Audio&&probe.VideoCodec=="h264"&&probe.AudioCodec=="aac"&&
+                           probe.Width==(programme.Width&~1)&&probe.Height==(programme.Height&~1)&&
+                           Complete(probe.Duration)&&Complete(probe.AudioLength)&&Complete(probe.VideoLength))
+                            reuse=new(cache.Path,cache.Digest,probe){Source=media.Source,SourceWidth=programme.Width,SourceHeight=programme.Height};
+                    }
+                }catch(Exception error)when(!ct.IsCancellationRequested&&CreatorFreshProof.Rejected(error)){
+                    // A missing, invalid or retired cache entry is a miss.
+                }
+                if(reuse!=null){
+                    ConfirmRecipe();
+                    db.SaveRevision(row,reuse,media.SourceDigest,caption,recipe);
+                    progress?.Report("已核对同稿、原片和片尾，复用同配方修订成片。");
+                    return reuse;
+                }
+            }finally{cached?.Dispose();}
+        }
+        var request=selected with{BeforeRevisionSave=ConfirmRecipe};
+        var result=await VideoCoverFrames.RenderRevisionAsync(request,encoder,ct,progress,database).ConfigureAwait(false);
+        return ArchiveRevision(db,row,result,output,archived,media.SourceDigest,ConfirmRecipe,progress,caption,recipe);
+    }
+    // Manual saves use a separate subdirectory and never register a reusable
+    // automatic recipe. Both paths keep the AID lock until the receipt commits.
+    internal static CutResult ArchiveRevision(Store db,NativeReview row,CutResult result,string output,string archived,
+        string sourceDigest,Action confirm,IProgress<string>? progress,string? caption=null,RevisionRecipe? recipe=null){
+        bool manual=recipe==null;
+        string folder=OutputFolder(row.Uid);
+        if(manual)folder=Path.Combine(folder,"手动");
+        if(result.Output!=output||output!=Path.Combine(folder,Path.GetFileName(archived))||
+           !db.RevisionFileMatches(row,archived,manual))
+            throw new InvalidDataException("修订成片路径发生变化，未归档。");
+        try{
+            confirm();
+            // Cut and verify under the workspace lock, then publish exactly
+            // this file beside the show's regular output. Never overwrite it.
+            MediaLibraryPaths.PrepareFolder(Path.GetDirectoryName(archived)!);
+            MediaEngine.RejectLinks(output);
+            MediaEngine.RejectLinks(archived);
+            if(!db.RevisionFileMatches(row,archived,manual))
+                throw new InvalidDataException("修订成片路径发生变化，未归档。");
+            using var pin=new FileStream(output,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+            if(!Store.PartIsLocal(pin))throw new InvalidDataException("修订成片不是独立的本地文件。");
+            File.Move(output,archived,false);
+            using var published=File.OpenRead(archived);
+            if(!Store.SameRevisionFile(pin,published))throw new InvalidDataException("归档时修订成片发生变化。");
+            result=result with{Output=archived};
+            confirm();
+            db.SaveRevision(row,result,sourceDigest,caption,recipe,output);
             return result;
         }catch{
             // The generated GUID path belongs to this call only. Do not
             // remove an output if the transaction might have committed.
             try{
-                if(result.Output==output&&Path.GetDirectoryName(output)==folder&&
-                   !db.NativeReviews(row.Uid).Any(r=>r.Output==output)){
-                    MediaEngine.RejectLinks(output);
-                    File.Delete(output);
+                if((result.Output==output&&Path.GetDirectoryName(output)==folder||
+                    result.Output==archived&&db.RevisionFileMatches(row,archived,manual))&&
+                   !db.NativeReviews(row.Uid).Any(r=>r.Output==result.Output)){
+                    MediaEngine.RejectLinks(result.Output);
+                    if(File.Exists(result.Output)&&MediaEngine.Hash(result.Output)==result.Sha256)
+                        File.Delete(result.Output);
                 }
             }catch(Exception error)when(error is not OutOfMemoryException){
                 progress?.Report("未能确认本次成片的保存状态，已保留文件。");
@@ -193,7 +258,8 @@ public sealed partial class Store {
             h.Target.Collection==row.Collection&&h.Target.ShowId==owner.Id&&h.Target.Season==season&&
             h.Target.Subject==subject&&h.Target.Episode==row.Episode);
         var traffic=historic?.Target.Traffic;
-        var output=MediaLibraryPaths.EpisodePath(traffic?.Folder(folders.Output)??folders.Output,name,row.Episode);
+        var output=traffic?.OutputPath(folders.Output,UniqueRevisionTitle(owner,owners),row.Episode)??
+            MediaLibraryPaths.EpisodePath(folders.Output,name,row.Episode);
         if(LocalEpisodeRender.Read(raw.Path,output,out _,traffic) is not {} evidence||
            historic!=null&&(historic.Output!=output||historic.Digest!=evidence.OutputHash||
               historic.Input.File!=raw.Path||historic.Input.Digest!=evidence.SourceHash)||

@@ -1,0 +1,194 @@
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Xuji.Core;
+using Xuji.Desktop;
+
+static partial class Program {
+    // Keep the app, SQLite, settings and synthetic files under one fresh root.
+    // Production media validation requires a local fixed drive other than C:.
+    static void NavigationCheck(){
+        var parent=new[]{Path.GetTempPath(),AppContext.BaseDirectory,Environment.CurrentDirectory}
+            .FirstOrDefault(p=>Path.IsPathFullyQualified(p)&&p[0] is not ('C' or 'c')&&
+                char.IsAsciiLetter(p[0])&&new DriveInfo(Path.GetPathRoot(p)!).DriveType==DriveType.Fixed)
+            ??throw new InvalidOperationException("请从 C 盘以外的本机固定磁盘运行隔离界面验收。");
+        var root=Path.Combine(parent,"Xuji-Navigation-"+Guid.NewGuid().ToString("N"));
+        if(Directory.Exists(root))throw new IOException("验收目录已存在");
+        RuntimePaths.TestDirectory=Directory.CreateDirectory(root).FullName;
+        var folders=MediaLibraryPaths.ReadForEdit();
+        var work=MediaLibraryPaths.MediaWorkRoot;
+        Check(!RuntimePaths.IsInstalled&&!CreatorProfile.Exists&&RuntimePaths.Database.StartsWith(root+Path.DirectorySeparatorChar)&&
+            folders.Download==Path.Combine(root,"下载")&&folders.Output==Path.Combine(root,"出片")&&
+            work==Path.Combine(folders.Output,".序集工作区"),"资料、设置和媒体全部位于新建模拟库 "+root);
+        using var db=new Store(RuntimePaths.Database);
+        var download=Fixture(folders.Download,1);
+        var output=Fixture(folders.Output,2);
+        var cache=Fixture(Path.Combine(work,"模拟缓存"),4);
+        static string Fixture(string directory,int mib){
+            Directory.CreateDirectory(directory);
+            string path=Path.Combine(directory,"占用测试.bin");
+            using var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write);
+            file.SetLength(mib*1048576L);
+            return path;
+        }
+        var app=new IsolatedApp{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
+        typeof(App).GetProperty("LocalStart",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(app,true);
+        Check(app.LocalStart&&db.Control().Intent=="stopped","本地启动，不恢复账号或启动队列");
+        var shell=new MainWindow{Width=900,Height=600,Opacity=0,ShowInTaskbar=false,ShowActivated=false};
+        void Settle(){
+            shell.UpdateLayout();
+            shell.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(()=>{}));
+            shell.UpdateLayout();
+        }
+        void Press(ButtonBase button){
+            button.BringIntoView();Settle();
+            if(!button.IsVisible||!button.IsEnabled||button.ActualHeight<=0||button.ActualWidth<=0)
+                throw new InvalidOperationException("控件不可用 "+button.Name+" "+AutomationProperties.GetName(button));
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent,button));
+            Settle();
+        }
+        static T Named<T>(DependencyObject scope,string name) where T:FrameworkElement=>
+            Children<T>(scope).SingleOrDefault(x=>x.Name==name)??throw new InvalidOperationException("找不到 "+name);
+        void Click(DependencyObject scope,string name)=>Press(Named<Button>(scope,name));
+        void Pick(Button button,int index){
+            Press(button);
+            var menu=button.ContextMenu??PresentationSource.CurrentSources.OfType<PresentationSource>()
+                .Where(s=>s.Dispatcher.CheckAccess()&&s.RootVisual!=null)
+                .SelectMany(s=>Children<ContextMenu>(s.RootVisual))
+                .Single(m=>m.IsOpen&&m.PlacementTarget==button);
+            var item=menu.Items.OfType<MenuItem>().Where(m=>m.IsHitTestVisible).ElementAt(index);
+            Check(menu.IsOpen&&item.IsEnabled&&item.ToolTip is string {Length:>0},"选择菜单项 "+item.Header);
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,item));
+            menu.IsOpen=false;Settle();
+        }
+        Window Open(DependencyObject scope,string name,string title){
+            Click(scope,name);
+            var dialog=shell.OwnedWindows.OfType<Window>().Single(w=>w.Title==title&&w.IsVisible);
+            dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.UpdateLayout();
+            return dialog;
+        }
+        Button[] Links()=>shell.Navigation.Children.OfType<Button>().Where(b=>b.IsVisible).ToArray();
+        void Go(string title)=>Press(Links().Single(b=>AutomationProperties.GetName(b)==title));
+        string Key()=>((TabItem)shell.Pages.SelectedItem).Header.ToString()!;
+        static bool Current(TabControl tabs,int index)=>tabs.SelectedIndex==index&&
+            tabs.SelectedContent is FrameworkElement {IsVisible:true,ActualWidth:>0,ActualHeight:>0};
+        try{
+            shell.Show();Settle();
+            Check(Links().Length==7&&Key()=="工作台","小窗默认显示日常工作和任务排查");
+            foreach(string group in new[]{"工具与文件","设置与维护","离线演练"}){
+                int count=Links().Length;
+                Press(shell.Navigation.Children.OfType<ToggleButton>().Single(t=>AutomationProperties.GetName(t)==group));
+                Check(Links().Length>count,"展开 "+group);
+            }
+            var titles=Links().Select(AutomationProperties.GetName).ToArray();
+            Check(titles.Length==39&&titles.All(t=>!t.Contains("打码")),"全部页面可见，打码审阅保留在投稿内");
+            var seen=new HashSet<string>();
+            foreach(string title in titles){
+                Go(title);
+                Check(seen.Add(Key())&&shell.PageTitle.Text==title&&Current(shell.Pages,shell.Pages.SelectedIndex)&&
+                    AutomationProperties.GetHelpText(shell.RelatedPages).Length>0&&shell.RelatedPages.IsVisible,
+                    "主导航打开 "+title+" · "+Key());
+            }
+            Check(seen.SetEquals(shell.Pages.Items.OfType<TabItem>().Select(t=>(string)t.Header)),"主导航逐页核对，无遗漏或重复");
+            shell.PageFilter.Text="没有此功能42";Settle();
+            Check(Links().Length==0&&Children<TextBlock>(shell.Navigation).Any(t=>t.Text.Contains("没有匹配")),"无结果提示");
+            foreach(var (query,key) in new[]{("备份","备份恢复"),("anich","环境与路径"),("文件盘点","素材盘点"),("分P","B站投稿与扫码登录")}){
+                shell.PageFilter.Text=query;Settle();
+                Press(Links().Single());
+                Check(Key()==key&&shell.PageFilter.Text==""&&Links().Length==39,"按关键词查找并清空搜索 "+query);
+            }
+            Go("概览");
+            Pick(shell.RelatedPages,0);
+            Check(Key()!="工作台","从本页说明跳转到关联页面");
+            Go("我的追番");
+            var source=(SourceWorkspace)shell.SourceHost.Content;
+            var sourceTabs=Children<TabControl>(source).Single();
+            Check(Current(sourceTabs,4)&&Named<Button>(source,"WatchSeriesSplit").IsVisible,"我的追番直达名单和分 P 入口");
+            foreach(int index in new[]{1,2,3,4,0}){
+                Click(source,"SourcePage"+index);
+                Check(Current(sourceTabs,index),"追番导航 "+((TabItem)sourceTabs.SelectedItem).Header);
+            }
+            foreach(var (name,index) in new[]{("ShowRestrictedSources",10),("ShowBlockedSources",5),("SourceReset",0)}){
+                Click(source,name);
+                Check(Named<ComboBox>(source,"SourceScope").SelectedIndex==index,"临时受限与屏蔽线路分开筛选 "+name);
+            }
+            Go("B 站投稿与回查");
+            var creator=(CreatorWorkspace)shell.StudioHost.Content;
+            var picker=Named<ComboBox>(creator,"CreatorPagePicker");
+            var tabs=Children<TabControl>(creator).Single(t=>t.Items.Count==11);
+            Check(picker.IsVisible&&picker.Items.Count==11,"窄窗投稿页面选择器");
+            void Verify(int index)=>Check(Current(tabs,index)&&picker.SelectedIndex==index,
+                "投稿页面 "+index+" · "+((TabItem)tabs.Items[index]).Header);
+            for(int i=0;i<11;i++){
+                picker.SetCurrentValue(Selector.SelectedIndexProperty,i);Settle();Verify(i);
+            }
+            Click(creator,"CreatorReviewShortcut");Verify(5);
+            Click(creator,"CreatorPostShortcut");Verify(0);
+            Pick(Named<Button>(creator,"CreatorMoreActions"),0);Verify(5);
+            Click(creator,"CreatorPostShortcut");
+            Click(creator,"OpenBatchPost");Verify(10);
+            Click(creator,"CreatorPostShortcut");
+            var space=Open(creator,"ManageDiskSpace","空间管理");
+            var refresh=Named<Button>(space,"RefreshStorage");
+            void Sizes(int raw){
+                var timer=Stopwatch.StartNew();
+                while(!refresh.IsEnabled&&timer.Elapsed<TimeSpan.FromSeconds(8)){Thread.Sleep(10);Settle();}
+                space.UpdateLayout();
+                foreach(var (title,size) in new[]{("下载原片",raw),("普通出片",2),("模拟缓存",4)})
+                    Check(refresh.IsEnabled&&Children<DockPanel>(space).Any(row=>
+                        row.Children.OfType<TextBlock>().Any(t=>t.Text==title)&&
+                        row.Children.OfType<TextBlock>().Any(t=>t.Text==$"{size:N1} MiB")),"分目录统计 "+title+" "+size+" MiB");
+            }
+            Sizes(1);
+            Check(!Named<Button>(space,"SweepStorage").IsEnabled,"未登录禁止实际清理");
+            using(var resize=File.OpenWrite(download))resize.SetLength(3*1048576L);
+            Press(refresh);Sizes(3);
+            space.Close();Settle();
+            var review=Open(creator,"MosaicReviewHome","打码审阅");
+            static ComboBox Option(Window w,string choice)=>Children<ComboBox>(w).Single(c=>c.Items.Contains(choice));
+            var style=Option(review,"马赛克");
+            var detector=Option(review,"动漫检测");
+            string file=Path.Combine(work,"单集打码","遮挡设置.json");
+            Check(style.SelectedIndex==0&&detector.SelectedIndex==1&&Named<Button>(review,"ChooseSticker").IsVisible,
+                "默认马赛克和双模型，手动选图入口可见");
+            style.SelectedIndex=2;Settle();
+            Check(!File.Exists(file)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),"没有 PNG 时拒绝保存自选贴纸");
+            style.SelectedIndex=1;detector.SelectedIndex=2;Settle();
+            using(var json=JsonDocument.Parse(File.ReadAllBytes(file))){
+                Check(json.RootElement.GetProperty("Mode").GetInt32()==1&&json.RootElement.GetProperty("Detector").GetInt32()==2&&
+                    Children<Image>(review).Any(i=>i.IsVisible&&i.Source is BitmapSource {PixelWidth:256,PixelHeight:256}),
+                    "笑脸贴纸有预览，分块放大设置写入模拟目录");
+            }
+            review.Close();Settle();
+            Click(creator,"OpenPostingHolds");Verify(5);
+            Check(!Named<Button>(creator,"ResumePostingHold").IsEnabled,"没有可恢复的退回单集时禁止解除停投");
+            review=Open(creator,"MosaicReviewHolds","打码审阅");
+            Check(Option(review,"马赛克").SelectedIndex==1&&Option(review,"动漫检测").SelectedIndex==2,
+                "从停投名单重新打开审阅，显示已保存的设置");
+            review.Close();Settle();
+            shell.Width=1510;shell.Height=900;Settle();
+            Check(!picker.IsVisible&&Named<StackPanel>(creator,"CreatorPostPages").IsVisible,"宽窗显示投稿分组按钮");
+            foreach(int index in new[]{0,1,4,5,10}){Click(creator,"CreatorPage"+index);Verify(index);}
+            foreach(var (first,second) in new[]{(9,8),(2,3),(7,6)}){
+                var button=Named<Button>(creator,"CreatorPage"+first);
+                Pick(button,0);Verify(first);
+                Pick(button,1);Verify(second);
+            }
+            Check(db.Control().Intent=="stopped"&&!db.Jobs().Any()&&!db.Submissions().Any()&&!CreatorProfile.Exists&&
+                !creator.ContinuousRunning,"未登录、未启动队列或投稿");
+        }finally{
+            foreach(var owned in shell.OwnedWindows.OfType<Window>().ToArray())owned.Close();
+            shell.AllowSessionExit();shell.Close();app.Shutdown();
+            foreach(var path in new[]{download,output,cache})File.Delete(path);
+        }
+    }
+}

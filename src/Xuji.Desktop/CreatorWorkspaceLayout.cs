@@ -8,7 +8,7 @@ using Xuji.Core;
 namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace {
-    readonly ComboBox pagePicker=new(){Name="CreatorPagePicker",Width=161,Padding=new(7,4,7,4),
+    readonly ComboBox pagePicker=new(){Name="CreatorPagePicker",Width=157,FontSize=13,Padding=new(6,4,6,4),
         Margin=new(2,1,9,1),VerticalContentAlignment=VerticalAlignment.Center,ToolTip="切换投稿、回执、合集及其他工作页"};
     readonly Button more=Button("更多操作 ▾");
     readonly TextBlock accountIcon=CreatorVisual.Icon("\uE77B");
@@ -69,16 +69,17 @@ public sealed partial class CreatorWorkspace {
                 glyphBox,new StackPanel{Children={CreatorVisual.Text(title,CreatorVisual.Ink,14,true),CreatorVisual.Text(body)}}}};
             intro.Children.Add(row);
         }
+        var batchLink=HoldAction("OpenBatchPost","批量投稿 · 多 P");
+        batchLink.ToolTip="批量核对多集或多 P 成片。切换页面不会开始投稿。";
+        batchLink.Click+=(_,_)=>tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Tag,batchPost));
+        var holdsLink=HoldAction("OpenPostingHolds","停投与恢复");
+        holdsLink.ToolTip="查看整部或单集的停投原因，核对素材和恢复方式。";
+        holdsLink.Click+=(_,_)=>{tabs.SelectedIndex=5;OpenPostingHolds();};
+        form.Children.Add(BuildDailyActions(holdsLink,batchLink));
         form.Children.Add(intro);
         var heading=CreatorVisual.Heading("\uE898","公开投稿");
-        heading.Margin=new Thickness(0,0,10,10);
-        var batchLink=Button("批量投稿 · 多 P");
-        batchLink.Name="OpenBatchPost";
-        batchLink.Click+=(_,_)=>tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Tag,batchPost));
-        var holdsLink=Button("停投与恢复");
-        holdsLink.Name="OpenPostingHolds";
-        holdsLink.Click+=(_,_)=>{tabs.SelectedIndex=5;OpenPostingHolds();};
-        posting.Children.Add(new WrapPanel{Children={heading,batchLink,holdsLink}});
+        heading.Margin=new Thickness(0,0,0,5);
+        posting.Children.Add(heading);
         pick.Foreground=CreatorVisual.Ink;pick.FontSize=15;pick.FontWeight=FontWeights.SemiBold;
         pick.Margin=new Thickness(0,0,0,8);
         posting.Children.Add(pick);
@@ -206,22 +207,10 @@ public sealed partial class CreatorWorkspace {
     }
     void ConfigureLayout(DockPanel root,WrapPanel header,Button open,StackPanel bottom,Grid home){
         // Keep a single live TabControl. The narrow selector only changes its current page.
-        pagePicker.ItemsSource=tabs.Items.OfType<TabItem>().Select(t=>t.Header.ToString()).ToArray();
+        ConfigurePostPages(open);
         pagePicker.SetBinding(Selector.SelectedIndexProperty,new Binding(nameof(tabs.SelectedIndex)){Source=tabs,Mode=BindingMode.TwoWay});
         account.TextWrapping=TextWrapping.NoWrap;
         account.TextTrimming=TextTrimming.CharacterEllipsis;
-        var commands=new ContextMenu{Placement=PlacementMode.Bottom,PlacementTarget=more};
-        foreach(var button in new[]{newSeason,restoreMissing,reviewBindings,open,leave}){
-            var item=new MenuItem{Header=button.Content};
-            item.SetBinding(IsEnabledProperty,new Binding(nameof(IsEnabled)){Source=button});
-            item.Click+=(_,_)=>{
-                if(!closed&&button.IsEnabled)
-                    button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent,button));
-            };
-            commands.Items.Add(item);
-        }
-        more.ContextMenu=commands;
-        more.Click+=(_,_)=>commands.IsOpen=true;
         foreach(var note in new[]{account,flowHint,status}){
             note.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=note});
             note.TextTrimming=TextTrimming.CharacterEllipsis;
@@ -242,24 +231,25 @@ public sealed partial class CreatorWorkspace {
             var right=new GridLength(ActualWidth>=960 ? 0.90 : 1.16,GridUnitType.Star);
             if(home.ColumnDefinitions[1].Width!=right)home.ColumnDefinitions[1].Width=right;
             bool small=ActualWidth<1090||ActualHeight<530;
-            if(layoutReady&&compact==small&&strip!=null&&strip.Visibility==(small?Visibility.Collapsed:Visibility.Visible))return;
+            if(layoutReady&&compact==small&&strip is {Visibility:Visibility.Collapsed})return;
             compact=small;layoutReady=strip!=null;
             bool usePicker=compact&&strip!=null;
-            if(strip!=null)strip.Visibility=usePicker?Visibility.Collapsed:Visibility.Visible;
+            if(strip!=null)strip.Visibility=Visibility.Collapsed;
             pagePicker.Visibility=usePicker?Visibility.Visible:Visibility.Collapsed;
-            more.Visibility=compact?Visibility.Visible:Visibility.Collapsed;
-            foreach(var button in new[]{newSeason,restoreMissing,reviewBindings,open})
-                button.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+            more.Content=compact?"操作 ▾":"更多操作 ▾";
+            foreach(var button in new[]{newSeason,restoreMissing,open})button.Visibility=Visibility.Collapsed;
+            reviewBindings.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+            UpdatePostPages();
             foreach(var button in header.Children.OfType<Button>().Append(flow)){
                 button.Padding=compact?new(8,4,8,4):new(12,6,12,6);
                 button.Margin=compact?new(0,1,5,1):new(0,2,8,2);
             }
-            account.MaxWidth=compact?115:173;
+            account.MaxWidth=compact?94:173;
             root.Margin=compact?new(2):new(5);
             header.Margin=compact?new(1,0,1,4):new(2,0,0,8);
             bottom.Margin=compact?new(0,3,0,0):new(0,8,0,0);
             home.Margin=new(0);
-            tabs.Padding=compact?new(0):new(0,9,0,0);
+            tabs.Padding=new(0);
             loginCard.Padding=queueCard.Padding=formCard.Padding=compact?new(10):new(16);
             formCard.Margin=compact?new(7,0,0,0):new(14,0,0,0);
             loginCard.Margin=compact?new(0,0,0,7):new(0,0,0,14);

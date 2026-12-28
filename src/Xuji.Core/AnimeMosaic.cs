@@ -66,7 +66,10 @@ public sealed partial class Store {
     }
 }
 
-internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary);
+internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary){
+    public string Style {get;init;}="马赛克 · 动漫检测";
+}
+internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary);
 
 internal static class AnimeMosaic {
     static readonly SemaphoreSlim Slot=new(1,1);
@@ -88,16 +91,32 @@ internal static class AnimeMosaic {
            !double.IsFinite(m.VideoLength)||!double.IsFinite(m.AudioLength))
             throw new InvalidDataException("需使用单视频、单音轨、无旋转且时长可靠的 MP4。");
     }
-    internal static async Task<AnimeMosaicResult> PrepareAsync(string source,string ffmpeg,PostingHold item,
-        bool redo,IProgress<string> progress,CancellationToken token){
+    static string IndexPath(PostingHold item){
         if(!item.RequiresManualCheck||item.Review is not {} review||item.Receipt is not {} receipt||
            review.Uid!=receipt.Uid||item.Aid!=review.Aid||item.Aid!=receipt.Aid)
             throw new InvalidDataException("缺少对应的单集停投记录。");
         var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
             Version=1,review.Uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,
             review.Bvid,review.Reason,receipt.Sha256,review.SeriesRound?.Cids})));
-        var cache=Path.Combine(MediaLibraryPaths.PrepareFolder(Path.Combine(Root,"记录")),key+".json");
+        var cache=Path.Combine(Root,"记录",key+".json");
         MediaEngine.RejectLinks(cache);
+        return cache;
+    }
+    // Listing a saved preview never grants permission to replace the source.
+    // Playback pins and checks the preview. Approval validates both files again.
+    internal static AnimeMosaicResult? SavedPreview(PostingHold item){
+        var index=IndexPath(item);
+        if(!File.Exists(index)||new FileInfo(index).Length is <=0 or >=16384)return null;
+        var copy=JsonSerializer.Deserialize<AnimeMosaicResult>(File.ReadAllBytes(index));
+        if(copy is not {Regions:>0,File.Length:>0,SourceHash.Length:64,ResultHash.Length:64,Summary:not null}||
+           copy.Source!=item.Review?.SeriesRound?.Source||!PreviewPath(copy.File))return null;
+        MediaEngine.RejectLinks(copy.File);
+        return File.Exists(copy.File)?copy:null;
+    }
+    internal static async Task<AnimeMosaicResult> PrepareAsync(string source,string ffmpeg,PostingHold item,
+        bool redo,IProgress<string> progress,CancellationToken token,MosaicOptions? options=null){
+        var cache=IndexPath(item);
+        MediaLibraryPaths.PrepareFolder(Path.GetDirectoryName(cache)!);
         if(!redo&&File.Exists(cache)&&new FileInfo(cache).Length is >0 and <16384){
             try{
                 var saved=JsonSerializer.Deserialize<AnimeMosaicResult>(await File.ReadAllBytesAsync(cache,token).ConfigureAwait(false));
@@ -113,24 +132,33 @@ internal static class AnimeMosaic {
                 }
             }catch(JsonException){/* An interrupted preview index can be rebuilt from the original. */}
         }
-        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token).ConfigureAwait(false);
+        var previous=redo?SavedPreview(item):null;
+        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token,options).ConfigureAwait(false);
+        if(redo&&copy.Regions<=0&&previous!=null)return copy;
         var temp=cache+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             await File.WriteAllBytesAsync(temp,JsonSerializer.SerializeToUtf8Bytes(copy),token).ConfigureAwait(false);
             File.Move(temp,cache,true);
+            // Only retire the earlier generated preview after a new one is durable.
+            if(previous!=null&&previous.File!=copy.File&&copy.Regions>0&&previous.SourceHash==copy.SourceHash){
+                try{
+                    using var old=Pin(previous.File,true);
+                    if((await Hash(old,token).ConfigureAwait(false))==previous.ResultHash)TryDelete(previous.File);
+                }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException){}
+            }
         }finally{TryDelete(temp);}
         return copy;
     }
     static bool PreviewPath(string file)=>Path.GetDirectoryName(file) is {} dir&&Path.GetDirectoryName(dir)==Root&&
         Guid.TryParseExact(Path.GetFileName(dir),"N",out _)&&Path.GetFileName(file)=="打码预览.mp4";
     internal static async Task<AnimeMosaicResult> RunAsync(string source,string ffmpeg,string outputDirectory,
-        IProgress<string> progress,CancellationToken token){
+        IProgress<string> progress,CancellationToken token,MosaicOptions? options=null){
         if(!Path.IsPathFullyQualified(source)||Path.GetDirectoryName(source)!=outputDirectory||
            !Path.GetExtension(source).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||
            !Path.IsPathFullyQualified(ffmpeg)||Path.GetPathRoot(source)?.Equals(@"C:\",StringComparison.OrdinalIgnoreCase)!=false)
             throw new InvalidDataException("请核对本集原片及视频工具目录。");
         await Slot.WaitAsync(token).ConfigureAwait(false);
-        string? partial=null;
+        string? partial=null,sticker=null;
         try{
             progress.Report("正在检查原片和本地模型…");
             var helper=Path.Combine(AppContext.BaseDirectory,"tools","mosaic","Xuji.Mosaic.exe");
@@ -152,6 +180,20 @@ internal static class AnimeMosaic {
             foreach(var arg in new[]{ffmpeg,source,partial,before.Width.ToString(CultureInfo.InvariantCulture),
                 before.Height.ToString(CultureInfo.InvariantCulture),before.NominalFrameRate,before.VideoLength.ToString("R",CultureInfo.InvariantCulture)})
                 info.ArgumentList.Add(arg);
+            if(options?.Tiled==true)info.ArgumentList.Add("--enhanced");
+            if(options?.Secondary==true){
+                var model=Path.Combine(Path.GetDirectoryName(helper)!,"640m.onnx");
+                MediaEngine.RejectLinks(model);
+                if(!File.Exists(model))throw new InvalidDataException("缺少第二检测模型，请检查工具目录或选择动漫检测。");
+                info.ArgumentList.Add("--secondary");info.ArgumentList.Add(model);
+            }
+            if(options?.Sticker is {} pixels){
+                if(pixels.Length!=256*256*4)throw new InvalidDataException("贴纸尺寸无效。");
+                sticker=Path.Combine(folder,"贴纸.bgra");
+                MediaEngine.RejectLinks(sticker);
+                await File.WriteAllBytesAsync(sticker,pixels,token).ConfigureAwait(false);
+                info.ArgumentList.Add("--sticker");info.ArgumentList.Add(sticker);
+            }
             using var process=Process.Start(info)??throw new InvalidDataException("无法启动本地打码。");
             void Stop(){
                 try{if(!process.HasExited)process.Kill(true);}catch(Exception ex)when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){}
@@ -191,10 +233,11 @@ internal static class AnimeMosaic {
             token.ThrowIfCancellationRequested();
             File.Move(partial,result,false);
             partial=null;
-            return new(source,digest,result,resultHash,report.Regions,report.Summary);
+            return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测"};
         }finally{
             Slot.Release();
             if(partial!=null)TryDelete(partial);
+            if(sticker!=null)TryDelete(sticker);
         }
     }
 

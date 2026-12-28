@@ -9,7 +9,7 @@
    <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#41516A"/>
    <Setter Property="Cursor" Value="Hand"/><Setter Property="HorizontalContentAlignment" Value="Left"/>
    <Setter Property="Margin" Value="0,1"/><Setter Property="MinHeight" Value="34"/>
-   <Setter Property="Padding" Value="12,5"/>
+   <Setter Property="Padding" Value="9,5"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ButtonBase">
      <Border x:Name="Fill" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
@@ -43,15 +43,13 @@
    </DockPanel>
    <Button x:Name="StudioAccount" Content="B 站扫码登录" Click="LoginStudio" Foreground="#414AA9" Background="#CCFFFFFF" BorderBrush="#D7DFF2" Padding="6,7" Margin="0,11,0,0" ToolTip="进入 B 站账号及投稿管理"/>
    <Grid Margin="0,10,0,0">
-    <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" AutomationProperties.Name="查找功能" ToolTip="键入页面名称，回车打开。Esc 清空。"/>
+    <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" AutomationProperties.Name="查找功能" ToolTip="输入功能或关键词，例如缺集、出片、目录。回车打开，Esc 清空。"/>
     <TextBlock Text="查找功能    Ctrl + K" FontSize="13" Margin="9,0" VerticalAlignment="Center" Foreground="#727E94" IsHitTestVisible="False">
      <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=PageFilter}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
     </TextBlock>
    </Grid>
   </StackPanel>
   <StackPanel x:Name="RailBottom" DockPanel.Dock="Bottom" Margin="12,10,12,12">
-   <Button x:Name="AniChEntry" Content="AniCh 登录与线路" Click="OpenAniCh" Padding="8,6" Margin="0,0,0,6"/>
-   <Button x:Name="MediaFoldersEntry" Content="下载与出片目录…" Click="OpenMediaFolders" Padding="8,6" Margin="0,0,0,6"/>
    <TextBlock x:Name="TrayHint" Foreground="#65738C" Text="关闭窗口会停止后台" FontSize="12" HorizontalAlignment="Center" Margin="0,0,0,7"/>
    <Button Content="退出并停止后台" Click="Shutdown" Padding="8,6" ToolTip="持久化停止，退出窗口及后台"/>
   </StackPanel>
@@ -106,6 +104,13 @@
   <Border x:Name="ShellFooter" DockPanel.Dock="Bottom" Background="Transparent" BorderThickness="0" Padding="16,8">
    <DockPanel>
     <TextBlock x:Name="VersionText" DockPanel.Dock="Right" FontSize="12" Foreground="#6B7791" Margin="10,0,0,0" VerticalAlignment="Center" ToolTipService.ShowDuration="60000"/>
+    <Button x:Name="RelatedPages" DockPanel.Dock="Right" Click="ShowRelatedPages" AutomationProperties.Name="本页说明和相关页面"
+            FontSize="12" Padding="8,1" Margin="8,0,0,0" Foreground="{DynamicResource Workspace.Tone}" VerticalAlignment="Center">
+     <StackPanel Orientation="Horizontal">
+      <TextBlock Text="相关页面" VerticalAlignment="Center"/>
+      <TextBlock Text="&#xE70E;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="5,0,0,0" VerticalAlignment="Center"/>
+     </StackPanel>
+    </Button>
     <TextBlock x:Name="Status" TextWrapping="Wrap" MaxHeight="42" Text="正在读取本机记录…" Foreground="#4C5D78" FontSize="13" TextTrimming="CharacterEllipsis" ToolTipService.ShowDuration="60000" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
    </DockPanel>
   </Border>
@@ -591,7 +596,8 @@
 <StackPanel DockPanel.Dock="Top">
 <WrapPanel>
 <Button Content="只读检查" Click="InspectTools" Padding="12,6"/>
-<Button Content="原片与出片目录…" Click="OpenMediaFolders" Padding="12,6" Background="#5158D6" BorderBrush="#5158D6" Foreground="White" ToolTip="设置原片、成片和大文件工作区的存储位置"/>
+<Button x:Name="MediaFoldersEntry" Content="原片与出片目录…" Click="OpenMediaFolders" Padding="12,6" Background="{DynamicResource Workspace.Teal}" BorderBrush="{DynamicResource Workspace.Teal}" Foreground="White" ToolTip="设置原片、成片和大文件工作区的存储位置"/>
+<Button x:Name="AniChEntry" Content="AniCh 登录与线路" Click="OpenAniCh" Padding="12,6"/>
 <Button Content="选择旧根目录" Click="CheckLegacy" Padding="12,6"/>
 <Button Content="指定 FFmpeg" Click="SetTools" Padding="12,6"/>
 <Button Content="清除指定路径" Click="ClearTools" Padding="12,6"/>
@@ -630,7 +636,9 @@
  <TextBlock FontSize="16" FontWeight="SemiBold" Text="启动和停止"/>
  <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="「启动 Bangumi 全流程」使用当前账号，确认后会执行真实操作。切换页面或最小化时继续运行。关闭窗口会停止后台。「全部停止」会取消后续操作。已发送的请求请先核对平台和本机回执。"/>
  <TextBlock FontSize="16" FontWeight="SemiBold" Text="进度与历史数据"/>
- <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="逐集进度使用当前账号目录与本地资料。旧库、手动收件和快照工具保留在展开菜单里。离线演练使用独立的模拟投稿记录，不计入账号受理数。"/>
+ <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="打开「任务排查」先看逐集进度，再检查出片任务、原片或运行记录。「工具与文件」里可以手动收件、核对快照。「设置与维护」里可以设置目录和 AniCh 线路、检查旧库。「离线演练」使用独立的模拟记录，不计入账号受理数。"/>
+ <TextBlock FontSize="16" FontWeight="SemiBold" Text="快速找到页面"/>
+ <TextBlock Margin="0,6,0,16" TextWrapping="Wrap" Text="按 Ctrl+K 搜索功能，页脚「相关页面」会给出本页说明和常用去处。用标题旁的星标固定常用页面，按 Ctrl+1 到 Ctrl+6 打开。按 Alt+← 返回上一页。"/>
  <TextBlock FontSize="16" FontWeight="SemiBold" Text="本机资料库"/>
  <TextBox x:Name="ActualDatabasePath" IsReadOnly="True" TextWrapping="Wrap" Margin="0,6,0,10"/>
 </StackPanel></ScrollViewer></TabItem>

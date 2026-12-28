@@ -95,7 +95,8 @@ public sealed partial class CreatorWorkspace:UserControl {
         var open=Button("开放平台只读查询");
         account.FontSize=14;account.FontWeight=FontWeights.SemiBold;account.Foreground=CreatorVisual.Ink;
         account.Margin=new Thickness(7,2,11,2);
-        foreach(UIElement x in new UIElement[]{pagePicker,accountIcon,account,sign,sync,cancel,leave,newSeason,restoreMissing,open,more})header.Children.Add(x);
+        foreach(UIElement x in new UIElement[]{pagePicker,postShortcut,auditShortcut,accountIcon,account,sign,sync,cancel,
+            leave,newSeason,restoreMissing,open,more,pagePurpose})header.Children.Add(x);
         WireMissingSeason();
         newSeason.Click+=async(_,_)=>{
             if(slot!=null||controlling||CreatorProfile.Paused||client?.Directory==null){status.Text="请先停止自动投稿并完整同步。";return;}
@@ -163,6 +164,8 @@ public sealed partial class CreatorWorkspace:UserControl {
                 status.Text=message;
             });
         };
+        DockPanel.SetDock(postPages,Dock.Top);
+        root.Children.Add(postPages);
         root.Children.Add(new Grid{Children={tabs,inlineArea}});Content=root;
         ConfigureLayout(root,header,open,bottom,home);
         ConfigureContinuity();

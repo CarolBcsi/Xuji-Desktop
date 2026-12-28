@@ -37,7 +37,7 @@ public sealed partial class Store {
 
     internal CreatorQueueItem? TrafficItem(NativeReview row,CreatorDirectory directory,NativeAutoSlot grant){
         if(!row.Restricted||!row.CanEdit||row.Input?.Digest is not {Length:64}||row.Digest.Length!=64||
-           !File.Exists(row.Output)||!string.Equals(Path.GetDirectoryName(row.Output),NativeReviewMedia.OutputFolder(row.Uid),StringComparison.OrdinalIgnoreCase))
+           !File.Exists(row.Output)||!IsManagedRevisionFile(row,row.Output))
             return null;
         var show=Shows().SingleOrDefault(s=>s.Season==row.Collection.ToString());
         if(show==null||BangumiFor(show.Id) is not >0||ReviewBlocks().Any(h=>h.Show==show.Id&&(h.Episode==0||h.Episode==row.Episode)))return null;

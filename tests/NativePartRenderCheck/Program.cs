@@ -15,6 +15,7 @@ using var limit=new CancellationTokenSource(TimeSpan.FromMinutes(9));
 var ct=limit.Token;
 string ff=Path.GetFullPath(args[0]),probe=Path.Combine(Path.GetDirectoryName(ff)!,"ffprobe.exe");
 using var db=new Store(RuntimePaths.Database);
+db.UpsertLibraryShow("localshow","星港","星港",[],"100");
 db.ConfigureEncoder(ff);
 MediaLibraryPaths.Save(db,MediaLibraryPaths.ReadForEdit(),new(Folder("原片"),Folder("出片")));
 var engine=new MediaEngine(ff,probe);
@@ -80,15 +81,18 @@ var freshSource=Path.Combine(inputs,"《星港》第7集.mp4");
 File.Copy(raw,freshSource);
 var freshOutput=Path.Combine(Directory.CreateDirectory(Path.Combine(Folder("出片"),"星港")).FullName,"《星港》第7集.mp4");
 var freshEvidence=await LocalEpisodeRender.PrepareAsync(freshSource,freshOutput,ff,quick,null,ct,ct.ThrowIfCancellationRequested);
-var freshItem=new CreatorQueueItem(17,"100","local-show",7,"星港 第7话",freshOutput,"done","pending",
+var freshItem=new CreatorQueueItem(17,"100","localshow",7,"星港 第7话",freshOutput,"done","pending",
     false,false,false,false,null,true);
-var localEntry=new LocalQueueEntry(new("local-show",7,freshSource,new FileInfo(freshSource).Length,
+var localEntry=new LocalQueueEntry(new("localshow",7,freshSource,new FileInfo(freshSource).Length,
     new FileInfo(freshSource).LastWriteTimeUtc),100,1,100,"星港",freshOutput,freshItem.Title,"本地","简中");
-var freshProof=new CreatorFreshProof(RuntimePaths.Database,"local-show",100,1,0,0,freshEvidence.OutputHash,freshItem,"简中")
+var freshProof=new CreatorFreshProof(RuntimePaths.Database,"localshow",100,1,0,0,freshEvidence.OutputHash,freshItem,"简中")
     {Local=localEntry};
 freshItem=freshItem with{Fresh=freshProof};
 var freshParts=await NativePartRender.RenderFreshAsync(RuntimePaths.Database,991,freshItem,
     new EpisodeSplit(1,AutoTailKind.Quick){NoTail=true},null,ct,ct.ThrowIfCancellationRequested);
+var official=Path.Combine(Folder("出片"),"星港","投稿修订","991","第7集分P");
+Check(freshParts.All(p=>Path.GetDirectoryName(Path.GetDirectoryName(p.File))==official),
+    "预制分 P 全组从工作区进入对应番剧的正式成片目录");
 int freshFrames=(await Task.WhenAll(freshParts.Select(p=>Frames(p.File)))).Sum();
 Check(freshProof.Matches(freshItem)&&freshParts.Length==3&&freshParts.Select(p=>p.Number).SequenceEqual([1,2,3])&&
     freshFrames==2881&&freshParts.All(p=>MediaEngine.Hash(p.File)==p.Sha256),
@@ -97,6 +101,8 @@ int calls=0;
 void Guard(){ct.ThrowIfCancellationRequested();calls++;}
 var progress=new Reporter(s=>{if(s.Contains("原片 ")||s.Contains("兼容"))Console.WriteLine(s);});
 var parts=await NativePartRender.RenderAsync(RuntimePaths.Database,row,raw,digest,new(1,AutoTailKind.Quick),progress,ct,Guard);
+Check(parts.All(p=>Path.GetDirectoryName(Path.GetDirectoryName(p.File))==official),
+    "同稿全量换 P 与预制使用同一番剧目录");
 Check(parts.Length==3&&parts.Select(p=>p.Number).SequenceEqual([1,2,3])&&calls>=7,"一分钟分 P 且保留仅一帧的末段");
 Check(parts[0].Start==0&&parts[1].Start==60&&parts[2].Start==120&&
     parts.Zip(parts.Skip(1)).All(x=>x.First.Start+x.First.Duration==x.Second.Start)&&
@@ -119,10 +125,13 @@ foreach(var part in parts){
 Check(total==2881,"三段减去片尾后与正片逐帧总数一致");
 foreach(var (kind,hz) in new[]{(AutoTailKind.First,1400),(AutoTailKind.Second,1600)}){
     var shortInput=kind==AutoTailKind.First?second:first;
-    var fresh=row with{Aid=0,Bvid="",Input=new(shortInput,0,0,MediaEngine.Hash(shortInput))};
+    var fresh=row with{Aid=0,Bvid="",Collection=kind==AutoTailKind.First?101:100,
+        Input=new(shortInput,0,0,MediaEngine.Hash(shortInput))};
     var single=await NativePartRender.RenderAsync(RuntimePaths.Database,fresh,shortInput,MediaEngine.Hash(shortInput),
         new(120,kind),null,ct,Guard);
     Check(single.Length==1&&Near(await Tone(single[0].File,1.2),hz,25),"120 分钟并保留短片 "+kind);
+    if(fresh.Collection==101)Check(Path.GetDirectoryName(Path.GetDirectoryName(single[0].File))==
+        Path.Combine(Folder("出片"),"手动投稿","账号991","合集101","第7集分P"),"独立手动分 P 可在未绑定番剧时使用");
 }
 var work=NativeReviewMedia.OutputFolder(row.Uid);
 var previous=Directory.GetDirectories(work).Order().ToArray();

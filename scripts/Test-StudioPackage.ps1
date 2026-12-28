@@ -43,6 +43,15 @@ if([version](($version -split '[+-]',2)[0]) -ge [version]'0.56.38'){
     if((Get-FileHash -LiteralPath (Join-Path $mosaic 'model.onnx') -Algorithm SHA256).Hash -ne $modelSha){
         throw 'Mosaic model digest mismatch'
     }
+    if([version](($version -split '[+-]',2)[0]) -ge [version]'0.56.39'){
+        $secondary=Join-Path $mosaic '640m.onnx'
+        $license=Join-Path $mosaic 'NudeNet-LICENSE.txt'
+        if((Get-FileHash -LiteralPath $secondary -Algorithm SHA256).Hash -ne '04FE3D77980780C1F8297DC6D7F942FD5B3ABE6942A188F742A85241E4F634EB' -or
+           (Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash -ne '8486A10C4393CEE1C25392769DDD3B2D6C242D6EC7928E1414EFFF7DFB2F07EF'){
+            throw 'Secondary detector or license digest mismatch'
+        }
+        "PASS secondary detector and license verified"
+    }
     "PASS Mosaic $version runtime, licenses and pinned model verified"
 }
 "PASS Studio seed verified, Desktop and Worker $version match, self-contained runtimes and resources present"

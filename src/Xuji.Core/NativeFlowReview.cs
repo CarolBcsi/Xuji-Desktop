@@ -62,7 +62,7 @@ public sealed partial class Store {
             if(!AutomaticReview(row,directory)){Skip("当前稿件状态、身份或合集归属已变化，等待定点回读。");continue;}
             if(row.Output==""){Skip($"待出片 · {(row.SeriesRound!=null?row.Summary:row.Action)}");continue;}
             if(row.Digest.Length!=64||row.Input?.Digest is not {Length:64}||
-               row.Split==null&&!string.Equals(Path.GetDirectoryName(row.Output),NativeReviewMedia.OutputFolder(user),StringComparison.OrdinalIgnoreCase)||
+               row.Split==null&&!IsManagedRevisionFile(row,row.Output)||
                !File.Exists(row.Output)||!File.Exists(row.Input.File)){Skip("缺少本集成片、原片或对应指纹。");continue;}
             EpisodePart[]? parts;
             try{parts=ReviewParts(row);}catch(InvalidDataException){Skip("分 P 成片凭据不完整。");continue;}

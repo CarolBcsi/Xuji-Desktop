@@ -367,8 +367,17 @@ public sealed partial class Store {
                     current=current with{PreviouslyPublic=true};
                 if(!current.Passed&&!current.RestoredRemoval&&current.BeforeRestart?.HadPublicReceipt!=true&&
                    !(current.SeriesRound!=null&&current.PreviouslyPublic)&&
-                   p.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核")
-                    current=current.Observe(0,"已有公开回执");
+                   p.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核"){
+                    // Membership proves prior publication, not a fresh approval.
+                    // Do not erase a completed repair between two observations
+                    // of the same returned draft. The actual read still follows.
+                    if(current is {Action:NativeReview.Repair,HadPublicReceipt:true,Edit:null,Split:null,
+                            Output.Length:>0,Digest.Length:64,Input.Digest.Length:64}&&
+                       videos.TryGetValue(p.Aid,out var priorRead)&&priorRead.State is -2 or -4&&
+                       priorRead.Title==p.Title&&priorRead.Bvid==p.Bvid&&current.Observe(priorRead.State,priorRead.Reason)==current)
+                        current=current with{Passed=true};
+                    else current=current.Observe(0,"已有公开回执");
+                }
                 if(videos.TryGetValue(p.Aid,out var v)&&v.Title==p.Title&&v.Bvid==p.Bvid){
                     var previous=current;
                     current=current.Observe(v.State,v.Reason);
@@ -461,7 +470,8 @@ public sealed partial class Store {
         WriteReview(prior with{Action=NativeReview.Second,Output="",Digest="",Input=null});
         return true;
     });
-    internal void SaveRevision(NativeReview prior,CutResult file,string? sourceDigest=null,string? caption=null)=>Atomic(()=>{
+    internal void SaveRevision(NativeReview prior,CutResult file,string? sourceDigest=null,string? caption=null,
+        RevisionRecipe? recipe=null,string? stagedOutput=null)=>Atomic(()=>{
         // Rendering can take several minutes while the focused receipt watcher
         // refreshes the same post.  The object captured at render start is then
         // stale even though the AID and post identity are still valid.  Binding
@@ -483,6 +493,8 @@ public sealed partial class Store {
         }
         if(ProgrammeAdGuard.NoSubtitles(caption))throw new InvalidDataException("明确无字幕的正片不能关联投稿。");
         caption=ProgrammeAdGuard.ScreenCaption(sourceDigest)??caption;
+        if(stagedOutput!=null)ArchiveRevisionBoundary(current,file,stagedOutput,recipe==null);
+        if(recipe!=null)RememberRevisionRender(current,post,file,recipe);
         WriteReview(current with{Output=file.Output,Digest=file.Sha256,OutputCaption=caption is "简中" or "繁中" or "简繁"?caption:null,
             Input=file.Source is {} path?new(path,file.SourceWidth,file.SourceHeight,sourceDigest):null});
         return true;

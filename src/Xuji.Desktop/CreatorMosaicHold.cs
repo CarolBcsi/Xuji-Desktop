@@ -40,12 +40,17 @@ public sealed partial class CreatorWorkspace {
     CancellationTokenSource? mosaicStop;
     MosaicKey? lastMosaic;
     string mosaicMessage="";
+    CancellationTokenSource? reviewStop;
 
     FrameworkElement MosaicPanel(){
         mosaicHold.Click+=async(_,_)=>await MosaicPostingHold(false);
         redoMosaic.Click+=async(_,_)=>await MosaicPostingHold(true);
         cancelMosaic.Click+=(_,_)=>{mosaicStop?.Cancel();cancelMosaic.IsEnabled=false;};
         IdentityChanged+=owner=>{
+            if(owner?.Uid!=holdUid||closed){
+                reviewStop?.Cancel();
+                reviewWindow?.Close();
+            }
             if(owner?.Uid==lastMosaic?.Uid&&!closed)return;
             mosaicStop?.Cancel();
             mosaicStatus.Text=mosaicMessage="";
@@ -67,18 +72,18 @@ public sealed partial class CreatorWorkspace {
     }
 
     void UpdateMosaicControls(PostingHold? item,bool asking){
-        var key=CurrentMosaic(item);
+        var key=SavedKey(item);
         var copy=key is {} episode?mosaicCopies.GetValueOrDefault(episode):null;
         bool ready=copy!=null;
         bool busy=mosaicStop!=null;
         mosaicHold.Visibility=!asking&&item is {Episode:>0,RequiresManualCheck:true}?Visibility.Visible:Visibility.Collapsed;
-        mosaicHold.IsEnabled=key!=null&&!holdBusy&&!busy;
+        mosaicHold.IsEnabled=(ready||CurrentMosaic(item)!=null)&&!holdBusy&&reviewStop==null&&(!busy||ready);
         mosaicHold.Content=ready?"复核打码副本":"一键打码";
         mosaicHold.ToolTip=ready?"重新预览本集副本。替换原片须先核对目录和停投状态。":
             "本机检查整集，生成独立副本。确认后可按原分段方案恢复本集，其他稿件继续上传。";
         cancelMosaic.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
         cancelMosaic.IsEnabled=mosaicStop is {IsCancellationRequested:false};
-        redoMosaic.Visibility=ready&&!busy&&!holdBusy&&!asking?Visibility.Visible:Visibility.Collapsed;
+        redoMosaic.Visibility=ready&&CurrentMosaic(item)!=null&&reviewStop==null&&!busy&&!holdBusy&&!asking?Visibility.Visible:Visibility.Collapsed;
         bool mine=lastMosaic?.Uid==holdUid&&holdUid>0;
         mosaicStatus.Text=mine&&(busy||item==null||key==lastMosaic)&&mosaicMessage.Length>0?mosaicMessage:
             copy!=null?HoldName(item!)+" · 副本已保留，可重新复核。 "+copy.File:"";
@@ -86,23 +91,34 @@ public sealed partial class CreatorWorkspace {
     }
 
     async Task MosaicPostingHold(bool regenerate,PostingHold? automatic=null){
+        if(automatic==null&&!regenerate&&holdTable.SelectedItem is PostingHold row&&
+           SavedKey(row) is {} selectedKey&&mosaicCopies.TryGetValue(selectedKey,out var ready)){
+            OpenMosaicReview();
+            await ReviewSavedMosaic(row,selectedKey,ready);
+            return;
+        }
         if(holdBusy||pendingHold!=null||mosaicStop!=null||(automatic??holdTable.SelectedItem) is not PostingHold item||
            CurrentMosaic(item) is not {} key||client?.ObservedDirectory is not {} directory)return;
         var permit=automatic==null?null:slot;
         var label=HoldName(item);
         lastMosaic=key;
-        if(regenerate)mosaicCopies.Remove(key);
         using var stop=new CancellationTokenSource();
         mosaicStop=stop;
         var token=stop.Token;
         if(automatic==null){inspectedHold=null;holdResult="";}
         UpdatePostingHoldControls();
+        RefreshMosaicList();
         void Report(string message){
-            if(!closed&&client?.Account?.Uid==key.Uid)mosaicStatus.Text=mosaicMessage=label+" · "+message;
+            if(!closed&&client?.Account?.Uid==key.Uid){
+                mosaicStatus.Text=mosaicMessage=label+" · "+message;
+                mosaicNotes[key]=message;
+                if(progressLabel!=null&&progressKey==key)progressLabel.Text=message;
+            }
         }
-        bool Selected()=>CurrentMosaic(holdTable.SelectedItem as PostingHold)==key;
+
         try{
-            if(!mosaicCopies.TryGetValue(key,out var copy)){
+            if(!mosaicCopies.TryGetValue(key,out var copy)||regenerate){
+                var options=ActiveMosaicOptions();
                 Report("核对本集原片与退回回执…");
                 var progress=new Progress<string>(message=>{
                     if(ReferenceEquals(mosaicStop,stop)&&!token.IsCancellationRequested)Report(message);
@@ -112,11 +128,11 @@ public sealed partial class CreatorWorkspace {
                 copy=await Task.Run(async ()=>{
                     (string File,string Ffmpeg) input;
                     using(var db=new Store(RuntimePaths.Database)){
-                        if(automatic!=null&&(permit==null||permit!=slot||!permit.CoversMosaic(db,key.Uid,item)))
+                        if(automatic!=null&&!regenerate&&(permit==null||permit!=slot||!permit.CoversMosaic(db,key.Uid,item)))
                             throw new InvalidDataException("本集暂未获得当前流程授权。");
                         input=db.MosaicInput(key.Uid,item,directory,token);
                     }
-                    var result=await AnimeMosaic.PrepareAsync(input.File,input.Ffmpeg,item,regenerate,progress,token);
+                    var result=await AnimeMosaic.PrepareAsync(input.File,input.Ffmpeg,item,regenerate,progress,token,options);
                     if(!string.IsNullOrWhiteSpace(result.File)&&result.Source!=input.File)
                         throw new InvalidDataException("打码副本与本集原片不符。");
                     return result;
@@ -128,76 +144,16 @@ public sealed partial class CreatorWorkspace {
                     return;
                 }
             }
-            if(!Path.IsPathFullyQualified(copy.File)||!Path.GetExtension(copy.File).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||
-               Path.GetFullPath(copy.File).Equals(Path.GetFullPath(copy.Source),StringComparison.OrdinalIgnoreCase)||
-               string.Equals(copy.SourceHash,copy.ResultHash,StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("未核实打码副本与所选单集的对应关系。");
-            MediaEngine.RejectLinks(copy.File);
-            Report("正在核对打码副本…");
-            SeriesUiContext context;
-            PostingHold current;
-            NativeAutoSlot? grant=null;
-            using(var pin=new FileStream(copy.File,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true)){
-                await VerifyMosaic(pin,copy,token);
-                token.ThrowIfCancellationRequested();
-                mosaicCopies[key]=copy;
-                Report("副本已保留。选中本集可复核，原片未替换。 "+copy.File);
-                if(automatic!=null)return;
-                if(!Selected()||!mosaicHold.IsVisible||holdBusy||pendingHold!=null||holdTable.SelectedItem is not PostingHold selected||
-                   client is not {Account:{} active,ObservedDirectory:{} snapshot})return;
-                current=selected;
-                context=new(active,snapshot);
-                if(slot is {Continuous:true} live&&current is {SeriesEnabled:true,Policy:not null,Review.SeriesRound:not null}
-                    &&live.HasCollection(current.Collection)&&!CreatorProfile.Paused&&!VerificationPending)
-                    grant=live;
-                string block=HoldBlock();
-                if(grant!=null)block="";
-                cancelMosaic.Content="关闭复核";
-                if(!await ConfirmMosaic(current,copy,block,grant!=null,token)||block.Length!=0)return;
-            }
             token.ThrowIfCancellationRequested();
-            if(grant!=null){
-                if(!Selected()||holdTable.SelectedItem is not PostingHold again||again!=current||
-                   !ReferenceEquals(client?.Account,context.Owner)||client?.ObservedDirectory is not {} latest||
-                   holdBusy||pendingHold!=null||VerificationPending||slot!=grant)
-                    throw new InvalidDataException("本集退回记录、账号或投稿授权已变化，请重新复核。");
-                string backup="";
-                cancelMosaic.Content="取消核对";
-                Report("正在备份、核对并恢复本集分 P…");
-                try{
-                    await Task.Run(async ()=>{
-                        void Check(){
-                            if(closed||slot!=grant||!ReferenceEquals(client?.Account,context.Owner)||
-                               !ReferenceEquals(client?.ObservedDirectory,latest)||CreatorProfile.Paused||VerificationPending)
-                                throw new InvalidDataException("工作台或目录已变化，请重新同步并核对。");
-                        }
-                        using var db=new Store(RuntimePaths.Database);
-                        await db.ResumeMosaicInFlow(key.Uid,current,latest,grant,copy,path=>backup=path,Check,token);
-                    },token);
-                }catch(Exception ex)when(ex is not OutOfMemoryException){
-                    Report((ex is OperationCanceledException?"已取消核对。":ex.Message)+
-                        (backup==""?" 原片未替换。":" 已替换原片，备份  "+backup)+" 本集未恢复。");
-                    return;
-                }finally{if(backup!="")mosaicCopies.Remove(key);}
-                Report("已恢复本集分 P，等待自动排片和原稿权限复核。原片备份  "+backup);
-                if(!closed&&client?.Account?.Uid==key.Uid){
-                    status.Text=mosaicMessage;
-                    renderReady=true;
-                    using var db=new Store(RuntimePaths.Database);
-                    UpdateReviews(db,key.Uid);
-                }
-                return;
-            }
-            if(!Selected()||!ReferenceEquals(holdTable.SelectedItem,current)||!ReferenceEquals(client?.Account,context.Owner)||
-               !ReferenceEquals(client?.ObservedDirectory,context.Directory)||HoldBlock().Length!=0||holdBusy||pendingHold!=null)
-                throw new InvalidDataException("账号、目录或任务状态已变化。请重新选择本集并复核副本。");
-            mosaicStop=null;
-            await ApplyMosaic(current,key,context,copy);
+            mosaicCopies[key]=copy;
+            Report("已完成，打开“打码审阅”查看。原片未替换。");
+            if(automatic==null)await ReviewSavedMosaic(item,key,copy);
         }catch(OperationCanceledException){mosaicAttempts[key]=DateTimeOffset.MaxValue;Report("打码已取消。本集仍停投。");}
         catch(Exception ex)when(ex is not OutOfMemoryException){Report(ex.Message+" 本集仍停投。");}
         finally{
             mosaicStop=null;
             cancelMosaic.Content="取消打码";
+            RefreshMosaicList();
             UpdatePostingHoldControls();
             ScheduleMosaic();
         }
@@ -266,64 +222,91 @@ public sealed partial class CreatorWorkspace {
         }
     }
 
-    async Task<bool> ConfirmMosaic(PostingHold item,AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct){
-        var dialog=new Window{
-            Title="复核打码副本",Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,
-            Width=580,Height=405,MinWidth=370,MinHeight=260,ShowInTaskbar=false
-        };
-        CreatorVisual.WindowStyle(dialog);
-        var preview=HoldAction("PreviewMosaic","预览打码副本");
-        var apply=HoldAction("ApplyMosaic",rejoin?"备份换片并恢复分 P":"备份并替换原片");
-        var cancel=HoldAction("KeepMosaicHold","保留副本，暂不替换");
-        var checkedCopy=new CheckBox{Name="ReviewedMosaic",IsEnabled=false,Margin=new(0,12,0,0),
-            Content=CreatorVisual.Text("我已看过打码副本，确认需要遮挡的片段都已处理。",CreatorVisual.Ink)};
-        var notice=CreatorVisual.Text("自动识别可能漏掉或遮错画面。请检查整集，特别是被退回的片段。",CreatorVisual.Danger);
-        var details=new StackPanel{Children={
-            CreatorVisual.Heading("\uE8B2",HoldName(item)),
-            CreatorVisual.Text($"{item.ReviewResult}  ·  av{item.Aid}  ·  {copy.Regions} 个区域",CreatorVisual.Ink,14,true),
-            CreatorVisual.Text(copy.Summary),
-            new TextBox{Text=copy.File,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Margin=new(0,8,0,8),
-                ToolTip="本次生成的打码副本路径，可复制"},
-            notice,checkedCopy,
-            CreatorVisual.Text(rejoin?"确认后备份原片并核对新素材。本集按原分段方案回到正在运行的分 P 队列，优先核对原稿换源权限。":
-                block.Length==0?"确认替换会单独备份原片并核对新素材。本集继续停投，需另行确认恢复。":
-                block+" 副本已保留。空闲后重新同步，选中本集点击“复核打码副本”再确认替换。")
-        }};
-        var actions=new WrapPanel{Margin=new(0,12,0,0),Children={preview,cancel,apply}};
-        DockPanel.SetDock(actions,Dock.Bottom);
-        dialog.Content=new DockPanel{Margin=new(14),Children={actions,CreatorVisual.Card(new ScrollViewer{
-            Content=details,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto})}};
-        CreatorVisual.SetAction(preview,true);
-        var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool confirmed=false;
-        apply.IsEnabled=false;
-        cancel.Click+=(_,_)=>dialog.Close();
-        dialog.PreviewKeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Escape)dialog.Close();};
-        dialog.Closed+=(_,_)=>result.TrySetResult(confirmed);
-        if(block.Length!=0)checkedCopy.Visibility=apply.Visibility=Visibility.Collapsed;
-        preview.Click+=(_,_)=>{
-            checkedCopy.IsChecked=false;
-            checkedCopy.IsEnabled=false;
-            try{
-                ct.ThrowIfCancellationRequested();
-                using var player=Process.Start(new ProcessStartInfo(copy.File){UseShellExecute=true});
-                checkedCopy.IsEnabled=block.Length==0;
-                notice.Text=block.Length==0?"请检查整集。确认遮挡完整后关闭播放器，再勾选下方确认项。":
-                    "自动识别可能漏掉或遮错画面。请核对整集。本集仍停投。";
-            }catch(Exception ex)when(ex is not OutOfMemoryException){
-                notice.Text="无法打开打码副本，请检查默认播放器。未替换原片。";
+    async Task ReviewSavedMosaic(PostingHold current,MosaicKey key,AnimeMosaicResult copy){
+        if(reviewStop!=null||closed||holdBusy||client?.Account is not {} active||active.Uid!=key.Uid||
+           !holdRows.Contains(current)||mosaicCopies.GetValueOrDefault(key)!=copy)return;
+        using var stop=new CancellationTokenSource();
+        reviewStop=stop;
+        var token=stop.Token;
+        void Report(string message){
+            if(closed||client?.Account?.Uid!=key.Uid)return;
+            reviewNotice.Text=HoldName(current)+" · "+message;
+            mosaicNotes[key]=message;
+        }
+        try{
+            RefreshMosaicList();
+            Report("正在核对打码副本…");
+            if(!Path.IsPathFullyQualified(copy.File)||!Path.GetExtension(copy.File).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||
+               string.Equals(copy.SourceHash,copy.ResultHash,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("打码副本信息不完整。");
+            MediaEngine.RejectLinks(copy.File);
+            NativeAutoSlot? grant=null;
+            var snapshot=client.ObservedDirectory;
+            using(var pin=new FileStream(copy.File,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true)){
+                await VerifyMosaic(pin,copy,token);
+                token.ThrowIfCancellationRequested();
+                if(!holdRows.Contains(current)||client?.Account?.Uid!=key.Uid)return;
+                if(slot is {Continuous:true} live&&current is {SeriesEnabled:true,Policy:not null,Review.SeriesRound:not null}
+                    &&live.HasCollection(current.Collection)&&!CreatorProfile.Paused&&!VerificationPending)
+                    grant=live;
+                string block=grant!=null?"":HoldBlock();
+                var feedback=await Task.Run(()=>MosaicFeedback(current),token);
+                token.ThrowIfCancellationRequested();
+                Report("审阅中。请检查整集和平台标记片段。");
+                if(!await MosaicPlayer.ReviewAsync(reviewWindow??Window.GetWindow(this),HoldName(current),
+                    feedback,copy,block,grant!=null,token)||block.Length!=0){
+                    Report("已保留副本，本集仍停投。");return;
+                }
             }
-        };
-        checkedCopy.Checked+=(_,_)=>apply.IsEnabled=checkedCopy.IsEnabled;
-        checkedCopy.Unchecked+=(_,_)=>apply.IsEnabled=false;
-        apply.Click+=(_,_)=>{
-            if(block.Length!=0||checkedCopy is not {IsEnabled:true,IsChecked:true}||ct.IsCancellationRequested)return;
-            confirmed=true;
-            dialog.Close();
-        };
-        using var registration=ct.Register(()=>dialog.Dispatcher.InvokeAsync(()=>{if(dialog.IsVisible)dialog.Close();}));
-        ct.ThrowIfCancellationRequested();
-        dialog.Show();
-        return await result.Task;
+            token.ThrowIfCancellationRequested();
+            if(grant!=null&&client?.ObservedDirectory==null){
+                Report("正在等账号目录同步完成，再核对本集。");
+                for(int i=0;i<180&&client?.ObservedDirectory==null&&slot==grant&&!closed;i++)await Task.Delay(1000,token);
+            }
+            if(client?.Account?.Uid!=key.Uid||client.ObservedDirectory is not {} now||!holdRows.Contains(current))
+                throw new InvalidDataException("目录或退回信息已变化，请刷新后重试。");
+            var context=new SeriesUiContext(client.Account,now);
+            if(grant!=null){
+                if(!holdRows.Contains(current)||
+                   !ReferenceEquals(client?.Account,context.Owner)||client?.ObservedDirectory is not {} latest||
+                   holdBusy||pendingHold!=null||VerificationPending||slot!=grant)
+                    throw new InvalidDataException("本集退回记录、账号或投稿授权已变化，请重新复核。");
+                string backup="";
+                Report("正在备份、核对并恢复本集分 P…");
+                try{
+                    await Task.Run(async ()=>{
+                        void Check(){
+                            if(closed||slot!=grant||!ReferenceEquals(client?.Account,context.Owner)||
+                               !ReferenceEquals(client?.ObservedDirectory,latest)||CreatorProfile.Paused||VerificationPending)
+                                throw new InvalidDataException("工作台或目录已变化，请重新同步并核对。");
+                        }
+                        using var db=new Store(RuntimePaths.Database);
+                        await db.ResumeMosaicInFlow(key.Uid,current,latest,grant,copy,path=>backup=path,Check,token);
+                    },token);
+                }catch(Exception ex)when(ex is not OutOfMemoryException){
+                    Report((ex is OperationCanceledException?"已取消核对。":ex.Message)+
+                        (backup==""?" 原片未替换。":" 已替换原片，备份  "+backup)+" 本集未恢复。");
+                    return;
+                }finally{if(backup!="")mosaicCopies.Remove(key);}
+                Report("已恢复本集分 P，等待自动排片和原稿权限复核。原片备份  "+backup);
+                if(!closed&&client?.Account?.Uid==key.Uid){
+                    status.Text=reviewNotice.Text;
+                    renderReady=true;
+                    using var db=new Store(RuntimePaths.Database);
+                    UpdateReviews(db,key.Uid);
+                }
+                return;
+            }
+
+            if(!ReferenceEquals(now,snapshot)||HoldBlock().Length!=0||holdBusy||pendingHold!=null)
+                throw new InvalidDataException("账号、目录或任务状态已变化，请重新核对。");
+            reviewWindow?.Close();
+            SelectHeldEpisode(current);
+            if(holdTable.SelectedItem is not PostingHold selected||selected!=current)
+                throw new InvalidDataException("请选择当前停投集。");
+            await ApplyMosaic(selected,key,context,copy);
+        }catch(OperationCanceledException){Report("审阅已取消。");}
+        catch(Exception ex)when(ex is not OutOfMemoryException){Report(ex.Message);}
+        finally{reviewStop=null;RefreshMosaicList();UpdatePostingHoldControls();}
     }
 }

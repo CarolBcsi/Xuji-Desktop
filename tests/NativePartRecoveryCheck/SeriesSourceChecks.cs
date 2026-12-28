@@ -245,9 +245,22 @@ internal static class SeriesSourceChecks {
                 var directory=Read();
                 check(isolated.ReviewCandidates(uid,isolated.ReviewScope(uid,scope,directory,false)).SequenceEqual([revision]),
                     label+" · 仅一份可执行的原稿修订");
-                // The input, digest and single-episode recipe are identical.
-                // Reuse the isolated 12-part render, with all normal save checks.
-                isolated.SavePartRevision(revision,rendered,digest,managed.Parts!);
+                // This branch predates the render. Its own database must
+                // explicitly register and verify the isolated 12-part output.
+                await Refuse(()=>{
+                    isolated.SavePartRevision(revision,rendered,digest,managed.Parts!);
+                    return Task.CompletedTask;
+                },label+" · 拒绝借用其他资料库的正式组");
+                string stage=Directory.CreateDirectory(Path.Combine(NativeReviewMedia.OutputFolder(uid),
+                    $"{post.Aid}-分P-{Guid.NewGuid():N}")).FullName;
+                var staged=managed.Parts!.Select(p=>{
+                    var target=Path.Combine(stage,$"P{p.Number:D3}.mp4");
+                    File.Copy(p.File,target,false);
+                    return p with{File=target};
+                }).ToArray();
+                var registered=await isolated.PublishParts(isolated.PartDestination(uid,post.Collection,post.Episode),
+                    stage,staged,raw,digest,single,ct.ThrowIfCancellationRequested,ct);
+                isolated.SavePartRevision(revision,rendered with{Output=registered[0].File},digest,registered);
                 var queued=isolated.ManagedRevision(uid,scope,directory)??throw new Exception(label+" 未进入分 P 队列");
                 var fork=Path.Combine(root,label+"明确不能编辑.db");
                 using(var from=new SqliteConnection("Data Source="+path))

@@ -38,6 +38,20 @@ if((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne $modelSha){
 }
 if(!(Test-Path -LiteralPath $cache)){[IO.File]::Copy($model,$cache,$false)}
 
+# Keep both model weights and the runtime on the media/tool drive.
+$extras=@(
+    @("640m.onnx","https://api.github.com/repos/notAI-tech/NudeNet/releases/assets/176832019","04FE3D77980780C1F8297DC6D7F942FD5B3ABE6942A188F742A85241E4F634EB"),
+    @("NudeNet-LICENSE.txt","https://raw.githubusercontent.com/notAI-tech/NudeNet/v3/LICENSE","8486A10C4393CEE1C25392769DDD3B2D6C242D6EC7928E1414EFFF7DFB2F07EF")
+)
+foreach($extra in $extras){
+    $from=Join-Path $tools $extra[0]
+    $to=Join-Path $target $extra[0]
+    if(Test-Path -LiteralPath $from){Copy-Item -LiteralPath $from -Destination $to}
+    else{Invoke-WebRequest -UseBasicParsing -Headers @{Accept='application/octet-stream'} -Uri $extra[1] -OutFile $to -TimeoutSec 300}
+    if((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $extra[2]){throw "Unexpected digest for $($extra[0])"}
+    if(!(Test-Path -LiteralPath $from)){[IO.File]::Copy($to,$from,$false)}
+}
+
 # Copy only the x64 DirectML runtime, excluding debug layers and their symbols.
 $flags=@('-c','Release','-r','win-x64','--self-contained','true','--no-restore',"-p:Version=$Version",
     "-p:RestorePackagesPath=$packages",

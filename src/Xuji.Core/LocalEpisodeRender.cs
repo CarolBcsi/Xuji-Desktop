@@ -60,8 +60,13 @@ internal static class LocalEpisodeRender {
         HistoricalTrafficProof? traffic=null){
         int number=Episode(folders.Download,source,true,out _);
         var root=traffic?.Folder(folders.Output)??folders.Output;
-        if(Episode(root,output,false,out var title)!=number)
-            throw new InvalidDataException("原片和成片集号不一致。");
+        string title;
+        if(traffic==null){
+            if(Episode(root,output,false,out title)!=number)
+                throw new InvalidDataException("原片和成片集号不一致。");
+        }else if(LocalEpisodeIndex.Episode(output,out title)!=number||
+            traffic.OutputPath(folders.Output,title,number)!=output)
+            throw new InvalidDataException("历史限流成片与本集目录不匹配。");
         string path=Path.Combine(root,".序集工作区","本地排片",title,$"E{number:D3}.json");
         MediaEngine.RejectLinks(path);
         return(path,number,title);

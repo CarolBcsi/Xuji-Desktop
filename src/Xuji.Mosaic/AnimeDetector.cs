@@ -5,11 +5,12 @@ namespace Xuji.Mosaic;
 // The caller supplies an already padded, tightly packed RGB24 frame. All
 // returned rectangles remain in that frame's coordinates (exclusive end).
 internal sealed class AnimeDetector : IDisposable {
-    const int Side=640, Pixels=Side*Side, Anchors=8400, Channels=7;
-    const float Threshold=0.20f, Overlap=0.45f;
+    const int Side=640, Pixels=Side*Side, Anchors=8400;
+    const float Overlap=0.45f;
     static readonly string[] Inputs=["images"],Outputs=["output0"];
     readonly float[] input=new float[3*Pixels];
-    readonly float[] output=new float[Channels*Anchors];
+    readonly float[] output;
+    readonly bool secondary;
     readonly object gate=new();
     readonly InferenceSession session;
     readonly RunOptions options=new();
@@ -17,12 +18,15 @@ internal sealed class AnimeDetector : IDisposable {
     bool disposed;
     internal string Device {get;}
 
-    internal AnimeDetector(string modelPath,bool useGpu){
+    internal AnimeDetector(string modelPath,bool useGpu,bool secondary=false){
         try{
+            if(!File.Exists(modelPath))throw new InvalidDataException("找不到本地检测模型，请修复安装。");
+            this.secondary=secondary;
+            output=new float[(secondary?22:7)*Anchors];
             inputTensors[0]=OrtValue.CreateTensorValueFromMemory(input,[1,3,Side,Side]);
             // Prebinding enforces the output shape even for a dynamic ONNX
             // graph. An incompatible orientation fails in Run before parsing.
-            outputTensors[0]=OrtValue.CreateTensorValueFromMemory(output,[1,Channels,Anchors]);
+            outputTensors[0]=OrtValue.CreateTensorValueFromMemory(output,[1,output.Length/Anchors,Anchors]);
             if(useGpu){
                 try{
                     session=Open(modelPath,true);
@@ -52,7 +56,7 @@ internal sealed class AnimeDetector : IDisposable {
         var candidate=new InferenceSession(path,settings);
         try{
             Validate(candidate.InputMetadata,Inputs[0],[1,3,Side,Side]);
-            Validate(candidate.OutputMetadata,Outputs[0],[1,Channels,Anchors]);
+            Validate(candidate.OutputMetadata,Outputs[0],[1,output.Length/Anchors,Anchors]);
             _=Run(candidate);
             return candidate;
         }catch{
@@ -92,25 +96,31 @@ internal sealed class AnimeDetector : IDisposable {
         // for an empty frame. A zeroed result or a normalized-coordinate model
         // would otherwise silently mask only the upper-left pixel, if any.
         for(int i=0;i<Anchors;i++)
-            if(output[i]>1f&&output[i+Anchors]>1f)return Decode(output);
+            if(output[i]>1f&&output[i+Anchors]>1f)return Decode(output,secondary);
         throw new InvalidDataException("检测模型未返回有效的像素坐标。");
     }
 
-    // YOLOv8: [cx, cy, w, h, score0, score1, score2], no objectness channel.
-    internal static List<(int X,int Y,int W,int H,float Score)> Decode(ReadOnlySpan<float> values){
-        if(values.Length!=Channels*Anchors)throw new InvalidDataException("动漫打码模型输出不完整。");
+    // YOLOv8: cx, cy, w, h followed by the class scores (no objectness).
+    internal static List<(int X,int Y,int W,int H,float Score)> Decode(ReadOnlySpan<float> values,bool secondary=false){
+        int classes=secondary?18:3;
+        if(values.Length!=(classes+4)*Anchors)throw new InvalidDataException("动漫打码模型输出不完整。");
         var boxes=new List<(int X,int Y,int W,int H,float Score)>();
         for(int i=0;i<Anchors;i++){
             float cx=values[i],cy=values[i+Anchors],w=values[i+2*Anchors],h=values[i+3*Anchors];
-            float a=values[i+4*Anchors],b=values[i+5*Anchors],c=values[i+6*Anchors];
+            float score=0;
+            for(int label=0;label<classes;label++){
+                float confidence=values[i+(label+4)*Anchors];
+                if(!(confidence>=0&&confidence<=1))throw new InvalidDataException("检测置信度超出模型范围。");
+                // NudeNet v3 exposed buttocks, female breast, female genitalia,
+                // anus and male genitalia only. Ignore faces and covered areas.
+                if(!secondary||label is 2 or 3 or 4 or 6 or 14)score=Math.Max(score,confidence);
+            }
             // Low-confidence anchors can extend past an edge. Check before
             // clipping, including NaN/Infinity and every class separately.
-            if(!(a>=0&&a<=1&&b>=0&&b<=1&&c>=0&&c<=1&&
-                 cx>=-Side&&cx<=2*Side&&cy>=-Side&&cy<=2*Side&&
+            if(!(cx>=-Side&&cx<=2*Side&&cy>=-Side&&cy<=2*Side&&
                  w>=0&&w<=2*Side&&h>=0&&h<=2*Side))
                 throw new InvalidDataException("检测框或置信度超出模型范围。");
-            float score=Math.Max(a,Math.Max(b,c));
-            if(score<Threshold)continue;
+            if(score<(secondary?.25f:.20f))continue;
             int x=Math.Max(0,(int)MathF.Floor(cx-w/2)),y=Math.Max(0,(int)MathF.Floor(cy-h/2));
             int x2=Math.Min(Side,(int)MathF.Ceiling(cx+w/2)),y2=Math.Min(Side,(int)MathF.Ceiling(cy+h/2));
             if(w<=0||h<=0||x2<=x||y2<=y)throw new InvalidDataException("检测区域没有落在图像内。");

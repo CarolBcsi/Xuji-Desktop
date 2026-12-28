@@ -396,7 +396,8 @@ partial class Program {
                     var prompt=new FlowStartWindow("测试账号 · 综合动画",51,50,1,8,"只核对已确认的合集。",available,["本机样片 · Bangumi 401"]){
                         Owner=window,ShowActivated=false,ShowInTaskbar=false,Opacity=0,Height=525};
                     prompt.ContentRendered+=(_,_)=>{
-                        var toggle=Find<CheckBox>(prompt).Single();
+                        var toggle=Find<CheckBox>(prompt).Single(x=>x.Name=="CleanupReplacedDraft");
+                        Check(Find<CheckBox>(prompt).Single(x=>x.Name=="ResumeInterruptedFlow")!=toggle,"接续全流程和旧稿清理单独授权");
                         Check(toggle.IsEnabled==available,"cleanup offered only with a manager profile");
                         if(available)toggle.IsChecked=enabled;
                         if(!available)Capture("flow-start",prompt);
@@ -753,7 +754,7 @@ partial class Program {
 #endif
             using var primary=new DesktopInstance(RuntimePaths.Database,()=>window.Dispatcher.BeginInvoke(window.RestoreDesktop));
             Check(primary.IsPrimary,"desktop owns session");
-            if(args.Length>0){
+            if(args.Length>0&&!args[0].StartsWith("--",StringComparison.Ordinal)){
                 var info=new System.Diagnostics.ProcessStartInfo(Path.GetFullPath(args[0])){UseShellExecute=false,CreateNoWindow=true};
                 info.ArgumentList.Add("--db");info.ArgumentList.Add(RuntimePaths.Database);
                 child=System.Diagnostics.Process.Start(info)!;

@@ -151,7 +151,9 @@ public sealed partial class Store {
            first.Sha256!=row.Digest||first.File!=row.Output||row.Action!=NativeReview.ReplacedAction||
            row.RestartAid!=row.Aid)throw new InvalidDataException("请重新核对分 P 的成片清单。");
         var parent=Path.GetDirectoryName(row.Output)!;
-        if(Path.GetDirectoryName(parent)!=NativeReviewMedia.OutputFolder(row.Uid)||
+        if(Path.GetDirectoryName(parent)!=NativeReviewMedia.OutputFolder(row.Uid)&&
+           (!PartFolder(parent,row.Uid,row.Aid,row.Episode,row.Collection)||parts.Where((p,i)=>p==null||p.Number!=i+1||
+              p.File!=Path.Combine(parent,$"P{i+1:D3}.mp4")).Any())||
            parts.Any(p=>Path.GetDirectoryName(p.File)!=parent||!File.Exists(p.File)))
             throw new InvalidDataException("分 P 成片目录已变化或有文件缺失。");
         return parts;
@@ -165,6 +167,13 @@ public sealed partial class Store {
             SplitCaption=ProgrammeAdGuard.ScreenCaption(sourceHash),
             Input=new(file.Source!,file.SourceWidth,file.SourceHeight,sourceHash)};
         _=ReviewParts(saved);
+        string destination=Path.GetDirectoryName(saved.Output)!;
+        if(Path.GetDirectoryName(destination)!=NativeReviewMedia.OutputFolder(row.Uid)){
+            var loc=PartDestination(row.Uid,row.Collection,row.Episode,row.SeriesRound==null&&!row.SeriesChoice);
+            if(!StoredParts(loc).Any(s=>s.Entry.Folder==destination&&s.Entry.Hash==sourceHash&&
+                s.Entry.Source==file.Source&&s.Entry.Parts==saved.PartList&&s.Entry.Recipe==row.Split&&s.Approval==""))
+                throw new InvalidDataException("正式分 P 的原片、配方或登记清单已变更。");
+        }
         Exec("""
             CREATE TABLE IF NOT EXISTS video_cover_boundaries(
                 output TEXT NOT NULL,digest TEXT NOT NULL,seconds REAL NOT NULL,

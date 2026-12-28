@@ -104,6 +104,7 @@ public sealed partial class CreatorWorkspace {
         var rows=db.NativeReviews(uid).Where(x=>posts.Contains(x.Aid)).OrderBy(x=>x.Restricted).ToArray();
         reviewWorks=CreatorLabels.Names(db,client?.Account?.Uid==uid?client.ObservedDirectory:null);
         reviewGrid.ItemsSource=rows;
+        AfterReview(uid,rows);
         RefreshPostingHolds(db,uid);
         reviewNote.Text=$"本机回执 {rows.Length} · 待修订 {rows.Count(x=>x.CanSubmitRevision)} · 公开限流 {rows.Count(x=>x.Restricted)} · 单集停投 {rows.Count(x=>x.Action is NativeReview.Stop or NativeReview.SexualHold)}";
     }
@@ -223,15 +224,18 @@ public sealed partial class CreatorWorkspace {
                     if(choose.ShowDialog(owner)!=true||Path.GetFileName(choose.FileName)!=row.Tail)return;
                     tail=choose.FileName;
                 }
-                var folder=Path.Combine(NativeReviewMedia.OutputFolder(row.Uid),"手动");
+                var folder=Path.Combine(db.RevisionFolder(row),"手动");
                 var selected=row.Split!=null?EpisodeSplitEditor.Describe(row.Split):
                     tail==row.Tail?AutoTailOverview.ReviewLabel(row.Tail):tail;
                 if(MessageBox.Show(owner,$"{row.Title}\n正片 {picker.FileName}\n片尾 {selected}\n输出目录 {folder}\n将另存新文件。"+
                     (row.Restricted?"原稿仍公开，仅保留本地草稿。":"完成后可载入投稿页核对。"),
                     "确认修订出片",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
                 var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg。");
-                MediaLibraryPaths.PrepareFolder(folder);
-                var output=Path.Combine(folder,$"{row.Aid}-{row.Action}-{Guid.NewGuid():N}.mp4");
+                var workspace=MediaLibraryPaths.PrepareFolder(NativeReviewMedia.OutputFolder(row.Uid));
+                using var claim=NativeReviewMedia.ClaimRevision(row,workspace);
+                var staging=MediaLibraryPaths.PrepareFolder(Path.Combine(workspace,"手动"));
+                var output=Path.Combine(staging,$"{row.Aid}-{row.Action}-{Guid.NewGuid():N}.mp4");
+                var archived=Path.Combine(folder,Path.GetFileName(output));
                 using var progress=new RenderStatusProgress(status,bar,
                     ()=>!closed&&running?.Token==ct&&!ct.IsCancellationRequested,$"{ReviewName(row)} · 第 {row.Episode} 集 · 手动修订");
                 using var source=File.OpenRead(NativeReviewMedia.SourceFile(picker.FileName));
@@ -242,13 +246,21 @@ public sealed partial class CreatorWorkspace {
                     if(closed||CreatorProfile.Paused||client?.Account?.Uid!=row.Uid||client.Directory!=directory)
                         throw new InvalidOperationException("修订期间账号或目录已变化，未关联新成片。");
                 }
-                Confirm();
+                void ConfirmArchive(){
+                    Confirm();
+                    var latest=db.Shows().SingleOrDefault(x=>x.Season==row.Collection.ToString());
+                    if(latest==null||latest.Id!=show.Id||!latest.Tracking||!latest.Download||
+                       !latest.Upload&&!db.SingleSplitAuthorized(row.Uid,row)||db.IsReviewBlocked(latest.Id)||
+                       db.ReviewBlocks().Any(x=>x.Show==latest.Id&&x.Episode==row.Episode)||
+                       !db.NativeReviews(row.Uid).Contains(row)||!db.RevisionFileMatches(row,archived,true))
+                        throw new InvalidOperationException("修订期间名单、回执或目录发生变化，请重新核对。");
+                }
+                ConfirmArchive();
                 var request=NativeReviewMedia.CreateRevisionRequest(db,row,source.Name,tail,output,Confirm);
                 var sourceDigest=await Store.RevisionSourceDigestAsync(source,ct);
                 Confirm();
                 var result=await Task.Run(()=>VideoCoverFrames.RenderRevisionAsync(request,encoder,ct,progress),ct);
-                Confirm();
-                db.SaveRevision(row,result,sourceDigest);
+                result=NativeReviewMedia.ArchiveRevision(db,row,result,output,archived,sourceDigest,ConfirmArchive,progress);
                 UpdateReviews(db,row.Uid);
                 reviewGrid.SelectedItem=((NativeReview[])reviewGrid.ItemsSource).Single(x=>x.Aid==row.Aid);
                 status.Text=progress.Finish()+" · "+(row.Restricted?"草稿已保存，未修改公开原稿。":"修订完成，请载入成片。若目录已过期，请重新同步。");

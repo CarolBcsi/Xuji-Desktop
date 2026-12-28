@@ -55,7 +55,7 @@ public sealed partial class CreatorWorkspace {
     }
 
     FrameworkElement ReviewAndHolds(FrameworkElement records){
-        var header=new WrapPanel{Margin=new(0,0,0,5),Children={reviewRecords,showHolds,seriesSettings,stopForHolds,holdCounts}};
+        var header=new WrapPanel{Margin=new(0,0,0,5),Children={reviewRecords,showHolds,reviewShortcut,seriesSettings,stopForHolds,holdCounts}};
         var page=new DockPanel{Visibility=Visibility.Collapsed};
         var heading=new DockPanel{Margin=new(0,0,0,5)};
         heading.Children.Add(holdFilter);
@@ -212,6 +212,7 @@ public sealed partial class CreatorWorkspace {
         var retained=!changed&&mosaicStop!=null?holdTable.SelectedItem as PostingHold:null;
         FilterPostingHolds();
         if(retained!=null&&holdTable.Items.Contains(retained))holdTable.SelectedItem=retained;
+        SyncMosaicPreviews();
         ScheduleMosaic();
     }
     void FilterPostingHolds(){

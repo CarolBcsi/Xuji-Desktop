@@ -56,7 +56,7 @@ public sealed class BangumiPanel : UserControl {
         var root=new DockPanel{Background=SourceUi.Canvas};
         var top=new StackPanel();
         count.Foreground=current.Foreground=status.Foreground=SourceUi.Secondary;
-        top.Children.Add(SourceUi.Heading("\uE787","日历与关联",count));
+        top.Children.Add(SourceUi.Heading("\uE787","找番与关联",count));
         static WrapPanel Line(params FrameworkElement[] items){
             var line=new WrapPanel();
             foreach(var item in items){
@@ -95,6 +95,9 @@ public sealed class BangumiPanel : UserControl {
             status.Text=dialog.Result;
         });
         SourceUi.Primary(online);
+        japan.ToolTip="按年份和季度查看日本动画、特摄和剧场版条目。";
+        follow.ToolTip="选定下方的 Bangumi 条目并核对作品。新增追踪后仍需在「我的追番」设置下载和投稿。";
+        search.ToolTip="按所选本地番剧的关联和季号，转到「搜索与核对」。";
         top.Children.Add(Line(online,japan,subjects,follow));
         top.Children.Add(Line(SourceUi.Search(keyword,"番名或 Bangumi ID"),day,latest,candidates));
         var pending=new Button{Content="核对待关联名单…",Padding=new Thickness(8,4,8,4)};
@@ -102,9 +105,12 @@ public sealed class BangumiPanel : UserControl {
             if(new BangumiReviewWindow{Owner=Window.GetWindow(this)}.ShowDialog()==true)
                 Refresh("已关联勾选条目，保留原开关。");
         });
-        top.Children.Add(Line(new TextBlock{Text="我的追番",Foreground=SourceUi.Secondary},library,bind,unbind,search));
+        top.Children.Add(Line(new TextBlock{Text="本地番剧",Foreground=SourceUi.Secondary},library,bind,unbind,search));
+        library.ToolTip="先选已有的本地番剧，再选下表中同一季的 Bangumi 条目。";
+        bind.ToolTip="核对作品和季度，确认后将两条记录关联。";
+        unbind.ToolTip="先核对当前关联，确认后再解除。";
         top.Children.Add(current);
-        top.Children.Add(SourceUi.More("名单管理与整周追番",Line(pending,week,refresh,import)));
+        top.Children.Add(SourceUi.More("待关联名单、整周追番与本机导入",Line(pending,week,refresh,import)));
         var actions=new ScrollViewer{Content=SourceUi.Card(top),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
         root.SizeChanged+=(_,e)=>{

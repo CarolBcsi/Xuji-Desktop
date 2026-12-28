@@ -30,6 +30,7 @@ static partial class Program {
     }
     [STAThread]
     static void Main(string[] args){
+        if(args is ["--navigation"]){NavigationCheck();return;}
         RuntimePaths.TestDirectory=Directory.CreateTempSubdirectory("Xuji-WatchLibrary-").FullName;
         if(args is ["--dialogs",..]){DialogCheck(RuntimePaths.TestDirectory,args.Skip(1).ToArray());return;}
         if(args is ["--shell"]){ShellCheck(RuntimePaths.TestDirectory);return;}
@@ -137,9 +138,13 @@ static partial class Program {
                 var cell=grid.Columns[index].GetCellContent(grid.Items[0]);
                 var box=Children<CheckBox>(cell).Single();
                 Check(box.IsEnabled&&box.IsChecked!=value,"开关可操作 "+index);
-                box.IsChecked=value;box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));Settle();
+                box.SetCurrentValue(CheckBox.IsCheckedProperty,value);
+                box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));Settle();
             }
-            Toggle(0,false);
+            UntrackPrompt.Answer(win,false,()=>Toggle(0,false));
+            Check(db.Shows().Single(x=>x.Id==first) is {Tracking:true,Download:true,Upload:true}&&
+                db.BangumiFor(first)==401,"取消清理保留原追踪、下载、投稿和绑定");
+            UntrackPrompt.Answer(win,true,()=>Toggle(0,false));
             var saved=db.Shows().Single(x=>x.Id==first);
             Check(!saved.Tracking&&saved.Download&&!saved.Upload&&db.BangumiFor(first)==401,"关闭追踪保留下载偏好和关联、停止投稿");
             Toggle(0,true);

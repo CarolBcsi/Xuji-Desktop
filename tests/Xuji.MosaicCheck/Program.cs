@@ -42,6 +42,7 @@ for(int i=0;i<4;i++){
 Check(AnimeDetector.Decode(raw).Count==3,"three classes and duplicate overlap");
 raw[4*8400]=float.NaN;
 await Reject(()=>Task.FromResult(AnimeDetector.Decode(raw)),"invalid scores");
+await StickerChecks.Run(encoder,folder,Check,Reject,FF);
 FF("-f","lavfi","-i","testsrc2=size=1920x1080:rate=24000/1001","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
     "-t","20","-c:v","libx264","-threads","3","-preset","ultrafast","-c:a","aac","-n",input);
 string original=Hash(input);

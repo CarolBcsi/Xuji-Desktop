@@ -111,6 +111,7 @@ int guards=0;
 try{await Render(row,data,first,()=>++guards<2);throw new Exception("未复核账号");}
 catch(InvalidOperationException){Check(guards==2&&db.NativeReviews(uid).Contains(row),"校验期间切换账号停止出片");}
 var folder=NativeReviewMedia.OutputFolder(uid);
+var archive=NativeReviewMedia.ManagedFolder(uid,show);
 Check(folder.StartsWith(dirs.Output+"\\")&&folder!=NativeReviewMedia.OutputFolder(100),"非 C 出片目录按账号隔离");
 guards=0;
 try{await Render(row,data,first,()=>++guards<3);throw new Exception("未在保存前复核账号");}
@@ -133,11 +134,12 @@ Check(progress.Lines.Any(line=>new[]{24,25,26}.Any(cq=>line.Contains($"NVENC · 
     !progress.Lines.Any(line=>line.Contains("100.0%")),"实测自动 CQ 档位、时间进度，封装与验片前不报完成");
 var saved=Observe(p,data);
 Check(a.Media.Duration is >5.8 and <6.2&&a.Media.Width==1920&&a.Media.Height==1080&&a.Source==raw&&
-      a.Sha256==MediaEngine.Hash(a.Output)&&Path.GetDirectoryName(a.Output)==folder&&
+      a.Sha256==MediaEngine.Hash(a.Output)&&Path.GetDirectoryName(a.Output)==archive&&
       saved.Input?.Digest==receipt.SourceHash&&saved.Digest==a.Sha256,
     $"第一档 NVENC 原片 4 秒加片尾 2 秒，成片 {a.Media.Duration:F3} 秒，原片与修订指纹落库");
 Check(await db.CoverProgrammeAsync(encoder,a.Output,a.Sha256,ct) is >3.95 and <4.05,"修订封面边界保留本集正片时长");
-Check(await Render(row,data,first)==null&&await Render(saved,data,first)==null&&Directory.GetFiles(folder,"*.mp4").Length==1,
+Check(await Render(row,data,first)==null&&await Render(saved,data,first)==null&&Directory.GetFiles(archive,"*.mp4").Length==1&&
+    Directory.GetFiles(folder,"*.mp4").Length==0&&db.IsManagedRevisionFile(saved,a.Output),
     "同一回执已完成后不重复出片");
 var permit=NativeAutoSlot.Arm(db,uid,null,false,DateTimeOffset.UtcNow);
 var managed=db.ManagedRevision(uid,permit,data)??throw new Exception("未识别受管修订");

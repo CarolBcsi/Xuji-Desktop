@@ -50,7 +50,7 @@ internal static class NativePartRender {
         var review=new NativeReview(uid,collection,item.Episode,0,"",item.Title,0,false,
             NativeReview.ReplacedAction,"全流程分 P")
             {Input=new NativeRevisionInput(source,0,0,sourceDigest),Split=split};
-        return await RenderAsync(database,review,source,sourceDigest,split,progress,ct,guard,prepared).ConfigureAwait(false);
+        return await RenderAsync(database,review,source,sourceDigest,split,progress,ct,guard,prepared,proof.ShowId).ConfigureAwait(false);
     }
 
     // Audio padding and a final frame spanning a boundary must not create an
@@ -113,7 +113,7 @@ internal static class NativePartRender {
 
     internal static async Task<EpisodePart[]> RenderAsync(string database,NativeReview row,string source,
         string sourceDigest,EpisodeSplit split,IProgress<string>? progress,CancellationToken ct,Action guard,
-        PreparedSeriesParts? prepared=null){
+        PreparedSeriesParts? prepared=null,string? expectedShow=null){
         split.Validate();
         if(row.Uid<=0||row.Aid<0||row.Episode<=0||sourceDigest is not {Length:64}||!sourceDigest.All(char.IsAsciiHexDigit)||
            row.Aid==0&&(row.Bvid!=""||row.Input?.File!=source||row.Input.Digest!=sourceDigest))
@@ -130,6 +130,10 @@ internal static class NativePartRender {
         var engine=new MediaEngine(encoder,probe);
         var settings=LocalEpisodeRender.ForAutomatic(db.GetRenderPreferences());
         var folder=NativeReviewMedia.OutputFolder(row.Uid);
+        var location=db.PartDestination(row.Uid,row.Collection,row.Episode,
+            prepared==null&&row.SeriesRound==null&&!row.SeriesChoice&&expectedShow==null);
+        if((expectedShow??row.SeriesRound?.Show) is {} expectedOwner&&expectedOwner!=location.Show)
+            throw new InvalidDataException("分 P 原片和合集绑定的番剧不一致，未写入。");
         void Check(){
             ct.ThrowIfCancellationRequested();
             guard();
@@ -242,8 +246,18 @@ internal static class NativePartRender {
                 results.Add(new(i+1,$"第 {i+1} 部分",file,hash,start,length){EncodedSeconds=encoded.Duration});
             }
             Check();
-            var parts=results.ToArray();
-            prepared?.Capture(directory,parts,source,sourceDigest,checkedFiles.ToDictionary(x=>x.Key,x=>x.Value.Hash),
+            // Release only the outputs for the directory rename. Keep the
+            // input and every selected tail pinned until final handoff.
+            int keep=pins.Count-results.Count;
+            for(int i=keep;i<pins.Count;i++)pins[i].Dispose();
+            pins.RemoveRange(keep,results.Count);
+            // Hand off this run only once. Never delete under a stale temporary
+            // name if the directory has already been published or replaced.
+            created=false;
+            progress?.Report("正在归档整组分 P，核对正式成片及上传路径…");
+            var parts=await db.PublishParts(location,directory,results.ToArray(),source,sourceDigest,split,Check,ct)
+                .ConfigureAwait(false);
+            prepared?.Capture(Path.GetDirectoryName(parts[0].File)!,parts,source,sourceDigest,checkedFiles.ToDictionary(x=>x.Key,x=>x.Value.Hash),
                 version,encoder,settings);
             complete=true;
             return parts;

@@ -85,7 +85,12 @@ public sealed class SourceWorkspace:UserControl {
             (peer is {Provider.Length:>0}?"同站 "+Friendly(peer.Name)+" · "+peer.Status+" · ":"")+source.Format;
     }
     readonly ComboBox sourceScope=new(){Name="SourceScope",Width=135,SelectedIndex=0,
+        ToolTip="站点受限是临时网络、验证或频率限制。有黑名单线路只筛选已屏蔽部分线路的来源。",
         ItemsSource=new[]{"全部来源","可参与下载","仅搜索","搜索停用","待适配或受限","有黑名单线路","Animeko 订阅","可查集的订阅","全部适配来源","有同站正片源","站点受限","BT / RSS 查集"}};
+    readonly Button pausedSourceFilter=new(){Name="ShowRestrictedSources",Content="临时受限",
+        ToolTip="仅查看暂时受限的来源。站点到期后可复核，换网后请到「我的追番」复核到期站点。"};
+    readonly Button blockedLineFilter=new(){Name="ShowBlockedSources",Content="有屏蔽线路",
+        ToolTip="只看含广告屏蔽、手动禁用或默认排除线路的来源。请在「线路黑名单」核对具体线路。"};
     readonly TextBox sourceQuery=new(){Name="SourceFilter",Width=166,MaxLength=120};
     readonly TextBlock orderMatches=Note("");
     readonly Button moveUp=new(){Name="SourceUp",Content="上移"},moveDown=new(){Name="SourceDown",Content="下移"};
@@ -250,6 +255,44 @@ public sealed class SourceWorkspace:UserControl {
         try{using var db=new Store(RuntimePaths.Database);action(db);}
         catch(Exception ex){status.Text=ex.Message;}
     }
+    FrameworkElement SourceNavigation(){
+        // Keep the native tabs, keys and selected show. The visible order follows
+        // the usual path from the library to manual search and episode downloads.
+        var row=new WrapPanel{Name="SourcePages",Visibility=Visibility.Collapsed,Margin=new(0,2,0,0)};
+        var links=new List<(int Index,Button Button)>();
+        foreach(var (index,title,tip) in new[]{
+            (4,"我的追番","按番剧设置追踪、下载、投稿和分 P，查看更新与暂时受限的站点。"),
+            (1,"Bangumi 名单","浏览当季和日历，添加番剧，核对已有作品的关联。"),
+            (2,"搜索与核对","选择番剧和季号，按来源搜索，核对标题、分集与字幕。"),
+            (3,"按集追踪","检查自动候选，手动选集播放、下载或出片。"),
+            (0,"来源顺序","调整来源顺序和下载权限，区分临时受限与已屏蔽线路。")}){
+            var link=new Button{Name="SourcePage"+index,Content=title,ToolTip=tip,Padding=new(10,5,10,5),Margin=new(0,0,5,2)};
+            link.Click+=(_,_)=>{
+                if(index==4)OpenLibrary();
+                else if(index==1)OpenBangumi();
+                else tabs.SelectedIndex=index;
+            };
+            links.Add((index,link));row.Children.Add(link);
+        }
+        void Highlight(){
+            foreach(var (index,button) in links){
+                bool current=index==tabs.SelectedIndex;
+                button.FontWeight=current?FontWeights.SemiBold:FontWeights.Normal;
+                CreatorVisual.SetAction(button,current);
+                if(current&&button.TryFindResource("Workspace.Teal")==null)
+                    button.Background=button.BorderBrush=SourceUi.Accent;
+            }
+        }
+        tabs.Loaded+=(_,_)=>{
+            tabs.ApplyTemplate();
+            if(VisualTreeHelper.GetParent((TabItem)tabs.Items[0]) is not Panel {IsItemsHost:true} strip)return;
+            strip.Visibility=Visibility.Collapsed;
+            row.Visibility=Visibility.Visible;
+            Highlight();
+        };
+        tabs.SelectionChanged+=(_,e)=>{if(ReferenceEquals(e.OriginalSource,tabs))Highlight();};
+        return row;
+    }
     void Page(string title,UIElement body,params UIElement[] controls){
         var root=new DockPanel{Margin=new Thickness(0,8,0,0),Background=SourceUi.Canvas};
         if(body==order||body==routes||body==hits){
@@ -348,6 +391,8 @@ public sealed class SourceWorkspace:UserControl {
         sourceScope.SelectionChanged+=(_,_)=>FilterOrder();
         var clearSources=new Button{Content="清除筛选",Name="SourceReset"};
         clearSources.Click+=(_,_)=>{sourceScope.SelectedIndex=0;sourceQuery.Clear();};
+        pausedSourceFilter.Click+=(_,_)=>{sourceQuery.Clear();sourceScope.SelectedIndex=10;};
+        blockedLineFilter.Click+=(_,_)=>{sourceQuery.Clear();sourceScope.SelectedIndex=5;};
         var verifySearch=new Button{Name="VerifyBeforeSearch",Content="验证并重查所选来源…",Padding=new Thickness(10,6,10,6)};
         verifySearch.Click+=async (_,_)=>{
             if(busy||updating)return;
@@ -408,15 +453,15 @@ public sealed class SourceWorkspace:UserControl {
             new WrapPanel{Children={
             Line(SourceUi.Search(sourceQuery,"来源、分组或编号"),sourceScope,orderMatches,clearSources,
                 Act("刷新",db=>Reload(db,(order.SelectedItem as SourceProvider)?.Id),"SourceRefresh")),
-            Line(allAdapted,Act("仅番薯、稀饭",db=>ApplyDownloads(db,false),"OnlyPrimaryDownloads"),
-                Act("仅番薯、稀饭和 AniCh",db=>ApplyDownloads(db,true),"PrimaryAndAniChDownloads"),
+            Line(pausedSourceFilter,blockedLineFilter)}},
+            Line(allAdapted,
                 Act("线路检测…",db=>new PlaybackInspectionWindow(db,Friendly){Owner=Window.GetWindow(this)}.ShowDialog(),"InspectPlaybackLines"),
                 Act("线路黑名单…",db=>{
                 var editor=new PlaybackLineWindow(db,order.SelectedItem is SourceProvider selected?selected.Id:null,Friendly){Owner=Window.GetWindow(this)};
                 editor.ShowDialog();
                 if(editor.Saved){Reload(db,(order.SelectedItem as SourceProvider)?.Id,false);status.Text=PlaybackLineBlocklist.Notice;}
-            },"EditPlaybackLines"))}},
-            Note("最低 1080p，优先简中和简繁，繁中候补。广告线路单独屏蔽，站点受限时跳过该站。"),
+            },"EditPlaybackLines")),
+            Note("最低 1080p，简中或简繁优先，繁中候补。网络、验证或限频受限到期复核，确认广告才屏蔽对应线路。"),
             Line(Act("只调整顺序，番薯优先",db=>{
                 var changed=db.ApplyPreferredSourceOrder();
                 Reload(db,"FSDM");
@@ -424,7 +469,10 @@ public sealed class SourceWorkspace:UserControl {
             },"PreferFsdm"),
                 moveUp,moveDown,
                 Act("启用 / 停用搜索",db=>{var p=Row;db.EnableSource(p.Id,!p.Enabled);Reload(db,p.Id);status.Text=Friendly(p.Name)+(p.Enabled?" 已停用搜索":" 已启用搜索");},"SourceToggle"),
-                Act("用此源搜索",db=>{provider.SelectedValue=Row.Id;tabs.SelectedIndex=2;RefreshSearch(db);})),options);
+                Act("用此源搜索",db=>{provider.SelectedValue=Row.Id;tabs.SelectedIndex=2;RefreshSearch(db);})),
+            Line(Note("限定下载来源"),Act("仅番薯、稀饭",db=>ApplyDownloads(db,false),"OnlyPrimaryDownloads"),
+                Act("仅番薯、稀饭和 AniCh",db=>ApplyDownloads(db,true),"PrimaryAndAniChDownloads"),
+                Note("切换预设会关闭全源自动扩展。")),options);
         Page("Bangumi 名单",calendar);
         calendar.SelectedShow+=OpenSources;
         calendar.OnlineFollow+=async id=>{
@@ -635,7 +683,7 @@ public sealed class SourceWorkspace:UserControl {
         };
         SourceUi.Primary(play);
         Page("按集追踪",routes,
-            Note("分集来源供手动播放。自动候选按授权和字幕预选，接收前还会查缺、比时长、验画质。"),
+            Note("选一集播放或下载。自动候选优先简中或简繁，繁中候补。接收前核对缺集、时长和画质。"),
             Line(play,preview,save,saveAs,playDownload),
             Line(Act("按季工作台…",db=>{new SeasonDeskWindow(ShowId,Season){Owner=Window.GetWindow(this)}.ShowDialog();RefreshSearch(db);},"OpenSeasonDesk"),
                 Act("逐集选源…",db=>{new RouteReviewWindow(ShowId,Season){Owner=Window.GetWindow(this)}.ShowDialog();RefreshSearch(db);},"OpenRouteReview"),
@@ -662,6 +710,7 @@ public sealed class SourceWorkspace:UserControl {
             Note("Ctrl / Shift 多选"))));
 
         Page("我的追番",watch);
+        header.Children.Insert(0,SourceNavigation());
         watch.SelectedShow+=OpenSources;
         // Only provider tools use the show/season selector. The calendar and
         // library have their own selection and must not inherit the first show.
@@ -927,6 +976,8 @@ public sealed class SourceWorkspace:UserControl {
             ranks=list.Select((s,i)=>(s.Id,Rank:i+1)).ToDictionary(x=>x.Id,x=>x.Rank);
             blockedLines=PlaybackLineBlocklist.Read().GroupBy(x=>x.Source)
                 .ToDictionary(g=>g.Key,g=>string.Join("、",g.Select(x=>x.Line)));
+            pausedSourceFilter.Content=$"临时受限 {restricted.Count} 源";
+            blockedLineFilter.Content=$"有屏蔽线路 {list.Count(x=>blockedLines.ContainsKey(x.Id))} 源";
             access=list.ToDictionary(p=>p.Id,p=>db.DownloadRestriction(p,heldHosts) is {Length:>0} why?
                 restricted.GetValueOrDefault(p.Id)?.SummaryLabel??why:"可参与下载");
             var live=list.Where(p=>p.Enabled&&p.DownloadAllowed).Select(p=>p.Id switch{

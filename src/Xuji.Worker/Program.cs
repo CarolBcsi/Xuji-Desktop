@@ -123,7 +123,20 @@ async Task InboxTick(Store store,long generation,CancellationToken token){
  for(int i=0;i<8&&!token.IsCancellationRequested;i++)
     if(!await store.PollInbox(token,generation))break;
 }
-await Task.WhenAll(server,
+// Cancellation of tracking is a separate local command and does not need
+// a live posting grant. Its retries must never take down the Worker.
+async Task TrackingCleanupLoop(){
+ while(!cancel.IsCancellationRequested){
+  try{await Store.ProcessTrackingCleanupAsync(path,cancel.Token);}
+  catch(OperationCanceledException)when(cancel.IsCancellationRequested){return;}
+  catch(Exception e)when(e is not OutOfMemoryException){
+   System.Diagnostics.Trace.TraceWarning("追踪清理待复查 · "+e.GetType().Name);
+  }
+  try{await Task.Delay(TimeSpan.FromSeconds(15),cancel.Token);}
+  catch(OperationCanceledException)when(cancel.IsCancellationRequested){return;}
+ }
+}
+await Task.WhenAll(server,Task.Run(TrackingCleanupLoop),
  Task.Run(()=>WorkerHealth.Pulse(path,cancel.Token)),
  Task.Run(()=>ContinuitySampler.Run(path,cancel.Token)),
  Task.Run(()=>Loop((s,g,t)=>{s.PollCatalog(t,g);return Task.CompletedTask;})),

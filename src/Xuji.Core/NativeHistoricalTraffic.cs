@@ -11,6 +11,17 @@ internal sealed record HistoricalTrafficProof(long Uid,long Aid,long BeforeCid,i
             throw new InvalidDataException("历史原稿的独立出片目录未经核实。");
         return Path.Combine(root,".序集工作区","历史限流",Uid.ToString(),Aid+"-"+BeforeCid);
     }
+    internal string OutputPath(string root,string show,int episode){
+        var old=MediaLibraryPaths.EpisodePath(Folder(root),show,episode);
+        // Preserve existing receipts and in-flight replacements on their
+        // original paths. New renders use a CID-specific, non-library slot.
+        if(File.Exists(old))return old;
+        var parent=NativeReviewMedia.ManagedFolder(Uid,show);
+        if(root!=MediaLibraryPaths.Read().Output)throw new InvalidDataException("出片目录已变化，请重新核对。");
+        var file=Path.Combine(parent,"历史限流",Aid+"-"+BeforeCid,Path.GetFileName(old));
+        MediaEngine.RejectLinks(file);
+        return file;
+    }
     internal static long Seconds(RenderEvidence render)=>checked((long)Math.Round(render.Media.Duration));
     internal NativeTrafficEdit Reservation(NativeRepairItem item,string digest,long seconds,DateTimeOffset started){
         var row=new NativeTrafficEdit(Uid,Aid,item.Original.Bvid,item.Collection,item.Episode,digest,BeforeCid,

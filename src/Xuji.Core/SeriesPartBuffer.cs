@@ -121,7 +121,7 @@ internal sealed partial class PreparedSeriesParts(SeriesPartRequest request,Seri
         const string prefix="0-分P-";
         string name=Path.GetFileName(folder);
         if(parts.Length!=0||!name.StartsWith(prefix,StringComparison.Ordinal)||!Guid.TryParseExact(name[prefix.Length..],"N",out _)||
-           Path.GetDirectoryName(folder)!=NativeReviewMedia.OutputFolder(Request.Uid)||
+           !Store.PartFolder(folder,Request.Uid,0,Request.Item.Episode)||
            output.Length==0||output.Where((p,i)=>p.File!=Path.Combine(folder,$"P{i+1:D3}.mp4")||
            p.UploadedCid!=0||p.EncodedSeconds<=0).Any())
             throw new InvalidDataException("预制分 P 目录或分段异常。");
@@ -141,7 +141,9 @@ internal sealed partial class PreparedSeriesParts(SeriesPartRequest request,Seri
             throw;
         }
     }
-    internal bool Current(Store db)=>Complete&&Path.GetDirectoryName(directory)==NativeReviewMedia.OutputFolder(Request.Uid)&&
+    internal bool Current(Store db)=>Complete&&
+        (Path.GetDirectoryName(directory)==db.PartDestination(Request.Uid,Request.Collection,Request.Item.Episode).Root||
+         borrowed&&Path.GetDirectoryName(directory)==NativeReviewMedia.OutputFolder(Request.Uid))&&
         db.ConfiguredEncoder()==encoder&&LocalEpisodeRender.ForAutomatic(db.GetRenderPreferences())==settings&&
         (version==null||AutoTailSettings.Read().Version==version);
     internal async Task<bool> VerifyAsync(Store db,SeriesPartRequest live,CancellationToken ct){

@@ -40,8 +40,10 @@ internal sealed partial class PreparedSeriesParts {
         try{
             saved=hint.Manifest==null?null:JsonSerializer.Deserialize<EpisodePart[]>(hint.Manifest);
             if(saved!=null&&(saved.Length!=endings.Length||saved.Any(p=>p==null)))return false;
-            folders=PriorFolders(NativeReviewMedia.OutputFolder(Request.Uid),hint,saved,
-                endings.All(e=>e.File==null)).ToArray();
+            var current=db.PartDestination(Request.Uid,Request.Collection,Request.Item.Episode);
+            var noTail=endings.All(e=>e.File==null);
+            folders=PriorFolders(current.Root,hint,saved,noTail)
+                .Concat(PriorFolders(NativeReviewMedia.OutputFolder(Request.Uid),hint,saved,noTail)).ToArray();
         }catch(Exception ex)when(CreatorFreshProof.Rejected(ex)){return false;}
         progress?.Report("正在核对中断前全部分 P 的原片区间、文件指纹和合并回执…");
         foreach(string folder in folders){

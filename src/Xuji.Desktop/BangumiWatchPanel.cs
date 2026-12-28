@@ -86,14 +86,18 @@ public sealed partial class BangumiWatchPanel:UserControl {
         var header=new StackPanel();
         var operations=new WrapPanel();
         var filters=new WrapPanel();
+        var extras=new WrapPanel();
         var switches=new WrapPanel();
+        static TextBlock Tip(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=SourceUi.Secondary,
+            FontSize=13,Margin=new(4,2,4,3),VerticalAlignment=VerticalAlignment.Center};
         readiness=new(()=>(AutomaticTail.Available(),accepting!=null,cycle!=null),()=>DownloadsRunning);
         count.Foreground=SourceUi.Secondary;count.FontSize=13;count.VerticalAlignment=VerticalAlignment.Center;
         SourceUi.AccentText(selectedCount);
-        header.Children.Add(SourceUi.Heading("\uE8F1","追番与权限",count));
-        header.Children.Add(readiness);
-        count.ToolTip="统计全库开关。关闭追踪会保留下载偏好，暂停下载并关闭投稿。重新开启追踪不会恢复投稿。";
-        header.Children.Add(new WrapPanel{Children={filters,operations,pausedHosts}});
+        header.Children.Add(SourceUi.Heading("\uE8F1","我的追番",count));
+        count.ToolTip="统计全库开关。只想暂停请关闭下载。关闭追踪会关闭投稿，并清理已核实的自动下载素材。";
+        header.Children.Add(filters);
+        header.Children.Add(operations);
+        header.Children.Add(Tip("投稿列可选普通或分 P。分 P 每集一稿，稿内分段。自动选源优先简中或简繁，繁中候补。"));
         filters.Children.Add(SourceUi.Search(query,"番名或 Bangumi ID"));
         System.Windows.Automation.AutomationProperties.SetName(scope,"筛选追踪、下载、投稿和关联状态");
         filters.Children.Add(scope);scope.Margin=new Thickness(0,0,5,0);
@@ -120,7 +124,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
         SourceUi.Primary(subjects);filters.Children.Add(subjects);
         var cover=new Button{Name="WatchCover",Content="封面…",Margin=new Thickness(4),
             Padding=new Thickness(8,4,8,4),ToolTip="查看或下载所选 Bangumi 条目的封面。新合集使用 Bangumi 封面，视频封面从成片抽帧。"};
-        operations.Children.Add(cover);
+        extras.Children.Add(cover);
         cover.Click+=async (_,_)=>{
             if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Subject<=0){
                 status.Text="请选中一部带 Bangumi 编号的作品。";return;
@@ -143,7 +147,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
             if(table.SelectedItem!=null)table.ScrollIntoView(table.SelectedItem);
             status.Text=dialog.Result;
         });
-        Act(operations,"手填番名…",db=>{
+        Act(extras,"手填番名…",db=>{
             var dialog=new ManualTrackingWindow(query.Text){Owner=Window.GetWindow(this)};
             if(dialog.ShowDialog()!=true)return;
             UpdateCreatorAudit();
@@ -153,7 +157,6 @@ public sealed partial class BangumiWatchPanel:UserControl {
             if(table.SelectedItem!=null)table.ScrollIntoView(table.SelectedItem);
             status.Text=$"已手填追踪 {added.Count} 部。下载和投稿未开启，可选中一部后通过搜番关联 Bangumi。";
         });
-        var extras=new WrapPanel();
         Act(extras,"导入核对名单…",db=>{
             var file=new Microsoft.Win32.OpenFileDialog{Filter="核对名单 (*.json)|*.json"};
             if(file.ShowDialog(Window.GetWindow(this))!=true)return;
@@ -192,7 +195,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
         notices.SizeChanged+=(_,_)=>Resize();
         DockPanel.SetDock(actions,Dock.Top);root.Children.Add(actions);
         DockPanel.SetDock(notices,Dock.Bottom);root.Children.Add(notices);
-        root.Children.Add(SourceUi.List(table,"暂无匹配的追番。清除筛选或通过「日本当季」「搜番」添加作品。"));
+        root.Children.Add(SourceUi.List(table,"暂无匹配的追番。清除筛选或通过「日本当季」「备选追踪」添加作品。"));
         table.RowHeight=double.NaN;
         table.MinRowHeight=34;
         void Toggle(string caption,string key,string value,string enabled){
@@ -204,7 +207,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
             cell.SetBinding(IsEnabledProperty,new Binding(enabled){Mode=BindingMode.OneWay});
             cell.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,new Binding("Name"){StringFormat=caption+" {0}"});
             cell.SetValue(ToolTipProperty,key switch{
-                "tracking"=>"关闭追踪会暂停下载、保留下载偏好并关闭投稿。",
+                "tracking"=>"关闭追踪会暂停下载、关闭投稿并永久清理本番可核实的自动下载原片和成片。仅暂停下载请关闭「下载」。",
                 "download"=>"关闭下载会同时关闭投稿。已关联 Bangumi 的番剧才可进入全流程。",
                 _=>"普通作品仅设置投稿开关。整部累计停投的作品开启时会先核对并确认分 P 恢复方案，不立即投稿。"
             });
@@ -290,18 +293,16 @@ public sealed partial class BangumiWatchPanel:UserControl {
                 Act(switches,(value?"开启":"关闭")+label,db=>Change(db,key,value));
                 batch.Add((key,value,(Button)switches.Children[^1]));
             }
-        Act(filters,"来源与分集",db=>{
+        Act(operations,"来源与分集",db=>{
             if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Show=="")throw new InvalidOperationException("请只选中一部番剧。");
             SelectedShow?.Invoke(row.Item.Show);
         });
-        var more=new StackPanel();
-        more.Children.Add(selection);
-        more.Children.Add(switches);
-        more.Children.Add(extras);
-        var advanced=SourceUi.More("批量开关、关联和订阅",more);advanced.Name="WatchExtras";
+        var advanced=SourceUi.More("批量开关",selection,switches,
+            Tip("按 Ctrl 或 Shift 多选，只改筛选范围内选中的作品。只想暂停请关闭下载。关闭追踪将清理已核实的自动下载素材。"));
+        advanced.Name="WatchExtras";
         void SelectionSummary(){
             int n=table.SelectedItems.Count;
-            advanced.Header="批量开关、关联和订阅"+(n==0||advanced.IsExpanded?"":$"    ·    已选 {n} 部");
+            advanced.Header="批量开关"+(n==0||advanced.IsExpanded?"  ·  追踪、下载、投稿":$"  ·  已选 {n} 部");
             selectedCount.Text=$"已选 {n} / {table.Items.Count} 部";
             selectAll.IsEnabled=table.Items.Count>n;
             clear.IsEnabled=n>0;
@@ -310,7 +311,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
             foreach(var (key,value,button) in batch){
                 int targets=table.SelectedItems.Cast<Row>().Count(row=>row.CanChange(key,value));
                 button.IsEnabled=targets>0;
-                button.ToolTip=$"仅更改选中且可操作的 {targets} 部，跳过未变化或受限条目。";
+                button.ToolTip=$"仅更改选中且可操作的 {targets} 部，跳过未变化或受限条目。"+
+                    (key=="tracking"&&!value?"关闭追踪会清理已核实的自动下载素材。只想暂停请关闭下载。":"");
             }
         }
         table.SelectionChanged+=(_,_)=>{if(!refreshingSelection)SelectionSummary();};
@@ -323,9 +325,13 @@ public sealed partial class BangumiWatchPanel:UserControl {
         selectionChanged=SelectionSummary;
         SelectionSummary();
         header.Children.Add(advanced);
+        header.Children.Add(readiness);
+        header.Children.Add(pausedHosts);
         run.Padding=new Thickness(12,4,12,4);
         operations.Children.Add(run);
-        var media=new WrapPanel();more.Children.Add(media);
+        var media=new WrapPanel();
+        header.Children.Add(SourceUi.More("封面、手填番名、关联与订阅",
+            extras,Tip("订阅附件需单独授权。全流程自动选源与按集下载在投稿工作台启动。"),media));
         Act(media,"番薯动漫订阅…",db=>{
             if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Show=="")
                 throw new InvalidOperationException("请只选中一部已关联的番剧。");
@@ -355,13 +361,15 @@ public sealed partial class BangumiWatchPanel:UserControl {
         compare.Click+=(_,_)=>{new TrackingDifferenceWindow{Owner=Window.GetWindow(this)}.ShowDialog();Reload();};
         operations.Children.Add(compare);
         operations.Children.Add(history);
+        operations.Children.Add(checkCatalogs);
+        checkCatalogs.SetBinding(VisibilityProperty,new Binding(nameof(Visibility)){Source=pausedHosts});
         holds.ItemTemplate=SourceUi.Option<string>(host=>hostLabels.GetValueOrDefault(host,host));
         pausedHosts.Children.Add(currentCatalogs);pausedHosts.Children.Add(holds);
         var review=new Button{Name="WatchReviewHold",Content="复核后恢复",Margin=new Thickness(3),Padding=new Thickness(9,4,9,4),
-            ToolTip="暂停满一小时后，实际读取所选站点目录。仅在内容核实后恢复，失败保留暂停。"};
+            ToolTip="到期后只读核对所选站点目录，确认可用才恢复。换网后可复核到期站点。"};
         pausedHosts.Children.Add(review);
-        pausedHosts.Children.Add(checkCatalogs);
         pausedHosts.Children.Add(holdReason);
+        pausedHosts.Children.Add(Tip("网络、验证或限频受限会到期复核。广告只屏蔽具体线路，见「来源顺序」的线路黑名单。"));
         checkCatalogs.Click+=async (_,_)=>{
             if(checkingCatalogs is {} pending){pending.Cancel();return;}
             if(!review.IsEnabled)return;
@@ -497,10 +505,11 @@ public sealed partial class BangumiWatchPanel:UserControl {
         if(db.Control().Intent!="stopped"&&enabled)throw new InvalidOperationException("增加权限前请先停止主队列，关闭权限不受限。");
         int skipped=single==null?table.SelectedItems.Count-chosen.Length:0;
         if(chosen.Length==0)throw new InvalidOperationException("选中作品的开关已符合要求或暂不可更改。");
-        if(single==null&&table.SelectedItems.Count>1){
+        bool untrack=key=="tracking"&&!enabled;
+        if(untrack||single==null&&table.SelectedItems.Count>1){
             var action=(enabled?"开启":"关闭")+(key=="tracking"?"追踪":key=="download"?"下载":"投稿");
             var effect=(key,enabled) switch{
-                ("tracking",false)=>"同时暂停下载并关闭投稿，保留下载偏好。",
+                ("tracking",false)=>"将暂停下载、关闭投稿，并在后台永久删除这些作品由序集自动下载的原片、接收副本，以及生成的普通和分 P 成片。仅清理已核实归属和指纹的文件。已占用或待核的文件稍后复查。手动原片、备份和线上稿件保留。\n\n仅想暂停下载，请取消后关闭「下载」。",
                 ("tracking",true)=>"恢复原有下载偏好，投稿保持关闭。",
                 ("download",false)=>"同时关闭投稿。",
                 ("upload",true)=>"仅更改投稿权限。启动全流程后才会排片投稿。",
@@ -508,7 +517,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
             };
             var names=string.Join("、",chosen.Take(5).Select(x=>x.Name))+(chosen.Length>5?" 等":"");
             if(MessageBox.Show(Window.GetWindow(this),$"{action} {chosen.Length} 部，跳过未变化或受限的 {skipped} 部。\n{names}\n\n{effect}",
-                "确认批量"+action,MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
+                untrack?"关闭追踪并清理本地文件":"确认批量"+action,MessageBoxButton.OKCancel,
+                untrack?MessageBoxImage.Warning:MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
         }
         int success=0;var issues=new List<string>();
         foreach(var item in chosen){
@@ -520,7 +530,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
         if(success>0)UpdateCreatorAudit();
         Refresh(db);
         if(single!=null)readiness.Refresh(true);
-        status.Text=$"已保存 {success} 部，跳过 {skipped} 部，失败 {issues.Count} 部。"+string.Join("　",issues.Take(2));
+        status.Text=$"已保存 {success} 部，跳过 {skipped} 部，失败 {issues.Count} 部。"+
+            (untrack&&success>0?"后台将核对可清理文件，进度和保留原因见运行记录。":"")+string.Join("　",issues.Take(2));
     }
     internal void Reload()=>Run(db=>Refresh(db));
     static string Outcome(BangumiWatchRow item,OnlineWatchStatus? state){
@@ -594,7 +605,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
             }
         }
         currentCatalogs.Text=catalogs.Count>0?$"查集暂停 {catalogs.Count} 站":"其他暂停站点";
-        currentCatalogs.ToolTip="当前已开启下载的查集目录，按站点统计。媒体地址和广告线路另计。\n"+
+        currentCatalogs.ToolTip="已授权且暂时无法查集的目录，按站点统计。可在换网后复核到期站点。广告线路另计。\n"+
             string.Join("\n",catalogs.Select(h=>hostLabels[h]+" · "+holdReasons[h].ReviewLabel(DateTimeOffset.UtcNow)));
         holds.ItemsSource=catalogs.Concat(heldSince.Keys.Except(catalogs,StringComparer.OrdinalIgnoreCase)).ToArray();
         pausedHosts.Visibility=holds.Items.Count==0?Visibility.Collapsed:Visibility.Visible;
@@ -636,7 +647,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
             }finally{refreshingSelection=false;}
         }
         selectionChanged();
-        count.Text=$"显示 {showing.Length} / {rows.Length}　全库追踪 {rows.Count(r=>r.Track)} · 下载 {rows.Count(r=>r.Download)} · 投稿 {rows.Count(r=>r.Upload)} · 待关联 {rows.Count(r=>r.Track&&r.Item.Subject==0)}";
+        count.Text=$"显示 {showing.Length} / {rows.Length}　全库追踪 {rows.Count(r=>r.Track)} · 下载 {rows.Count(r=>r.Download)} · 投稿 {rows.Count(r=>r.Upload)} · 待关联 {rows.Count(r=>r.Track&&r.Item.Subject==0)}"+
+            (holds.Items.Count>0?$" · {currentCatalogs.Text}":"");
     }
     void ManageSubscriptions(Store db){
         if(table.SelectedItem is not Row row||row.Item.Show=="")

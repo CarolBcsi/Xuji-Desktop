@@ -3,6 +3,12 @@ Xuji Mosaic — local anime detection
 This tool runs inference locally. Detection can miss areas and can mark
 unrelated content. Review the rendered video before using it.
 
+Secondary detector (unchanged weights, AGPL-3.0, see NudeNet-LICENSE.txt)
+  NudeNet 640m, v3.4-weights, https://github.com/notAI-tech/NudeNet
+  https://github.com/notAI-tech/NudeNet/releases/tag/v3.4-weights
+  Model tooling: https://github.com/ultralytics/ultralytics/tree/v8.2.46
+  SHA-256 04fe3d77980780c1f8297dc6d7f942fd5b3abe6942a188f742a85241e4f634eb
+
 Model
   DeepGHS, anime_censor_detection, censor_detect_v1.0_s
   https://huggingface.co/deepghs/anime_censor_detection
@@ -46,3 +52,13 @@ folders. Each component remains subject to its own terms.
 Microsoft DirectML is covered by Microsoft's DirectML software license
 terms. See licenses/Microsoft.AI.DirectML/LICENSE.txt for the Windows use
 terms and data collection information.
+
+Optional secondary detector
+
+  NudeNet, 640m.onnx, v3.4-weights
+  https://github.com/notAI-tech/NudeNet/releases/tag/v3.4-weights
+  SHA-256 04fe3d77980780c1f8297dc6d7f942fd5b3abe6942a188f742a85241e4f634eb
+  The upstream project publishes its terms separately from the primary
+  model's MIT notice. See the repository's GNU AGPL v3 license at
+  https://github.com/notAI-tech/NudeNet/blob/v3/LICENSE
+  No Python runtime or NudeNet package is required for local inference.

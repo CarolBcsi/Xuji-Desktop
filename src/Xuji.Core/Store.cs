@@ -68,7 +68,8 @@ public sealed partial class Store : IDisposable {
  public void SetPermission(string id,string key,bool value)=>ApplyPermission(id,key,value,null);
  public void SetWatchPermission(BangumiWatchRow expected,string key,bool value)=>
     ApplyPermission(expected.Show,key,value,expected);
- void ApplyPermission(string id,string key,bool value,BangumiWatchRow? expected)=>Atomic(()=>{
+ void ApplyPermission(string id,string key,bool value,BangumiWatchRow? expected){
+  bool wake=Atomic(()=>{
   bool excluded=MigrationExcluded(id);
   if(key=="upload"&&value&&SeriesUploadHeld(id))throw new InvalidOperationException("该作已自动停投，请在「审核与修订 → 停投与恢复」核对后恢复整部上传。");
   if(key=="upload"&&value&&excluded)throw new InvalidOperationException("原名单明确排除了上传，须先单独复核迁移排除。");
@@ -91,8 +92,11 @@ public sealed partial class Store : IDisposable {
   if(prior.CanDownload&&!next.CanDownload)RevokeMirrors(id);
   else if(row.Upload&&!next.Upload)RevokeMirrors(id,true);
   Event("PERMISSION",id+" "+key+"="+value);
-  return true;
- });
+  return key=="tracking"&&row.Tracking!=next.Tracking&&
+      TrackCleanupIntent(row with{Tracking=next.Tracking,Upload=next.Upload});
+  });
+  if(wake&&RuntimePaths.TestDirectory==null)WakeTrackingCleanup();
+ }
  public ImportReport Import(string file){
   var bytes=File.ReadAllBytes(file);var hash=Convert.ToHexString(SHA256.HashData(bytes));using var doc=JsonDocument.Parse(bytes);
   var rows=doc.RootElement.GetProperty("items").EnumerateArray().Select(x=>{

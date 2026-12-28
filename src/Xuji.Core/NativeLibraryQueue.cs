@@ -443,7 +443,8 @@ internal static class NativeLibraryQueue {
                 var suggestion=CreatorTitles.Suggest(id,owner.Site,ep,titles.Plans,titles.History);
                 if(suggestion.Duplicate&&target==null){occupied++;continue;}
                 var name=string.IsNullOrWhiteSpace(owner.Local)?owner.Site:owner.Local;
-                var output=MediaLibraryPaths.EpisodePath(target?.Traffic?.Folder(folders.Output)??folders.Output,name,ep);
+                var output=target?.Traffic?.OutputPath(folders.Output,Store.UniqueRevisionTitle(owner,owners),ep)??
+                    MediaLibraryPaths.EpisodePath(folders.Output,name,ep);
                 string? reason=null;
                 var evidence=single==null?LocalEpisodeRender.Read(raw.Path,output,out reason,target?.Traffic):null;
                 if(reason!=null){Hold(reason);continue;}
@@ -641,7 +642,8 @@ public sealed partial class Store {
             LocalProgrammeQuality.RequireAsync(local.Raw.Path,checker,ct).GetAwaiter().GetResult();
             return MirrorHash(pin,ct).GetAwaiter().GetResult()==choice.Digest;
         }
-        if(MediaLibraryPaths.EpisodePath(local.Traffic?.Folder(folders.Output)??folders.Output,name,local.Raw.Episode)!=local.Output||
+        if((local.Traffic?.OutputPath(folders.Output,UniqueRevisionTitle(owner,owners),local.Raw.Episode)??
+                MediaLibraryPaths.EpisodePath(folders.Output,name,local.Raw.Episode))!=local.Output||
            !LocalEpisodeIndex.Read(folders.Download,owners,ct).Contains(local.Raw)||
            LocalEpisodeRender.Read(local,out _) is not {} evidence||
            LibraryCaption(local.Raw,owner,local.Season,local.Subject,evidence.SourceHash).Language!=local.Caption||

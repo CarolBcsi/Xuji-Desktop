@@ -5,16 +5,16 @@ namespace Xuji.Mosaic;
 
 internal sealed record ScanReport(int Regions,int Frames,int MaskedFrames,string Summary);
 
-internal sealed class MosaicVideo(string encoder,string source,string target,int width,int height,string rate,double length) {
+internal sealed partial class MosaicVideo(string encoder,string source,string target,int width,int height,string rate,double length) {
     internal delegate List<(int X,int Y,int W,int H,float Score)> Detector(byte[] frame);
-    readonly record struct Box(int X,int Y,int Right,int Bottom);
     readonly record struct Hit(int Frame,Box Area);
     const int Size=640;
     static int Inner(int dim,int longest)=>Math.Clamp((int)Math.Round(dim*Size/(4d*longest))*4,4,Size);
 
     // Both passes use the same timeline. The second pass consumes exactly
     // one mask per frame, including empty masks for sections with no hits.
-    internal ScanReport ProcessVideo(Detector detect,Action<string> status){
+    internal ScanReport ProcessVideo(Detector detect,Action<string> status,byte[]? sticker=null,bool enhanced=false,Detector? secondary=null){
+        if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
            ||width is <64 or >8192||height is <64 or >8192||width%2!=0||height%2!=0
@@ -25,9 +25,8 @@ internal sealed class MosaicVideo(string encoder,string source,string target,int
         double fps=(double)numerator/denominator;
         if(fps<1||fps>120)throw new InvalidDataException("暂不支持该帧率。");
         int w=Inner(width,Math.Max(width,height)),h=Inner(height,Math.Max(width,height));
-        int dx=(Size-w)/2,dy=(Size-h)/2;
         string timing=$"setpts=PTS-STARTPTS,fps=fps={rate}:round=near";
-        string filter=$"{timing},scale={w}:{h}:flags=bicubic,pad=640:640:{dx}:{dy}:color=0x727272,format=rgb24";
+        var (filter,views)=ScanViews(timing,w,h,enhanced);
         var hits=new List<Hit>();
         int frames=0;
         var clock=Stopwatch.StartNew();
@@ -38,17 +37,21 @@ internal sealed class MosaicVideo(string encoder,string source,string target,int
         }
         Pipe(false,["-map","0:v:0","-an","-vf",filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var rgb=new byte[Size*Size*3];
+            void Inspect(Tile view,Detector model){
+                foreach(var (x,y,bw,bh,_) in model(rgb)){
+                    if(view.Project(x,y,bw,bh,w,h) is not {} b)continue;
+                    int marginX=Math.Max(12,(b.Right-b.X+2)/3),marginY=Math.Max(12,(b.Bottom-b.Y+2)/3);
+                    hits.Add(new(frames,new(Math.Max(0,b.X-marginX),Math.Max(0,b.Y-marginY),
+                        Math.Min(w,b.Right+marginX),Math.Min(h,b.Bottom+marginY))));
+                }
+            }
             while(true){
-                int read=input.ReadAtLeast(rgb,rgb.Length,false);
-                if(read==0)break;
-                if(read!=rgb.Length)throw new InvalidDataException("视频帧不完整，处理已中止。");
-                foreach(var (x,y,bw,bh,_) in detect(rgb)){
-                    int left=Math.Max(0,x-dx),top=Math.Max(0,y-dy);
-                    int right=Math.Min(w,x+bw-dx),bottom=Math.Min(h,y+bh-dy);
-                    if(left>=right||top>=bottom)continue;
-                    int marginX=Math.Max(12,(right-left+2)/3),marginY=Math.Max(12,(bottom-top+2)/3);
-                    hits.Add(new(frames,new(Math.Max(0,left-marginX),Math.Max(0,top-marginY),
-                        Math.Min(w,right+marginX),Math.Min(h,bottom+marginY))));
+                for(int i=0;i<views.Length;i++){
+                    int read=input.ReadAtLeast(rgb,rgb.Length,false);
+                    if(read==0&&i==0)return;
+                    if(read!=rgb.Length)throw new InvalidDataException("视频帧或放大分块不完整，处理已中止。");
+                    Inspect(views[i],detect);
+                    if(i==0&&secondary!=null)Inspect(views[i],secondary);
                 }
                 Progress("逐帧检查",++frames,length*fps);
             }
@@ -61,26 +64,33 @@ internal sealed class MosaicVideo(string encoder,string source,string target,int
         var stamps=new List<string>();
         string Stamp(int index)=>TimeSpan.FromSeconds(index/fps).ToString(@"hh\:mm\:ss\.f");
         int block=Math.Clamp(Math.Min(width,height)/20,16,96);
-        string graph=$"[0:v:0]{timing},format=yuv420p,split=2[bg][src];"+
+        string graph=sticker!=null?
+            $"[0:v:0]{timing},format=yuv420p[bg];[1:v]scale={width}:{height}:flags=neighbor,format=yuva420p[fg];"+
+            "[bg][fg]overlay=shortest=1:format=yuv420[v]":
+            $"[0:v:0]{timing},format=yuv420p,split=2[bg][src];"+
             $"[src]pixelize=w={block}:h={block}:mode=avg[p];"+
             $"[1:v]scale={width}:{height}:flags=neighbor,format=gray[mask];"+
             "[p][mask]alphamerge=shortest=1[fg];[bg][fg]overlay=shortest=1:format=yuv420[v]";
-        Pipe(true,["-f","rawvideo","-pix_fmt","gray","-s",$"{w}x{h}","-r",rate,"-i","pipe:0",
+        Pipe(true,["-f","rawvideo","-pix_fmt",sticker==null?"gray":"bgra","-s",$"{w}x{h}","-r",rate,"-i","pipe:0",
             "-filter_complex",graph,"-map","[v]","-map","0:a:0","-c:v","libx264","-threads","3",
             "-crf","17","-preset","veryfast","-c:a","copy","-map_metadata","-1","-map_chapters","-1",
             "-movflags","+faststart","-n",target],output=>{
-            var mask=new byte[w*h];
+            var mask=new byte[w*h*(sticker==null?1:4)];
+            var regions=new List<Box>();
             int first=0;
             for(int index=0;index<frames;index++){
                 Array.Clear(mask);
+                regions.Clear();
                 while(first<hits.Count&&hits[first].Frame<index-guard)first++;
                 bool visible=false;
                 for(int i=first;i<hits.Count&&hits[i].Frame<=index+guard;i++){
                     var b=hits[i].Area;
-                    for(int row=b.Y;row<b.Bottom;row++)
+                    if(sticker!=null)MergeSticker(regions,b);
+                    else for(int row=b.Y;row<b.Bottom;row++)
                         mask.AsSpan(row*w+b.X,b.Right-b.X).Fill(255);
                     visible=true;
                 }
+                if(sticker!=null)foreach(var box in regions)DrawSticker(mask,sticker,w,h,box);
                 if(visible){masked++;if(begin<0)begin=index;}
                 if(begin>=0&&(!visible||index==frames-1)){
                     ranges++;
