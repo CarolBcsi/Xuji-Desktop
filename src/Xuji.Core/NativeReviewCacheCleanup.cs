@@ -13,6 +13,7 @@ public sealed record ReviewCacheSweep(int Files,long Bytes,int UnverifiedFiles,l
 public sealed partial class Store {
     sealed record RetiredRender(long Aid,long PublishedAid,long Cid,string Action,string File,string Digest,long Season,int Episode,string? PassedPrior,bool Rejected);
     sealed class ReviewCacheIndex {
+        internal bool Ready;
         internal readonly Dictionary<string,RetiredRender> Completed=new(StringComparer.OrdinalIgnoreCase);
         internal readonly HashSet<string> Keep=new(StringComparer.OrdinalIgnoreCase);
         internal void Protect(string? path){
@@ -116,7 +117,8 @@ public sealed partial class Store {
                 if(!reader.IsDBNull(i))index.Protect(reader.GetString(i));
         }
         ProtectFiles("render_jobs","SELECT source,tail,output FROM render_jobs");
-        ProtectFiles("local_intake","SELECT local_file,tail,output FROM local_intake");
+        ProtectFiles("local_intake","SELECT source,local_file,tail,output FROM local_intake");
+        index.Ready=true;
         return index;
     }
 
@@ -176,7 +178,7 @@ public sealed partial class Store {
         long bytes=0,unverifiedBytes=0;
         foreach(var file in ManagedRenderFiles(uid)){
             ct.ThrowIfCancellationRequested();
-            if(!AutomaticReviewFile(file,out var aid,out var action)||snapshot.Keep.Contains(file))continue;
+            if(!AutomaticReviewFile(file,out var aid,out var action)||!snapshot.Ready||snapshot.Keep.Contains(file))continue;
             try{
                 var gate=Path.Combine(folder,$"{aid}.lock");
                 MediaEngine.RejectLinks(file);
@@ -187,7 +189,7 @@ public sealed partial class Store {
                 if(!snapshot.Completed.TryGetValue(file,out var proof)||proof.Aid!=aid||proof.Action!=action||proof.File!=file){
                     unverified++;unverifiedBytes+=item.Length;continue;
                 }
-                if(files+archived>=limit)continue;
+                if(files+archived>=limit||CacheTokenUsed(uid,file,proof.PublishedAid!=proof.Aid?proof.Aid:0))continue;
                 // Preview never creates a lock, modifies a database or reads
                 // media bytes. The execution path uses the renderer's lock.
                 using var guard=apply?new FileStream(gate,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose):null;
@@ -218,6 +220,7 @@ public sealed partial class Store {
                     if(!Atomic(()=>{
                         ct.ThrowIfCancellationRequested();
                         if(!ReviewCacheEvidence(uid).Allows(proof)||NativeReviewMedia.OutputFolder(uid)!=folder||
+                           CacheTokenUsed(uid,file,proof.PublishedAid!=proof.Aid?proof.Aid:0)||
                            IsReviewTail(file)||!ReviewCacheHandleMatches(handle,file))return false;
                         ct.ThrowIfCancellationRequested();
                         if(!proof.Rejected){

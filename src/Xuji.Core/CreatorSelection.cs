@@ -34,6 +34,8 @@ public sealed record CreatorPick(CreatorQueueItem? Next, string Basis, int Eligi
     [JsonIgnore] internal Dictionary<int,string> ExcludedByIndex {get;init;}=[];
     [JsonIgnore] internal Dictionary<int,string> KindsByIndex {get;init;}=[];
     [JsonIgnore] internal Dictionary<int,string> PriorityReasonsByIndex {get;init;}=[];
+    [JsonIgnore] internal Dictionary<int,int> AutomaticPositions {get;init;}=[];
+    [JsonIgnore] internal Dictionary<int,string> AutomaticReasons {get;init;}=[];
 }
 
 /// <summary>
@@ -139,12 +141,21 @@ public static class CreatorSelection
         var parked=allCandidates.Where(x=>removed?.Contains(QueueKey(x.Item))==true).Select(x=>x.Item).ToArray();
         eligible.RemoveAll(x=>removed?.Contains(QueueKey(x.Item))==true);
         var collectionOrder=allCandidates.Select(x=>x.Item.Collection).Distinct().Select((value,position)=>(value,position)).ToDictionary(x=>x.value,x=>x.position);
-        Dictionary<int,string> PriorityReasons()=>allCandidates.GroupBy(x=>x.Item.Index).ToDictionary(g=>g.Key,
-            g=>$"{mode switch{PriorityMode.Gaps=>"缺口优先",PriorityMode.Repairs=>"补档优先",_=>"常规顺序"}} · {g.First().Kind} · {g.First().Basis}");
+        var automatic=allCandidates.OrderBy(x=>x.Rank).ThenBy(x=>collectionOrder[x.Item.Collection])
+            .ThenBy(x=>ascending?x.Item.Episode:-x.Item.Episode)
+            .Select((x,n)=>(x.Item.Index,n)).ToDictionary(x=>x.Index,x=>x.n);
+        var scheme=mode switch{PriorityMode.Gaps=>"缺口优先",PriorityMode.Repairs=>"补档优先",_=>"常规顺序"};
+        var reasons=allCandidates.ToDictionary(x=>x.Item.Index,x=>
+            $"{scheme} · {(ascending?"同番按集号升序":"同番最新集优先")} · {x.Basis}");
+        bool Manual(CreatorQueueItem item)=>manualOrder?.GetValueOrDefault(QueueKey(item),int.MaxValue) is >=0 and <int.MaxValue
+            &&removed?.Contains(QueueKey(item))!=true;
+        Dictionary<int,string> PriorityReasons()=>allCandidates.ToDictionary(x=>x.Item.Index,
+            x=>(Manual(x.Item)?"手动排序 · ":"")+reasons[x.Item.Index]);
         CreatorQueueItem[] Choices()=>eligible.OrderBy(x=>manualOrder?.GetValueOrDefault(QueueKey(x.Item),int.MaxValue)??int.MaxValue)
-            .ThenBy(x=>x.Rank).ThenBy(x=>collectionOrder[x.Item.Collection]).ThenBy(x=>ascending?x.Item.Episode:-x.Item.Episode).Select(x=>x.Item).ToArray();
+            .ThenBy(x=>automatic[x.Item.Index]).Select(x=>x.Item).ToArray();
         CreatorPick Unavailable()=>new(null,"手选集的文件、回执或资格已变，请重新选择。不会改投其他集。",
             eligible.Count,excluded){Choices=Choices(),ParkedChoices=parked,ExcludedByIndex=excludedByIndex,
+                AutomaticPositions=automatic,AutomaticReasons=reasons,
                 KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
         bool SameItem(CreatorQueueItem row)=>requested!=null&&row.Collection==requested.Collection&&
             row.Show==requested.Show&&row.Episode==requested.Episode&&row.Title==requested.Title&&
@@ -168,13 +179,15 @@ public static class CreatorSelection
                 continue;
             }
             var origin=pick.Item.Fresh==null?"":"本机新出片 · 指纹一致 · ";
-            var order=requested!=null?" · 手动选集":ascending?" · 同番按集号升序":" · 同番最新集优先";
+            var order=requested!=null?" · 手动选集":Manual(pick.Item)?" · 手动排序":ascending?" · 同番按集号升序":" · 同番最新集优先";
             return new(pick.Item,origin+pick.Basis+order+" · 待提交前复核",
                        eligible.Count,excluded){Kind=pick.Kind,Choices=Choices(),ParkedChoices=parked,
+                           AutomaticPositions=automatic,AutomaticReasons=reasons,
                            ExcludedByIndex=excludedByIndex,KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
         }
         if(requested!=null)return Unavailable();
         return new(null, "没有符合条件的本机库存。", 0, excluded){Choices=Choices(),ParkedChoices=parked,
+            AutomaticPositions=automatic,AutomaticReasons=reasons,
             ExcludedByIndex=excludedByIndex,KindsByIndex=allCandidates.ToDictionary(x=>x.Item.Index,x=>x.Kind),PriorityReasonsByIndex=PriorityReasons()};
     }
 

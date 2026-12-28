@@ -26,7 +26,14 @@ public sealed partial class CreatorWorkspace {
         reviewHome.Foreground=CreatorVisual.Accent;
         reviewHome.FontWeight=FontWeights.SemiBold;
         reviewHome.ToolTip=reviewShortcut.ToolTip="逐集查看打码进度、审阅副本或改用贴纸。播放不会恢复投稿。";
-        return new WrapPanel{Margin=new(0,0,0,6),Children={holdsLink,reviewHome,batchLink,space}};
+        var custom=HoldAction("OpenPostingSettings","自定义设置");
+        custom.Click+=(_,_)=>{
+            if(Window.GetWindow(this) is MainWindow home)home.ShowCustomSettings();
+            else if(Window.GetWindow(this) is {} host)AutoTailOverview.Edit(host);
+        };
+        var ordering=HoldAction("QuickOrder","排片顺序");
+        ordering.Click+=(_,_)=>ShowQueueTool(true);
+        return new WrapPanel{Margin=new(0,0,0,6),Children={holdsLink,reviewHome,batchLink,ordering,custom,space}};
     }
 
     MosaicKey? SavedKey(PostingHold? item){
@@ -93,6 +100,16 @@ public sealed partial class CreatorWorkspace {
         body.Children.Add(CreatorVisual.Text("先看整集副本，确认遮挡效果后再恢复本集。未确认前保留原片与停投状态。"));
         reviewNotice.Text="";
         body.Children.Add(MosaicOptionsPanel());
+        var folder=Path.Combine(AppContext.BaseDirectory,"tools","mosaic");
+        var models=HoldAction("OpenDetectorFolder","打开模型目录");
+        var installed=new[]{"model.onnx","640m.onnx"}.Select(name=>new FileInfo(Path.Combine(folder,name))).ToArray();
+        string sizes=string.Join("    ",installed.Select((f,i)=>(i==0?"动漫模型":"辅助模型")+(f.Exists?$" {f.Length/1048576d:N1} MiB":" 未安装")));
+        models.ToolTip=folder;models.IsEnabled=Directory.Exists(folder);
+        models.Click+=(_,_)=>{
+            try{MediaEngine.RejectLinks(folder);Process.Start(new ProcessStartInfo(folder){UseShellExecute=true});}
+            catch(Exception error)when(error is not OutOfMemoryException){reviewNotice.Text=error.Message;}
+        };
+        body.Children.Add(new WrapPanel{Margin=new(0,6,0,0),Children={models,CreatorVisual.Text(sizes)}});
         reviewNotice.Margin=new(0,6,0,6);
         body.Children.Add(reviewNotice);
         body.Children.Add(reviewRows);

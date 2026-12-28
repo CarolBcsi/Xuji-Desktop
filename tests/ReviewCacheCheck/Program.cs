@@ -144,6 +144,33 @@ var busy=Twin();
 using(var lease=new FileStream(Path.Combine(cache,"41.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose))
     Check(db.SweepDuplicateCache(uid,true,default).Files==0&&File.Exists(busy),"出片占用时不回收");
 Check(db.SweepDuplicateCache(uid,true,default).Files==1&&db.SweepDuplicateCache(uid,true,default).Files==0,"再次执行不重复回收");
+string Interrupted(bool old=true,bool signature=true){
+    string file=Path.Combine(cache,"xuji-cut-"+Guid.NewGuid().ToString("N")+".mp4");
+    var sample=new byte[1000];
+    if(signature)"ftypisom"u8.CopyTo(sample.AsSpan(4));
+    File.WriteAllBytes(file,sample);
+    if(old){File.SetCreationTimeUtc(file,DateTime.UtcNow.AddDays(-2));File.SetLastWriteTimeUtc(file,DateTime.UtcNow.AddDays(-2));}
+    return file;
+}
+string abandoned=Interrupted(),recent=Interrupted(false),other=Interrupted(true,false),inUse=Interrupted();
+using(var hold=File.OpenRead(inUse)){
+    Check(db.SweepInterruptedCuts(uid,false,default) is {Files:1,Bytes:1000}&&File.Exists(abandoned),"仅预览 24 小时前受管剪辑临时文件");
+    Check(db.SweepInterruptedCuts(uid,true,default).Files==1&&!File.Exists(abandoned)&&File.Exists(recent)&&File.Exists(other)&&
+        File.Exists(inUse),"保留新文件、非剪辑文件和占用中的临时文件");
+}
+using(var sql=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
+    DataSource=RuntimePaths.Database,Pooling=false}.ToString())){
+    sql.Open();
+    var spare=Twin();
+    using var cmd=sql.CreateCommand();
+    cmd.CommandText="CREATE TABLE IF NOT EXISTS native_held_episode_split(uid INTEGER,record TEXT);";
+    cmd.ExecuteNonQuery();
+    cmd.CommandText="INSERT INTO native_held_episode_split(uid,record) VALUES(1000,$body)";
+    cmd.Parameters.AddWithValue("$body",System.Text.Json.JsonSerializer.Serialize(new{Original=inUse,Selected=spare}));
+    cmd.ExecuteNonQuery();
+    Check(db.SweepInterruptedCuts(uid,true,default).Files==0&&db.SweepDuplicateCache(uid,true,default).Files==0&&
+        File.Exists(spare)&&File.Exists(inUse),"跨账号的持久化分 P 选片覆盖缓存清理");
+}
 sealed class InlineProgress(Action<string> report):IProgress<string>{
     public void Report(string text)=>report(text);
 }

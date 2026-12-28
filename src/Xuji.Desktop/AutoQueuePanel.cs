@@ -169,6 +169,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         };
     }
     bool queueEditBusy,applyingPriority;
+    ManualUploadQueueEntry[]? manualSnapshot;
     internal bool ConfigurationLocked {get;set;}
     internal void UpdateLiveControls(){
         bool editable=!ConfigurationLocked&&ranking==null;
@@ -187,6 +188,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         PrepareLocal.Visibility=files.Visibility=Visibility.Collapsed;
         workNames=WorkNames.Empty;
         visiblePlanRows=[];visibleQueueRows=[];visibleParkedRows=[];
+        manualSnapshot=null;
         workflowIndex=null;workflowPick=null;workflowPosts=[];workflowOnlineStates=[];workflowReviewActions=[];localActivity=null;
         workflowMissing=[];workflowRefusals=[];workflowRights=[];
         projectedPlan=[];findPlan.Clear();planScope.SelectedIndex=0;
@@ -439,7 +441,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         uploadRows.SelectionChanged+=(_,_)=>UpdateQueueEditControls();
         parkedRows.SelectionChanged+=(_,_)=>UpdateQueueEditControls();
         priority.SelectionChanged+=async (_,_)=>{ShowPreferenceState();if(!applyingPriority&&(started||directory!=null))await Reload();};
-        episodeOrder.SelectionChanged+=async (_,_)=>{ShowPreferenceState();if(started||directory!=null)await Reload();};
+        episodeOrder.SelectionChanged+=async (_,_)=>{ShowPreferenceState();if(!applyingPriority&&(started||directory!=null))await Reload();};
     }
 
     async Task Reload(CreatorQueueItem? requested=null){
@@ -471,7 +473,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         try{
             var account=uid;
             var deferred=DeferredEdits?.Invoke(account)??new HashSet<long>();
-            var (plan,total,pick,report,posts,causes,editing,names,series)=await Task.Run(async ()=>{
+            var (plan,total,pick,report,posts,causes,editing,names,series,orderSnapshot)=await Task.Run(async ()=>{
                 if(!File.Exists(RuntimePaths.Database))throw new InvalidDataException("未找到当前追番权限，暂停排片。");
                 using var db=new Store(RuntimePaths.Database);
                 var labels=WorkNames.Read(db,batch);
@@ -523,7 +525,7 @@ public sealed partial class AutoQueuePanel : UserControl {
                     CreatorWorkspace.PlannedTrafficEdits(db,account,batch,allowed,deferred):[];
                 var splits=allowed is {Continuous:true}&&batch!=null?
                     SeriesQueue.Build(db,account,allowed,ref result,source.Token,snapshot,manualOrder,requested==null):new SeriesQueue();
-                return (rebuilt,index,result,details,receipts,causes,editing,labels,splits);
+                return (rebuilt,index,result,details,receipts,causes,editing,labels,splits,controls);
             });
             if(closed||source.IsCancellationRequested)return;
             if(allowed is {Continuous:true}&&requested==null){
@@ -533,6 +535,8 @@ public sealed partial class AutoQueuePanel : UserControl {
                 pick=series.WithVisibleOrder(chosen,pick.Choices);
             }
             seriesQueue=series;
+            manualSnapshot=orderSnapshot;
+            pick=WithOrderReasons(pick,pick.Choices,pick.ParkedChoices,true);
             workNames=names;
             NativePlan=plan;
             plannedEdits=editing;
@@ -883,6 +887,8 @@ public sealed partial class AutoQueuePanel : UserControl {
         visiblePlanRows=visiblePlanRows.Select(row=>{
             var key=QueueKey(row.Collection,row.Episode);
             if(row.ScheduleOnly||IsObservedPostStage(row.Stage))return row with{Sequence=null,RemovedSequence=null};
+            if(workflowPick?.PriorityReasonsByIndex.TryGetValue(row.Item.Index,out var why)==true)
+                row=row with{PriorityReason=why};
             if(ready.TryGetValue(key,out int sequence))return row with{State="可上传",Stage="就绪",Sequence=sequence,
                 RemovedSequence=null,Reason="已进入最终上传顺序，可上移、下移或移出"};
             if(parked.TryGetValue(key,out int removed))return row with{State="已移出",Stage="暂停",Sequence=null,
@@ -904,7 +910,8 @@ public sealed partial class AutoQueuePanel : UserControl {
         parkedRows.ItemsSource=visibleParkedRows;
         queueEditHint.Text=pick.Choices.Length==0&&pick.ParkedChoices.Length==0
             ?"目前没有符合当前名单和本机成片条件的待上传项目。已停投、未绑定或已投稿项目不会出现在这里。"
-            :"尚未开始的项目可调序，已移出的项目可恢复。新增项目排在已保存顺序之后。";
+            :OrderScheme+"。"+(pick.Choices.Any(item=>pick.PriorityReasonsByIndex.GetValueOrDefault(item.Index,"").StartsWith("手动排序",StringComparison.Ordinal))?
+                "手动排序优先。恢复自动排序后，未开始的项目按当前方案排列。":"可上移、下移或移出未开始的项目。");
         RefreshPlanRows();
         UpdateQueueEditControls();
     }
@@ -1124,6 +1131,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         bool Movable(int n)=>enabled&&n>=0&&n<uploadRows.Items.Count&&
             uploadRows.Items[n] is QueueRow row&&!IsCurrentTask(row.Item);
         removeFromQueue.IsEnabled=enabled;
+        restoreAutomatic.IsEnabled=block.Length==0&&workflowPick!=null&&manualSnapshot?.Any(r=>!r.Removed)==true;
         moveUp.IsEnabled=Movable(at-1);
         moveDown.IsEnabled=Movable(at+1);
         restoreToQueue.IsEnabled=block.Length==0&&parkedRows.SelectedItem is QueueRow parked&&!IsCurrentTask(parked.Item);
@@ -1176,6 +1184,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             if(restore)pending.Add(row);
             db.SaveManualUploadQueueState(uid,pending.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),
                 row.Item.Collection,row.Item.Episode,!restore,row.Item,Scope,directory);
+            manualSnapshot=db.ManualUploadQueue(uid);
             var parked=parkedRows.Items.Cast<QueueRow>().Where(x=>x!=row).ToList();
             if(!restore)parked.Add(row);
             visibleQueueRows=Numbered(pending);visibleParkedRows=Numbered(parked);
@@ -1218,17 +1227,21 @@ public sealed partial class AutoQueuePanel : UserControl {
     }
     bool IsCurrentTask(CreatorQueueItem item)=>claimedItem is {} current&&
         item.Collection==current.Collection&&item.Episode==current.Episode||
+        TransmittingEdit?.Invoke() is {} edit&&edit.Uid==uid&&edit.Collection.ToString()==item.Collection&&edit.Episode==item.Episode||
         long.TryParse(item.Collection,out long collection)&&Scope?.IsClaiming(collection,item.Episode)==true;
-    void ApplyQueueEdit(){
+    void ApplyQueueEdit(IReadOnlySet<(string Collection,int Episode)>? pinned=null){
         seriesQueue.ManualOrderChanged();
-        RefreshPlanRows();
         if(workflowPick is not {} old)return;
         var pending=visibleQueueRows.Select(x=>x.Item).ToArray();
-        var next=claimedItem??(manualSelection&&Current!=null&&pending.Contains(Current)?Current:pending.FirstOrDefault(i=>!seriesQueue.Waiting(i)));
+        bool Free(CreatorQueueItem item)=>!seriesQueue.Waiting(item)&&!IsCurrentTask(item)&&
+            pinned?.Contains((item.Collection,item.Episode))!=true;
+        var next=claimedItem??(manualSelection&&Current!=null&&pending.Contains(Current)&&Free(Current)?Current:pending.FirstOrDefault(Free));
         var kind=next==null?"":next.Revision!=null?"补档":old.KindsByIndex.GetValueOrDefault(next.Index,"新增");
         var pick=old with{Choices=pending,ParkedChoices=visibleParkedRows.Select(x=>x.Item).ToArray(),
             Eligible=pending.Count(i=>!seriesQueue.Waiting(i)),Next=next,Kind=kind};
+        pick=WithOrderReasons(pick,pending,pick.ParkedChoices,false);
         workflowPick=pick;
+        RefreshPlanRows();
         Scope?.PreparedSeries.Retain(seriesQueue.Ordered(pending));
         if(claimedItem!=null)return;
         bool manual=manualSelection&&next!=null;
@@ -1236,11 +1249,11 @@ public sealed partial class AutoQueuePanel : UserControl {
         manualSelection=manual;
         ShowChoices(pick,manual);
         title.Text=choices.Visibility==Visibility.Visible?"":next?.Title??"";
+        basis.Text=next==null?"当前没有待投项目。":pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
         if(ReferenceEquals(Current,next))return;
         Current=next;
         CurrentKind=kind;
         meta.Text=next==null?"":$"第 {next.Episode} 集  ·  {kind}"+(next.Fresh?.Caption is {Length:>0} caption?$"  ·  {caption}":"");
-        basis.Text=next==null?"当前没有待投项目。":pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
         Picked?.Invoke(next);
     }
     Task<CreatorQueueControlResult> SaveQueueOrder(List<QueueRow> rows){
@@ -1250,6 +1263,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             using var db=new Store(RuntimePaths.Database);
             var previous=uploadRows.Items.Cast<QueueRow>().Select(x=>x.Item).ToArray();
             db.ReorderManualUploadQueue(uid,rows.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),previous,Scope,directory);
+            manualSnapshot=db.ManualUploadQueue(uid);
             visibleQueueRows=Numbered(rows);uploadRows.ItemsSource=visibleQueueRows;
             ApplyQueueEdit();queueEditHint.Text="顺序已保存，下次领取任务时生效；当前任务保持不变。";
             return Task.FromResult(new CreatorQueueControlResult(true,"moved",queueEditHint.Text));

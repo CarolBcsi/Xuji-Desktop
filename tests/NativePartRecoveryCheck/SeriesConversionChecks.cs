@@ -72,6 +72,34 @@ internal static class SeriesConversionChecks {
             db.ObserveReviews(uid,directory);
             check(Latest()==ready&&await Prepare(directory)==0&&Latest()==ready&&db.NativePosts(uid).Single()==post,
                 "重复退回观察和转换不重新出片、不新建回执 "+post.Stage);
+            if(!wasPublic){
+                var planned=Store.ReviewParts(ready)!;
+                var missing=planned[1].File;
+                var parked=Path.Combine(Path.GetDirectoryName(output)!,"模拟分段移走-"+Guid.NewGuid().ToString("N")+".mp4");
+                File.Move(missing,parked);
+                int Recover()=>db.RequeueMissingRevisions(uid,db.ReviewScope(uid,grant,directory,false),directory,
+                    candidate=>Current()&&grant.AllowsReview(candidate),ct);
+                using(var lease=NativeTransferLease.Begin(RuntimePaths.Database,uid))
+                    check(Recover()==0&&Latest()==ready,"缺少第二 P 仍须等待正在进行的传输释放");
+                using(var pin=File.Open(planned[0].File,FileMode.Open,FileAccess.Read,FileShare.None))
+                    check(Recover()==0&&Latest()==ready,"同组另一 P 被占用不重排");
+                var original=planned[0].File;
+                var preserved=parked+".bak";
+                File.Move(original,preserved);
+                File.Copy(parked,original);
+                check(Recover()==0&&Latest()==ready,"缺少一 P 同时另一 P 摘要发生变化，拒绝重排");
+                File.Move(original,parked+".other");
+                File.Move(preserved,original);
+                check(Recover()==1&&Latest()==(ready with{Output="",Digest="",PartList=null,OutputCaption=null,SplitCaption=null})&&
+                    db.NativePosts(uid).Single()==post&&MediaEngine.Hash(original)==planned[0].Sha256,
+                    "仅解绑明确缺件的整组自动分 P，保留其他分段、授权、原片与回执");
+                var pending=Latest();
+                var rebuilt=await NativeReviewMedia.RenderAsync(RuntimePaths.Database,pending,directory,pending.Tail,null,ct,Current);
+                ready=Latest();
+                check(rebuilt!=null&&rebuilt.Output!=original&&Store.ReviewParts(ready) is {Length:2}&&
+                    db.ManagedRevision(uid,grant,directory)?.Revision==ready&&ready.BeforeRestart==prior,
+                    "同一档分 P 重新出片后可再次进入可执行队列");
+            }
             return ready;
         }
 

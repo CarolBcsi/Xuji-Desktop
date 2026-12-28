@@ -72,6 +72,53 @@ Check(Path.GetDirectoryName(draft.Output)==Path.Combine(dirs.Output,show,"投稿
     !db.IsManagedRevisionFile(ReviewNow(),output)&&!Directory.GetFiles(NativeReviewMedia.OutputFolder(uid),"*.mp4").Any()&&
     MediaEngine.Hash(output)==receipt.OutputHash,"修订与普通成片隔离，工作区不残留待投稿成片");
 NativeReview ReviewNow()=>db.NativeReviews(uid).Single();
+int Recover(bool enabled=true)=>db.RequeueMissingRevisions(uid,new HashSet<(long,int)>{(72,2)},directory,_=>enabled,ct);
+var beforeMissing=ReviewNow();
+using(var lease=NativeTransferLease.Begin(RuntimePaths.Database,uid)){
+    File.Move(draft.Output,Path.Combine(root,"模拟已移走的初次修订.mp4"));
+    Check(Recover()==0&&ReviewNow()==beforeMissing,"传输锁未释放不能重新排片");
+}
+Check(Recover(false)==0&&ReviewNow()==beforeMissing,"缺件期间已撤销授权不能重排");
+using(var busy=NativeReviewMedia.ClaimRevision(beforeMissing,NativeReviewMedia.OutputFolder(uid)))
+    Check(Recover()==0&&ReviewNow()==beforeMissing,"原稿正在处理不能重排缺件");
+using(var busy=File.Open(source,FileMode.Open,FileAccess.Read,FileShare.None))
+    Check(Recover()==0&&ReviewNow()==beforeMissing,"原片占用时不解除修订绑定");
+var parking=Path.Combine(root,"模拟离线目录");
+Directory.Move(archive,parking);
+Check(Recover()==0&&ReviewNow()==beforeMissing,"目录不可用不按单文件缺失处理");
+Directory.Move(parking,archive);
+void Fixture(string sql){
+    using var connection=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+RuntimePaths.Database);
+    connection.Open();
+    using var command=connection.CreateCommand();
+    command.CommandText=sql;
+    command.ExecuteNonQuery();
+}
+Fixture("""
+    CREATE TABLE IF NOT EXISTS native_part_checkpoint(uid INTEGER,season INTEGER,ep INTEGER,origin TEXT,slot TEXT,
+        expires INTEGER,data BLOB,PRIMARY KEY(uid,season,ep));
+    INSERT INTO native_part_checkpoint VALUES(927,72,2,'test','held',9223372036854775807,NULL);
+    """);
+Check(Recover()==0&&ReviewNow()==beforeMissing,"未释放的断点禁止重排");
+Fixture("DELETE FROM native_part_checkpoint WHERE uid=927 AND season=72 AND ep=2");
+Fixture("""
+    CREATE TABLE IF NOT EXISTS native_edit_attempts(
+        uid INTEGER NOT NULL,aid INTEGER NOT NULL,season INTEGER NOT NULL,ep INTEGER NOT NULL,
+        before_cid INTEGER,target_cid INTEGER NOT NULL,sent TEXT NOT NULL,payload_revision INTEGER NOT NULL,
+        outcome TEXT NOT NULL,observation TEXT,response_code INTEGER,observed_at TEXT,finished_at TEXT,
+        PRIMARY KEY(uid,aid,target_cid,sent));
+    INSERT INTO native_edit_attempts(uid,aid,season,ep,target_cid,sent,payload_revision,outcome)
+        VALUES(927,22,72,2,988,'synthetic',5,'registered');
+    """);
+Check(Recover()==0&&ReviewNow()==beforeMissing,"已登记的编辑尝试没有结果时禁止重排");
+Fixture("DELETE FROM native_edit_attempts WHERE uid=927 AND aid=22 AND target_cid=988");
+int checksOfGrant=0;
+Check(db.RequeueMissingRevisions(uid,new HashSet<(long,int)>{(72,2)},directory,_=>++checksOfGrant<3,ct)==0&&
+    checksOfGrant==3&&ReviewNow()==beforeMissing,"核对素材后授权变更时拒绝写入");
+Check(Recover()==1&&ReviewNow()==(beforeMissing with{Output="",Digest="",OutputCaption=null})&&
+    db.NativePosts(uid).Single()==post&&Recover()==0,"同一失败档次只解除一次自动成片绑定，原始回执未变");
+draft=await Render(ReviewNow(),first)??throw new Exception("缺件重排后渲染失败");
+Check(Count()==1&&draft.Output!=beforeMissing.Output&&File.Exists(draft.Output),"缺件后同档重做，未借用移走的成片");
 var again=Cycle();
 Check(again.Action==NativeReview.First&&again.Output==""&&Count()==1,"审核状态变化后，授权由最新观察决定");
 Check(await Render(again,first,()=>false)==null&&db.NativeReviews(uid).Single()==again,"缓存不能绕过授权");
@@ -87,6 +134,9 @@ using(var claimManual=NativeReviewMedia.ClaimRevision(again,NativeReviewMedia.Ou
         await db.CoverProgrammeAsync(encoder,published,saved.Sha256,ct)==4&&!db.IsManagedRevisionFile(ReviewNow(),published)&&Count()==1,
         "手动修订在对应番剧单独归档，封面边界随文件转移，自动上传不可认领");
 }
+var manualBefore=ReviewNow();
+File.Move(manualBefore.Output,Path.Combine(root,"模拟手动成片移走.mp4"));
+Check(Recover()==0&&ReviewNow()==manualBefore,"手动成片缺失不转自动出片");
 again=Cycle();
 var restored=await Render(again,first);
 Check(restored?.Output==draft.Output&&restored.Sha256==draft.Sha256&&Count()==1,"重新打开库并核对同一配方后复用第一档");

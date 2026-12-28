@@ -42,6 +42,9 @@
     <TextBlock x:Name="BrandSuffix" Text="STUDIO" FontFamily="Segoe UI Semibold" FontSize="10" Foreground="#687397" Margin="7,5,0,0" VerticalAlignment="Center"/>
    </DockPanel>
    <Button x:Name="StudioAccount" Content="B 站扫码登录" Click="LoginStudio" Foreground="#414AA9" Background="#CCFFFFFF" BorderBrush="#D7DFF2" Padding="6,7" Margin="0,11,0,0" ToolTip="进入 B 站账号及投稿管理"/>
+   <Button x:Name="OpenCustomization" Click="CustomizeStudio" Padding="4,6" Margin="0,6,0,0" Background="#E7EBFF" BorderBrush="#D4DBFA" Foreground="#3844A7" FontWeight="SemiBold" ToolTip="选择加长视频、换片尾、设分 P，查看排片顺序和自己的方案" AutomationProperties.Name="自定义设置">
+    <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock Text="自定义设置"/></StackPanel>
+   </Button>
    <Grid Margin="0,10,0,0">
     <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" AutomationProperties.Name="查找功能" ToolTip="输入功能或关键词，例如缺集、出片、目录。回车打开，Esc 清空。"/>
     <TextBlock Text="查找功能    Ctrl + K" FontSize="13" Margin="9,0" VerticalAlignment="Center" Foreground="#727E94" IsHitTestVisible="False">
@@ -137,7 +140,10 @@
         <TextBlock x:Name="OutputLocation" Foreground="#465978" TextWrapping="Wrap"/>
         <Border BorderThickness="0,1,0,0" BorderBrush="#DFE4F0" Margin="0,11,0,0" Padding="0,10,0,0">
          <DockPanel>
-          <Button x:Name="EditAutoTails" DockPanel.Dock="Right" Content="自动拼接素材…" Click="ManageAutoTails" Padding="14,7" Margin="12,0,0,0" Background="#5158D6" BorderBrush="#5158D6" Foreground="White"/>
+          <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0">
+           <Button x:Name="EditAutoTails" Content="更换片尾与加长视频…" Click="ManageAutoTails" Padding="14,7" Background="#5158D6" BorderBrush="#5158D6" Foreground="White"/>
+           <Button x:Name="ReviewFromTools" Content="打码审阅与模型…" Click="ReviewFromMedia" Margin="0,6,0,0" Padding="14,6"/>
+          </StackPanel>
           <StackPanel VerticalAlignment="Center">
            <TextBlock x:Name="AutoTailsInfo" Foreground="#25395D" FontWeight="SemiBold" TextWrapping="Wrap"/>
            <TextBlock FontSize="13" Margin="0,4,0,0" Foreground="#586982" TextWrapping="Wrap" Text="各档独立保存，支持多段排序。已生成的成片会保留。"/>

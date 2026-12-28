@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -10,7 +11,92 @@ public sealed partial class AutoQueuePanel {
         planTab=new(){Name="ShowFullPlan"};
     readonly StackPanel orderPane=new(),parkedPane=new(),planPane=new();
     readonly TextBlock rowInfo=Note("OrderRowDetails");
+    readonly Button restoreAutomatic=new(){Name="RestoreAutomaticUploadOrder",Content="恢复自动排序",
+        Padding=new(9,4,9,4),Margin=new(5,0,0,0),IsEnabled=false,
+        ToolTip="清除当前账号的手动顺序，按当前方案排列。已移出、在传和待核项目保持不变。"};
+    string OrderScheme=>(priority.SelectedItem?.ToString()??"常规顺序")+" · "+(Ascending?"同番按集号升序":"同番最新集优先");
+    CreatorPick WithOrderReasons(CreatorPick pick,CreatorQueueItem[] choices,CreatorQueueItem[] parked,bool preserveResume){
+        var manual=(manualSnapshot??[]).Where(r=>!r.Removed).Select(r=>(r.Collection,r.Episode)).ToHashSet();
+        var reasons=new Dictionary<int,string>(pick.PriorityReasonsByIndex);
+        foreach(var item in choices.Concat(parked)){
+            var prior=reasons.GetValueOrDefault(item.Index,"");
+            if(preserveResume&&prior.Contains("断点",StringComparison.Ordinal))continue;
+            var automatic=item.Revision!=null?OrderScheme+" · 补档 · "+item.Revision.Action:
+                pick.AutomaticReasons.GetValueOrDefault(item.Index,OrderScheme+" · "+pick.KindsByIndex.GetValueOrDefault(item.Index,"新增"));
+            reasons[item.Index]=(manual.Contains((item.Collection,item.Episode))?"手动排序 · ":"")+automatic;
+        }
+        return pick with{PriorityReasonsByIndex=reasons};
+    }
+    internal CreatorQueueControlResult RestoreAutomaticOrder(){
+        string block=QueueEditBlock();
+        if(block.Length>0)return new(false,"blocked",block);
+        if(manualSnapshot is not {} expected||workflowPick is not {} pick)
+            return new(false,"stale","请先读取当前账号的上传顺序。");
+        queueEditBusy=true;UpdateQueueEditControls();PublishWorkflowSnapshot();
+        try{
+            var previous=visibleQueueRows;
+            using var db=new Store(RuntimePaths.Database);
+            var (remaining,pinned)=db.RestoreAutomaticUploadOrder(uid,expected,previous.Select(r=>r.Item).ToArray(),
+                Scope,directory,claimedItem,TransmittingEdit?.Invoke());
+            manualSnapshot=remaining;
+            int cleared=expected.Length-remaining.Length;
+            if(cleared==0){
+                queueEditHint.Foreground=CreatorVisual.Muted;
+                queueEditHint.Text=OrderScheme+"。没有可清除的手动顺序。已移出、在传和待核项目保持不变。";
+                return new(true,"automatic",queueEditHint.Text);
+            }
+            bool Fixed(QueueRow row)=>pinned.Contains((row.Item.Collection,row.Item.Episode))||IsCurrentTask(row.Item);
+            var fixedRows=previous.Where(Fixed).ToHashSet();
+            var sourceOrder=workflowIndex?.Items.Select((item,n)=>(item.Index,n))
+                .GroupBy(x=>x.Index).ToDictionary(g=>g.Key,g=>g.First().n)??[];
+            // Use the original candidate order from Pick, including the first
+            // occurrence of each series. Mirror MergeRevisions' stable ties.
+            var movable=new Queue<QueueRow>(previous.Where(row=>!fixedRows.Contains(row))
+                .OrderBy(row=>row.Item.Fresh?.Local?.HeldSplit!=null?0:1)
+                .ThenBy(row=>DispatchSettings.Rank(Priority,row.Item.Revision!=null?"补档":
+                    pick.KindsByIndex.GetValueOrDefault(row.Item.Index,"新增")))
+                .ThenBy(row=>row.Item.Revision==null?0:1)
+                .ThenBy(row=>row.Item.Revision==null?pick.AutomaticPositions.GetValueOrDefault(row.Item.Index,int.MaxValue):
+                    Ascending?row.Item.Episode:-row.Item.Episode)
+                .ThenBy(row=>sourceOrder.GetValueOrDefault(row.Item.Index,int.MaxValue)));
+            var selected=uploadRows.SelectedItem as QueueRow;
+            visibleQueueRows=Numbered(previous.Select(row=>fixedRows.Contains(row)?row:movable.Dequeue()));
+            int changed=visibleQueueRows.Where((row,n)=>row.Item.Index!=previous[n].Item.Index).Count();
+            uploadRows.ItemsSource=visibleQueueRows;
+            if(selected!=null)uploadRows.SelectedItem=visibleQueueRows.FirstOrDefault(r=>ReferenceEquals(r.Item,selected.Item));
+            ApplyQueueEdit(pinned);
+            queueEditHint.Foreground=CreatorVisual.Success;
+            queueEditHint.Text=$"{OrderScheme}。已清除 {cleared} 项手动排序，{changed} 项顺位变化。已移出、在传和待核项目保持不变。";
+            return new(true,"automatic",queueEditHint.Text);
+        }catch(Exception ex)when(ex is Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException or FormatException){
+            queueEditHint.Foreground=CreatorVisual.Danger;
+            queueEditHint.Text="无法核对当前账号的上传顺序，请重新读取队列后重试。";
+            return new(false,"unavailable",queueEditHint.Text);
+        }catch(Exception ex)when(ex is InvalidOperationException or InvalidDataException or IOException){
+            queueEditHint.Foreground=CreatorVisual.Danger;
+            queueEditHint.Text="请重新读取上传顺序。"+ex.Message;
+            return new(false,"rejected",queueEditHint.Text);
+        }finally{queueEditBusy=false;UpdateQueueEditControls();PublishWorkflowSnapshot();}
+    }
     Button? orderView;
+    internal void OpenOrdering(){
+        if(closed)return;
+        orderView=orderTab;
+        manualQueuePanel.Visibility=Visibility.Visible;
+        ShowOrderView();
+        UpdateQueueEditControls();
+        Reveal(orderTab);
+    }
+    internal void FocusPreferences(){
+        if(!closed)Reveal(priority);
+    }
+    void Reveal(FrameworkElement target){
+        Dispatcher.InvokeAsync(()=>{
+            if(closed)return;
+            target.BringIntoView();
+            if(target.IsEnabled)target.Focus();
+        },System.Windows.Threading.DispatcherPriority.Loaded);
+    }
     readonly TextBox findPlan=new(){Name="PlanSearch",MinWidth=96,Padding=new Thickness(6,3,6,3),
         ToolTip="按番名、稿件标题、集号或原因查找，清空后显示全部。"};
     readonly ComboBox planScope=new(){Name="PlanScope",Width=122,Padding=new Thickness(5,3,4,3),
@@ -130,7 +216,8 @@ public sealed partial class AutoQueuePanel {
         }
         OrderColumnTooltips();
         restoreToQueue.HorizontalAlignment=HorizontalAlignment.Left;
-        orderPane.Children.Add(new WrapPanel{Children={moveUp,moveDown,removeFromQueue}});
+        restoreAutomatic.Click+=(_,_)=>RestoreAutomaticOrder();
+        orderPane.Children.Add(new WrapPanel{Children={moveUp,moveDown,removeFromQueue,restoreAutomatic}});
         orderPane.Children.Add(CreatorVisual.Table(uploadRows,"暂无可执行项目，查看「完整计划」了解原因"));
         parkedPane.Children.Add(restoreToQueue);
         parkedPane.Children.Add(CreatorVisual.Table(parkedRows,"没有已移出的项目"));
@@ -185,6 +272,8 @@ public sealed partial class AutoQueuePanel {
         var grid=orderPane.Visibility==Visibility.Visible?uploadRows:parkedRows;
         rowInfo.ToolTip=grid.SelectedItem is QueueRow entry?$"合集编号 {entry.BangumiCollection}":null;
         rowInfo.Text=grid.SelectedItem is QueueRow item
-            ?$"{item.Show}  ·  第 {item.Episode} 集  ·  {item.Action}"+(item.File.Length>0?"\n成片  "+item.File:""):"";
+            ?$"{item.Show}  ·  第 {item.Episode} 集  ·  {item.Action}"+
+                (grid==uploadRows&&workflowPick?.PriorityReasonsByIndex.GetValueOrDefault(item.Item.Index) is {Length:>0} why?"\n"+why:"")+
+                (item.File.Length>0?"\n成片  "+item.File:""):"";
     }
 }

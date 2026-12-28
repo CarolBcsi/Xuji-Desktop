@@ -35,6 +35,7 @@ public static class AutomaticTail {
         try{return AutoTailSettings.QuickAvailable();}
         catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){return false;}
     }
+    internal static string DefaultPath()=>Existing()??Original();
     internal static bool DefaultAvailable(){
         try{return new FileInfo(Existing()??Original()).Length==Bytes;}
         catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){return false;}

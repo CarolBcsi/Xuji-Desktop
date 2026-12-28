@@ -31,6 +31,8 @@ static partial class Program {
         var download=Fixture(folders.Download,1);
         var output=Fixture(folders.Output,2);
         var cache=Fixture(Path.Combine(work,"模拟缓存"),4);
+        var staged=Fixture(Path.Combine(folders.Output,"番剧","投稿修订","10"),5);
+        var passed=Fixture(Path.Combine(folders.Output,"番剧","已通过","10"),6);
         static string Fixture(string directory,int mib){
             Directory.CreateDirectory(directory);
             string path=Path.Combine(directory,"占用测试.bin");
@@ -83,6 +85,59 @@ static partial class Program {
             tabs.SelectedContent is FrameworkElement {IsVisible:true,ActualWidth:>0,ActualHeight:>0};
         try{
             shell.Show();Settle();
+            void Customize(Action<Window> modify){
+                Exception? failure=null;
+                var trigger=Named<Button>(shell,"OpenCustomization");
+                trigger.BringIntoView();Settle();
+                Check(trigger.IsEnabled&&trigger.IsVisible&&trigger.ActualWidth>0,"侧栏可见并能打开自定义设置");
+                shell.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                    Window? dialog=null;
+                    try{
+                        dialog=app.Windows.OfType<Window>().Single(w=>w.Name=="CustomizationCenter");
+                        dialog.Opacity=0;
+                        if(Environment.GetEnvironmentVariable("XUJI_UI_CAPTURE") is {Length:>0} outputPath){
+                            dialog.UpdateLayout();
+                            var view=(FrameworkElement)dialog.Content;
+                            var bitmap=new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth),(int)Math.Ceiling(view.ActualHeight),96,96,System.Windows.Media.PixelFormats.Pbgra32);
+                            bitmap.Render(view);
+                            var png=new PngBitmapEncoder();
+                            png.Frames.Add(BitmapFrame.Create(bitmap));
+                            using var file=File.Create(Path.Combine(Directory.CreateDirectory(outputPath).FullName,"customization.png"));
+                            png.Save(file);
+                        }
+                        dialog.Width=688;dialog.Height=530;dialog.UpdateLayout();
+                        modify(dialog);
+                    }catch(Exception ex){failure=ex;}
+                    finally{dialog?.Close();}
+                }));
+                trigger.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent,trigger));
+                Settle();
+                if(failure!=null)throw failure;
+            }
+            var original=db.GetPostingPreferences();
+            Customize(dialog=>{
+                Check(Named<Button>(dialog,"CustomizeTails").IsEnabled&&Named<Button>(dialog,"Custom_ordering").IsEnabled&&
+                    Named<Button>(dialog,"Custom_preview").IsEnabled&&Named<Button>(dialog,"Custom_parts").IsEnabled,
+                    "自定义中心直达片尾、手排、分 P 和审阅");
+                Named<ComboBox>(dialog,"OrderPriority").SelectedIndex=1;
+                Named<ComboBox>(dialog,"WithinShow").SelectedIndex=1;
+                Named<ComboBox>(dialog,"CoverPreference").SelectedIndex=2;
+                Named<TextBox>(dialog,"PresetName").Text="按集补齐";
+                Click(dialog,"SaveOrderPreset");
+                Check(db.GetPostingPreferences()==original&&db.PostingPresets()["按集补齐"]==
+                    new PostingPreferences(PriorityMode.Gaps,true,PostingCoverMode.Middle),"保存方案不改当前默认和投稿权限");
+            });
+            Customize(dialog=>{
+                Named<ComboBox>(dialog,"OrderTemplates").SelectedItem="按集补齐";
+                Check(Named<ComboBox>(dialog,"WithinShow").SelectedIndex==1&&Named<ComboBox>(dialog,"OrderPriority").SelectedIndex==1,
+                    "重开设置按名称载入集号和优先级");
+                Click(dialog,"ApplyOrder");
+                Check(db.GetPostingPreferences()==db.PostingPresets()["按集补齐"]&&db.Control().Intent=="stopped",
+                    "应用方案同步偏好，不启动任务");
+            });
+            db.EditPostingPreset("按集补齐",db.PostingPresets()["按集补齐"],null);
+            db.SetPostingPreferences(original);
+            Check(db.PostingPresets().Count==0,"删除自定义方案保留原始选项");
             Check(Links().Length==7&&Key()=="工作台","小窗默认显示日常工作和任务排查");
             foreach(string group in new[]{"工具与文件","设置与维护","离线演练"}){
                 int count=Links().Length;
@@ -143,7 +198,7 @@ static partial class Program {
                 var timer=Stopwatch.StartNew();
                 while(!refresh.IsEnabled&&timer.Elapsed<TimeSpan.FromSeconds(8)){Thread.Sleep(10);Settle();}
                 space.UpdateLayout();
-                foreach(var (title,size) in new[]{("下载原片",raw),("普通出片",2),("模拟缓存",4)})
+                foreach(var (title,size) in new[]{("下载原片",raw),("普通出片",2),("模拟缓存",4),("正式修订与整组分 P",5),("已通过的修订成片",6)})
                     Check(refresh.IsEnabled&&Children<DockPanel>(space).Any(row=>
                         row.Children.OfType<TextBlock>().Any(t=>t.Text==title)&&
                         row.Children.OfType<TextBlock>().Any(t=>t.Text==$"{size:N1} MiB")),"分目录统计 "+title+" "+size+" MiB");
@@ -188,7 +243,7 @@ static partial class Program {
         }finally{
             foreach(var owned in shell.OwnedWindows.OfType<Window>().ToArray())owned.Close();
             shell.AllowSessionExit();shell.Close();app.Shutdown();
-            foreach(var path in new[]{download,output,cache})File.Delete(path);
+            foreach(var path in new[]{download,output,cache,staged,passed})File.Delete(path);
         }
     }
 }

@@ -62,6 +62,7 @@ public static partial class AutoTailSettings {
         while(root!=null&&!File.Exists(Path.Combine(root.FullName,name)))root=root.Parent;
         return root==null?"":Path.Combine(root.FullName,name);
     }
+    public static string DefaultPath(AutoTailKind kind)=>kind==AutoTailKind.Quick?AutomaticTail.DefaultPath():Installed(DefaultName(kind));
     public static bool DefaultAvailable(AutoTailKind kind){
         try{return kind==AutoTailKind.Quick?AutomaticTail.DefaultAvailable():Installed(DefaultName(kind))!="";}
         catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){return false;}

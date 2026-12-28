@@ -171,6 +171,10 @@ public sealed partial class CreatorWorkspace {
                 }
                 if(!Valid())return null;
                 var allowed=read.ReviewScope(owner.Uid,permit,directory,true);
+                read.RequeueMissingRevisions(owner.Uid,allowed,directory,row=>LaneFor(row)==work.Lane&&
+                    ReferenceEquals(active?.Directory,directory)&&Available(row.Collection,row.Episode)&&
+                    StillAllowed(row.Collection,row.Episode)&&permit.AllowsReview(row)&&
+                    permit.SameWorkflow(read,owner.Uid,DateTimeOffset.UtcNow),token);
                 // The desktop's plan is a snapshot from before the active upload.
                 // Its head may now be a receipted episode or the last render.
                 var posted=read.NativePosts(owner.Uid).Select(p=>(p.Collection,p.Episode)).ToHashSet();

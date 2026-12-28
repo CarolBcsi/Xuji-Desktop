@@ -132,6 +132,11 @@ public sealed partial class CreatorWorkspace {
         using var db=new Store(RuntimePaths.Database);
         await Task.Run(()=>db.PrepareSeriesReturnsAsync(uid,directory,slot,(collection,ep)=>allowed.Contains((collection,ep)),
             ()=>!closed&&!CreatorProfile.Paused&&client?.Account==user&&client.Directory==directory,ct),ct);
+        if(slot is {} permit)await Task.Run(()=>db.RequeueMissingRevisions(uid,allowed,directory,row=>
+            !closed&&!CreatorProfile.Paused&&client?.Account==user&&ReferenceEquals(client.Directory,directory)&&
+            slot==permit&&permit.AllowsReview(row)&&!permit.IsClaiming(row.Collection,row.Episode)&&
+            permit.EpisodeReady(row.Collection.ToString(),row.Episode,DateTimeOffset.UtcNow)&&
+            permit.SameWorkflow(db,uid,DateTimeOffset.UtcNow),ct),ct);
         foreach(var row in db.ReviewCandidates(uid,allowed)){
             if(!db.CurrentRevisionMode(row))continue;
             ct.ThrowIfCancellationRequested();

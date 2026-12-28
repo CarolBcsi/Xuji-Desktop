@@ -48,10 +48,11 @@ public sealed partial class CreatorWorkspace {
                         var duplicates=store.SweepDuplicateCache(uid,true,ct,8);
                         var approved=store.SweepReviewCache(uid,true,ct,6);
                         var parts=store.SweepApprovedPartCache(uid,true,ct,120);
-                        long bytes=duplicates.Bytes+approved.Bytes+parts.Bytes;
-                        string detail=$"已归档 {approved.Archived+parts.Archived} 份，回收重复副本 {duplicates.Files} 个、失效修订 {approved.Rejected} 个、已通过的冗余修订 {approved.Files-approved.Rejected} 个、分 P {parts.Files} 个，共 {SpaceSize(bytes)}。";
+                        var cuts=store.SweepInterruptedCuts(uid,true,ct);
+                        long bytes=duplicates.Bytes+approved.Bytes+parts.Bytes+cuts.Bytes;
+                        string detail=$"已归档 {approved.Archived+parts.Archived} 份，回收重复副本 {duplicates.Files} 个、失效修订 {approved.Rejected} 个、已通过的冗余修订 {approved.Files-approved.Rejected} 个、分 P {parts.Files} 个、中断临时文件 {cuts.Files} 个，共 {SpaceSize(bytes)}。";
                         if(bytes>0||approved.Archived+parts.Archived>0)store.NoteCacheSweep(detail);
-                        return (detail,bytes,more:duplicates.Files>=8||approved.Files+approved.Archived>=6||parts.Files>=100);
+                        return (detail,bytes,more:duplicates.Files>=8||approved.Files+approved.Archived>=6||parts.Files+parts.Archived>=100||cuts.Files>=8);
                     },token);
                     token.ThrowIfCancellationRequested();
                     overall+=report.bytes;
@@ -86,6 +87,29 @@ public sealed partial class CreatorWorkspace {
         }
         return total;
     }
+    static (long Ordinary,long Revisions,long Approved) OutputSizes(string output,string work,CancellationToken token){
+        if(!Directory.Exists(output))return default;
+        MediaEngine.RejectLinks(output);
+        long regular=0,staged=0,saved=0;
+        var opts=new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint};
+        foreach(var show in new DirectoryInfo(output).EnumerateFileSystemInfos("*",opts)){
+            token.ThrowIfCancellationRequested();
+            if(show.FullName.Equals(work,StringComparison.OrdinalIgnoreCase))continue;
+            try{
+                if(show is FileInfo rootFile){regular+=rootFile.Length;continue;}
+                MediaEngine.RejectLinks(show.FullName);
+                foreach(var entry in ((DirectoryInfo)show).EnumerateFileSystemInfos("*",opts)){
+                    token.ThrowIfCancellationRequested();
+                    if(entry is FileInfo file){regular+=file.Length;continue;}
+                    long size=MeasureFolder(entry.FullName,token);
+                    if(entry.Name=="投稿修订")staged+=size;
+                    else if(entry.Name=="已通过")saved+=size;
+                    else regular+=size;
+                }
+            }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException){}
+        }
+        return (regular,staged,saved);
+    }
     internal void OpenStorage(){
         if(closed)return;
         if(storageWindow!=null){storageWindow.Activate();return;}
@@ -117,23 +141,30 @@ public sealed partial class CreatorWorkspace {
                     var lines=new List<(string Name,string Size)>();
                     void Add(string title,string folder,string? exclude=null)=>lines.Add((title,SpaceSize(MeasureFolder(folder,ct,exclude))));
                     Add("下载原片",paths.Download);
-                    Add("普通出片",paths.Output,root);
+                    var sizes=OutputSizes(paths.Output,root,ct);
+                    lines.Add(("普通出片",SpaceSize(sizes.Ordinary)));
+                    lines.Add(("正式修订与整组分 P",SpaceSize(sizes.Revisions)));
+                    lines.Add(("已通过的修订成片",SpaceSize(sizes.Approved)));
                     if(Directory.Exists(root)){
                         MediaEngine.RejectLinks(root);
-                        foreach(var folder in Directory.EnumerateDirectories(root).Order())Add(Path.GetFileName(folder),folder);
+                        foreach(var folder in Directory.EnumerateDirectories(root,"*",new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint}).Order())Add(Path.GetFileName(folder),folder);
                     }
                     if(owner>0&&RuntimePaths.IsInstalled){
                         using var store=new Store(RuntimePaths.Database);
                         var same=store.SweepDuplicateCache(owner,false,ct,int.MaxValue);
                         var approved=store.SweepReviewCache(owner,false,ct,int.MaxValue);
                         var parts=store.SweepApprovedPartCache(owner,false,ct,int.MaxValue);
-                        lines.Add(("待逐份核实的可回收量",SpaceSize(same.Bytes+approved.Bytes+parts.Bytes)));
+                        var cuts=store.SweepInterruptedCuts(owner,false,ct,int.MaxValue);
+                        lines.Add(("待逐份核实的可回收量",SpaceSize(same.Bytes+approved.Bytes+parts.Bytes+cuts.Bytes)));
+                        string last=store.LatestCacheSweep();
+                        if(last.Length>0)lines.Add((last,""));
                     }
                     return lines;
                 },ct);
                 if(ct.IsCancellationRequested)return;
                 list.Children.Clear();
                 foreach(var row in totals){
+                    if(row.Size.Length==0){list.Children.Add(CreatorVisual.Text(row.Name));continue;}
                     var value=CreatorVisual.Text(row.Size,CreatorVisual.Accent,14,true);
                     DockPanel.SetDock(value,Dock.Right);
                     list.Children.Add(new DockPanel{Margin=new(0,3,0,3),Children={value,CreatorVisual.Text(row.Name,CreatorVisual.Ink,14)}});

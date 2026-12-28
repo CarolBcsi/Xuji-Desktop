@@ -28,6 +28,7 @@ public sealed partial class Store {
         MediaEngine.RejectLinks(folder);
         if(!Directory.Exists(folder))return new(0,0,0,0);
         var index=ReviewCacheEvidence(uid);
+        if(!index.Ready)return new(0,0,0,0);
         var ids=NativeReviews(uid).Select(r=>r.Aid).ToHashSet();
         var files=new List<CacheFile>();
         foreach(string file in ManagedRenderFiles(uid)){
@@ -37,7 +38,7 @@ public sealed partial class Store {
         }
         int count=0;
         long bytes=0;
-        bool Protected(ReviewCacheIndex evidence,string path)=>evidence.Keep.Contains(path)||
+        bool Protected(ReviewCacheIndex evidence,string path)=>!evidence.Ready||evidence.Keep.Contains(path)||
             evidence.Completed.ContainsKey(path)||IsReviewTail(path);
         foreach(var group in files.GroupBy(x=>(x.Aid,x.Action,x.Digest,x.Length)).Where(g=>g.Count()>1)){
             if(count>=limit)break;
@@ -50,7 +51,7 @@ public sealed partial class Store {
                 // handled separately and may be the last file to retire.
                 var list=group.OrderByDescending(x=>Protected(index,x.File)).ThenByDescending(x=>x.Modified).ToArray();
                 var survivor=list[0];
-                var redundant=list.Skip(1).Where(x=>!Protected(index,x.File)).ToArray();
+                var redundant=list.Skip(1).Where(x=>!Protected(index,x.File)&&!CacheTokenUsed(uid,x.File)).ToArray();
                 if(redundant.Length==0)continue;
                 using var guard=apply?new FileStream(gate,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose):null;
                 using var pin=OpenReviewCacheFile(survivor.File,0x80000000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
@@ -69,7 +70,7 @@ public sealed partial class Store {
                         if(ReviewCacheDigest(copy,ct)!=survivor.Digest)continue;
                         if(!Atomic(()=>{
                             ct.ThrowIfCancellationRequested();
-                            if(!MainLibrary||NativeReviewMedia.OutputFolder(uid)!=folder||
+                            if(!MainLibrary||NativeReviewMedia.OutputFolder(uid)!=folder||CacheTokenUsed(uid,extra.File)||
                                !NativeReviews(uid).Any(r=>r.Aid==extra.Aid)||Protected(ReviewCacheEvidence(uid),extra.File)||
                                !ReviewCacheHandleMatches(pin,survivor.File)||!ReviewCacheHandleMatches(handle,extra.File)||
                                !RevisionFolders(uid).Contains(Path.GetDirectoryName(extra.File))||
