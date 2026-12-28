@@ -24,6 +24,9 @@ try{
     using var secondary=options.Secondary==null?null:new AnimeDetector(options.Secondary,true,true);
     using var review=secondary!=null&&options.Precision?new CrossDetector(AppContext.BaseDirectory,true):null;
     using var high=options.Detail==null?null:new HighResolutionDetector(options.Detail,true);
+    bool wide=int.Parse(width)*9L==int.Parse(height)*16L;
+    using var independent=options.Independent!=null&&wide?new IndependentDetector(options.Independent,true):null;
+    if(independent!=null)Console.WriteLine("本地独立抽查 · "+independent.Device);
     if(high!=null)Console.WriteLine("本地高清复核 · "+high.Device);
     if(review!=null)Console.WriteLine("对分数临界的区域追加动漫与人脸复核…");
     Console.WriteLine("逐帧检查 · "+detector.Device+(options.Enhanced?" · 分块放大":"")+
@@ -51,9 +54,11 @@ try{
         options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
         precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace,
         opinion:review==null?null:review.DetectCandidate,face:review==null?null:review.DetectFace,
-        highResolution:high==null?null:high.Detect,recordClues:rows=>clues=rows,savedDigest:options.SavedDigest);
+        highResolution:high==null?null:high.Detect,recordClues:rows=>clues=rows,savedDigest:options.SavedDigest,
+        independent:independent==null?null:independent.Detect);
     var version=typeof(MosaicVideo).Assembly.GetName().Version?.ToString(3);
-    report=report with{DetectorNote=$"{version} · {report.DetectorNote}"};
+    report=report with{DetectorNote=$"{version} · {report.DetectorNote}"+
+        (options.Independent!=null&&!wide?" · 非 16:9，未独立抽查":"")};
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
 }catch(Exception ex){

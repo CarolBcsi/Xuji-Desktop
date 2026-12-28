@@ -73,6 +73,14 @@ public sealed partial class CreatorWorkspace {
         AutomationProperties.SetName(element,label);
     }
 
+    internal static string MosaicDetectionPlan(int detector,bool precision,bool detail,bool independent){
+        if(detector==0)return "1 个动漫检测模型";
+        if(!precision)return "2 个基础检测模型";
+        const string basis="2 个基础检测模型 + 动漫、人脸复核";
+        if(!detail)return basis+"，共 4 个模型";
+        return basis+"，分歧处按需高清复核，"+(independent?"16:9 横片另做独立抽查，最多 6 个模型":"最多 5 个模型");
+    }
+
     FrameworkElement MosaicOptionsPanel(){
         LocalStyle initial;
         try{initial=ReadStyle();MosaicSettingsReady=true;}
@@ -95,11 +103,10 @@ public sealed partial class CreatorWorkspace {
         hint.Name="MosaicSettingsStatus";
         var modelCount=CreatorVisual.Text("");
         modelCount.Name="MosaicModelPlan";
+        AutomationProperties.SetAutomationId(modelCount,modelCount.Name);
         void Preview(){
-            modelCount.Text="下次重做 · "+(model.SelectedIndex==0?"1 个动漫检测模型":
-                precision.IsChecked!=true?"2 个基础检测模型":
-                AnimeMosaic.HighResolutionFile==null?"2 个基础检测模型 + 动漫、人脸复核，共 4 个模型":
-                "2 个基础检测模型 + 动漫、人脸复核，分歧处按需高清复核，最多 5 个模型");
+            modelCount.Text="下次重做 · "+MosaicDetectionPlan(model.SelectedIndex,precision.IsChecked==true,
+                AnimeMosaic.HighResolutionFile!=null,AnimeMosaic.IndependentFile!=null);
             var data=style.SelectedIndex switch{1=>ComposeSticker(null),2=>custom,_=>null};
             sample.Source=data==null?null:BitmapSource.Create(256,256,96,96,PixelFormats.Bgra32,null,data,1024);
             sample.Visibility=data==null?Visibility.Collapsed:Visibility.Visible;

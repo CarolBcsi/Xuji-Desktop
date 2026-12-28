@@ -39,6 +39,20 @@ internal static class TraceChecks {
         var clip=Path.Combine(dir,"test.mp4");
         ff(["-f","lavfi","-i","color=black:size=320x180:rate=24","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
             "-t","0.5","-c:v","libx264","-threads","2","-preset","ultrafast","-c:a","aac","-n",clip]);
+        int offsetFrames=0;
+        ScanReport Offset(bool veto)=>new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),
+            320,180,"24/1",.5).ProcessVideo(_=>[],_=>{},secondary:_=>[],precision:true,opinion:_=>[],
+            face:_=>veto?[(200,450,60,50,.9f)]:[],
+            highResolution:_=>[(424,956,24,30,.79f)],
+            independent:picture=>{
+                if(picture.Length!=1024*576*3)throw new Exception("offset geometry");
+                offsetFrames++;
+                return [(340,540,36,36,.81f)];
+            });
+        var filled=Offset(false);
+        check(offsetFrames==12&&filled.MaskedFrames==12&&filled.DetectorNote.Contains("独立抽查 12 帧"),
+            "offset probe follows both directions without base detections, maps lower edge into XL");
+        check(Offset(true).Regions==0,"face guard also runs in independently discovered windows");
         int detailFrames=0;
         ScanReport Review(Detector? xl)=>new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),
             320,180,"24/1",.5).ProcessVideo(_=>[(400,200,36,24,.22f)],_=>{},secondary:_=>[],precision:true,
@@ -189,6 +203,13 @@ internal static class TraceChecks {
         string originalDigest=Digest();
         check(Reject(file)&&TryReadTrace(file,640,360,24,48,true,false,out var onlyBase,originalDigest)&&
             onlyBase.SequenceEqual([measured]),"verify reviewed trace and discard all previous extra votes before replay");
+        var later=op with{Area=new(210,300,240,330),Score=.82f};
+        var merged=MergeOpinions([measured,op],[later,later]);
+        var reviewed=Refine(merged,640,360,24,details:[(later.Frame,later.Scene,later.Area)]);
+        Write(Csv(merged,reviewed.Masks));
+        check(merged.SequenceEqual([measured,later,op])&&
+            TryReadTrace(file,640,360,24,48,true,false,out var repeat,Digest())&&repeat.SequenceEqual([measured]),
+            "merge later high scores into replayable rows without duplicates or reusing old opinions");
         Write(reviewCsv+cue);
         check(!TryReadTrace(file,640,360,24,48,true,false,out _,originalDigest)&&
             TryReadTrace(file,640,360,24,48,true,false,out onlyBase,Digest())&&onlyBase.SequenceEqual([measured]),

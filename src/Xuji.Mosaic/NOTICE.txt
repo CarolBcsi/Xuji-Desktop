@@ -85,3 +85,12 @@ Optional secondary detector
   model's MIT notice. See the repository's GNU AGPL v3 license at
   https://github.com/notAI-tech/NudeNet/blob/v3/LICENSE
   No Python runtime or NudeNet package is required for local inference.
+
+Optional local 16:9 cross-check (weights not included)
+
+  Nevermore 2.0 Huge, det_v2_huge_1024x576.onnx
+  https://huggingface.co/kinkyrvn/nevermore/tree/4073646a040264b7a9dd14d973d90d2aa03fdbee
+  License identified by the upstream model card as AGPL-3.0
+  Local file nevermore-v2-1024x576.onnx
+  SHA-256 f4d746e804e5979b52a25e5030ee3edd6f9c0388c95017330c50c378860d018d
+  Only the fixed local ONNX model is read. No runtime download or remote inference.

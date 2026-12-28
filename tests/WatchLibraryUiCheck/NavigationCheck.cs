@@ -321,6 +321,21 @@ static partial class Program {
             Check(Children<TextBlock>(review).Any(t=>t.Text.Contains("误判")&&t.Text.Contains("漏遮")),"说明模型局限和复核要求");
             string Plan()=>Named<TextBlock>(review,"MosaicModelPlan").Text;
             Check(Plan().Contains("2 个")&&Plan().Contains("人脸"),"双模型标明基础检测和复核模型的区别");
+            var inventory=Named<TextBlock>(review,"MosaicModelInventory");
+            var independent=AnimeMosaic.IndependentFile;
+            Check(Plan()=="下次重做 · "+CreatorWorkspace.MosaicDetectionPlan(1,true,AnimeMosaic.HighResolutionFile!=null,independent!=null)&&
+                (independent==null?!inventory.Text.Contains("独立抽查"):
+                 inventory.Text.Contains("独立抽查")&&inventory.Text.Contains("MiB")&&
+                 inventory.ToolTip is string locations&&locations.Contains(independent)),
+                "模型目录标明本机独立模型大小及路径，下次重做按已装模型说明");
+            string FullPlan(int mode)=>CreatorWorkspace.MosaicDetectionPlan(mode,true,true,true);
+            Check(new[]{1,2}.All(mode=>FullPlan(mode).Contains("按需高清复核")&&FullPlan(mode).Contains("16:9 横片")&&
+                FullPlan(mode).Contains("独立抽查")&&FullPlan(mode).Contains("最多 6 个模型")),
+                "双模型和分块模式都说明第六个仅适合 16:9 横片独立抽查");
+            Check(CreatorWorkspace.MosaicDetectionPlan(1,true,true,false).Contains("最多 5 个模型")&&
+                new[]{true,false}.All(installed=>CreatorWorkspace.MosaicDetectionPlan(1,true,false,installed).EndsWith("共 4 个模型"))&&
+                FullPlan(0)=="1 个动漫检测模型"&&CreatorWorkspace.MosaicDetectionPlan(2,false,true,true)=="2 个基础检测模型",
+                "缺高清、缺独立、单模型或关闭减少误遮时不承诺独立抽查");
             style.SelectedIndex=2;Settle();
             Check(!File.Exists(file)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),"没有 PNG 时拒绝保存自选贴纸");
             style.SelectedIndex=1;detector.SelectedIndex=2;Settle();

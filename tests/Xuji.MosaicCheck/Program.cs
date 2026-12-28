@@ -47,6 +47,8 @@ PrecisionChecks.Run(encoder,folder,Check,FF);
 CrossChecks.Run(Check);
 CrossDetectorChecks.Run(Check);
 HighResolutionChecks.Run(Check);
+IndependentChecks.Run(Check);
+OffsetChecks.Run(Check);
 if(Environment.GetEnvironmentVariable("XUJI_TEST_DETAIL_MODEL") is {} xlFile){
     using var actual=new HighResolutionDetector(xlFile,true);
     Check(actual.Detect(new byte[1280*1280*3]).Count==0,"XL real inference on blank frame via "+actual.Device);

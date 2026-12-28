@@ -21,7 +21,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         Detector? secondary=null,bool precision=false,bool reuseIdentical=false,
         Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null,
         Detector? opinion=null,Detector? face=null,Detector? highResolution=null,Action<List<Hit>>? recordClues=null,
-        string? savedDigest=null){
+        string? savedDigest=null,Detector? independent=null){
         if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
@@ -42,8 +42,10 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         var faces=new List<Hit>();
         var faceChecks=new List<Hit>();
         bool crossCheck=precision&&secondary!=null&&opinion!=null&&face!=null;
+        var scenes=crossCheck&&highResolution!=null&&independent!=null&&width*9==height*16?new List<int>():null;
         void InspectUncertain(byte[] rgb,List<Hit> measured,int first,int end){
             if(!crossCheck)return;
+            scenes?.Add(cuts!.Scene);
             // Sample outside both base detectors' hits as well. A disagreement
             // on one part of the frame must survive a hit elsewhere.
             // Keep checking after an independent hit. A single sparse sample
@@ -96,7 +98,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             });
             replayed=aligned&&cursor==saved.Count&&frames==(int)Math.Round(length*fps)&&saved.Count>0;
             if(replayed)hits=saved;
-            else {frames=0;cuts=new SceneTracker(w,h);opinions.Clear();faces.Clear();faceChecks.Clear();}
+            else {frames=0;cuts=new SceneTracker(w,h);opinions.Clear();faces.Clear();faceChecks.Clear();scenes?.Clear();}
         }
         if(!replayed)Pipe(false,["-map","0:v:0","-an","-vf",filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var whole=new byte[Size*Size*3];
@@ -150,18 +152,33 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             .Select(x=>(x.Frame,x.Scene,x.Area)).ToHashSet():null;
         var plan=precision?Refine(hits,w,h,fps,confirmed:extra):null;
         string detailNote=highResolution==null?"高清未安装":"无需高清复核";
+        var details=new HashSet<(int Frame,int Scene,Box Area)>();
+        string detailSummary="";
         if(plan!=null&&extra!=null&&opinions.Count>0){
             var disputed=Disagreements(opinions,plan.Masks);
             if(disputed.Count>0){
                 var refined=ReviewExtra(disputed,faces,w,h,timing,highResolution,status);
-                var details=refined.Select(x=>(x.Frame,x.Scene,x.Area)).ToHashSet();
+                details.UnionWith(refined.Select(x=>(x.Frame,x.Scene,x.Area)));
                 hits=hits.Concat(disputed).OrderBy(x=>x.Frame).ToList();
                 plan=Refine(hits,w,h,fps,confirmed:extra,details:details);
                 if(highResolution!=null)
                     detailNote=$"高清复核 {disputed.Select(h=>h.Frame).Distinct().Count()} 帧，高清模型共同确认 {refined.Count} 处";
-                plan=plan with{Summary=plan.Summary.TrimEnd()+$" 独立复查 {disputed.Count} 处，{detailNote}。\n"};
+                detailSummary=$" 独立复查 {disputed.Count} 处，{detailNote}。";
             }
         }
+        if(plan!=null&&scenes!=null){
+            if(scenes.Count!=frames)throw new InvalidDataException("镜头记录不完整。");
+            var offset=OffsetReview(scenes,plan.Masks,fps,timing,independent!,highResolution!,face!,faceChecks,status);
+            faceChecks=faceChecks.Distinct().OrderBy(f=>f.Frame).ToList();
+            detailNote="首轮"+detailNote+" · "+offset.Note;
+            detailSummary+=" "+offset.Note+"。";
+            // Only carry confirmed geometry into the plan. All other new
+            // rows remain review leads, never votes for earlier candidates.
+            details.UnionWith(offset.Accepted.Select(x=>(x.Frame,x.Scene,x.Area)));
+            hits=MergeOpinions(hits,offset.Rows);
+            plan=Refine(hits,w,h,fps,confirmed:extra,details:details);
+        }
+        if(plan!=null&&detailSummary.Length>0)plan=plan with{Summary=plan.Summary.TrimEnd()+detailSummary+"\n"};
         string note=(replayed?"复用基础检测":"整集检测")+(secondary==null?" · 动漫":" · 动漫与通用")+
             (crossCheck?" · 动漫与人脸复核 · "+detailNote:" · 未开启交叉复核");
         int? hintRows=null;

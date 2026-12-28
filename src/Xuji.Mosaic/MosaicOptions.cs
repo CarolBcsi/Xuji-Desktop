@@ -4,12 +4,13 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
     internal string? Trace {get;init;}
     internal string? SavedDigest {get;init;}
     internal string? Detail {get;init;}
+    internal string? Independent {get;init;}
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
         bool enhanced=false,precision=false;
-        string? secondary=null,trace=null,detail=null,digest=null;
+        string? secondary=null,trace=null,detail=null,digest=null,independent=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
@@ -21,7 +22,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
                 digest=arguments[index];
                 continue;
             }
-            if(name is not ("--sticker" or "--secondary" or "--review-trace" or "--detail")||++index>=arguments.Length)
+            if(name is not ("--sticker" or "--secondary" or "--review-trace" or "--detail" or "--independent")||++index>=arguments.Length)
                 throw new InvalidDataException("打码选项缺失、重复或无法识别。");
             var file=arguments[index];
             // This optional cache may disappear before startup. TryReadTrace
@@ -38,6 +39,8 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
                 secondary=file;
             }else if(name=="--detail"&&detail==null){
                 detail=file;
+            }else if(name=="--independent"&&independent==null){
+                independent=file;
             }else if(name=="--sticker"&&sticker==null){
                 using var pin=File.OpenRead(file);
                 if(pin.Length!=StickerBytes)throw new InvalidDataException("贴纸需要完整的 256×256 BGRA 像素。");
@@ -50,6 +53,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
         if(trace!=null&&!precision)throw new InvalidDataException("仅精确模式支持复核检测记录。");
         if(detail!=null&&(!precision||secondary==null))throw new InvalidDataException("高清复核需要双模型和减少误遮。");
         if(digest!=null&&trace==null)throw new InvalidDataException("缺少检测记录。");
-        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail,SavedDigest=digest};
+        if(independent!=null&&detail==null)throw new InvalidDataException("独立抽查需要高清模型共同复核。");
+        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail,SavedDigest=digest,Independent=independent};
     }
 }
