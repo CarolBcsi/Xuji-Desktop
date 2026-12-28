@@ -36,6 +36,7 @@ partial class Program {
     }
     [STAThread]
     static void Main(string[] args){
+        if(args is ["--receipts"]){ReceiptIndexCheck();return;}
         bool measureOnly=args is ["--measure-only"];
         var folder=Directory.CreateTempSubdirectory("xuji-window-check-");
         RuntimePaths.TestDirectory=folder.FullName;
@@ -46,7 +47,7 @@ partial class Program {
         }
     }
     static void Run(bool measureOnly){
-        if(!measureOnly)HomeSummaryCheck();
+        if(!measureOnly){HomeSummaryCheck();ReceiptIndexCheck();}
         var app=new IsolatedApp{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
@@ -124,6 +125,7 @@ partial class Program {
             Sql(writer,"INSERT INTO events(at,kind,detail) VALUES('2026-12-28T10:00:00Z','fixture','changed')");
             tick();
             Check(logs.Items.Count==count+1,"外部写入的记录按原频率出现");
+            PanelActivationCheck(w,store);
             w.WindowState=WindowState.Minimized;
             var minimized=Measure("minimized-10",()=>Repeat(10,tick));
             Check(minimized.Read<128*1024&&store.Control().Intent=="stopped","最小化不刷新，不改变队列状态");

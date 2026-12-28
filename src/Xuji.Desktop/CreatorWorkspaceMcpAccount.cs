@@ -125,14 +125,15 @@ public sealed partial class CreatorWorkspace
                 }
 
                 string directoryState = DirectoryState(directory);
-                string[] receiptStates = posts.Select(post => NormalizeOnlineState(NativeReceiptView.From(post, directory).Online)).ToArray();
+                var index=new NativeReceiptIndex(directory);
+                string[] receiptStates = posts.Select(post => NormalizeOnlineState(index.View(post).Online)).ToArray();
                 return Reply(true, "ok", owner is null ? "已读取投稿账号状态；当前未登录。" :
                     directoryState == "current" ? "已读取当前账号与完整目录状态。" :
                     $"已读取当前账号；目录状态为 {directoryState}，不能据此判断账号中没有稿件或合集。", new
                 {
                     source = "live_desktop_memory", current = true, observedAt = DateTimeOffset.UtcNow,
                     account = AccountSummary(owner),
-                    directory = DirectorySummary(owner?.Uid, directory),
+                    directory = DirectorySummary(owner?.Uid, directory, directoryState),
                     localReceipts = new
                     {
                         total = owner is null ? (int?)null : posts.Length,
@@ -166,14 +167,19 @@ public sealed partial class CreatorWorkspace
                 var reviews = LatestReviews(db.NativeReviews(owner.Uid));
                 var collections = directory.Seasons.OrderBy(x => x.Id).ToArray();
                 int start = Math.Min(offset, collections.Length);
-                var page = collections.Skip(start).Take(limit).Select(group => CollectionRow(group, directory, posts, reviews)).ToArray();
+                var videos=new NativeReceiptIndex(directory);
+                var byCollection=posts.ToLookup(p=>p.Collection);
+                var byReview=reviews.Values.ToLookup(r=>r.Collection);
+                var page = collections.Skip(start).Take(limit).Select(group =>
+                    CollectionRow(group,videos,byCollection,byReview)).ToArray();
                 string directoryState = DirectoryState(directory);
+                string version = DirectoryVersion(owner.Uid, directory);
                 return Reply(true, "ok", directoryState == "current" ? "已读取当前内存中的合集与核验状态。" :
                     $"已返回本机最近一次目录（{directoryState}）；请同步后再据此处理合集。", new
                 {
                     source = "live_desktop_memory", current = true, observedAt = DateTimeOffset.UtcNow,
-                    account = AccountSummary(owner), directory = DirectorySummary(owner.Uid, directory),
-                    expected_version = DirectoryVersion(owner.Uid, directory),
+                    account = AccountSummary(owner), directory = DirectorySummary(owner.Uid, directory, directoryState, version),
+                    expected_version = version,
                     total = collections.Length, offset = start, limit, has_more = start + page.Length < collections.Length, items = page
                 });
             }
@@ -199,8 +205,10 @@ public sealed partial class CreatorWorkspace
                 var missing = db.MissingReceiptDiagnostics(receiptOwner.Uid).ToDictionary(m=>m.Aid);
                 int start = Math.Min(receiptOffset, allPosts.Length);
                 string directoryState = DirectoryState(receiptDirectory);
+                string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
+                var index=new NativeReceiptIndex(receiptDirectory);
                 var page = allPosts.Skip(start).Take(receiptLimit)
-                    .Select(post => ReceiptRow(post, receiptDirectory, latestReviews,directoryState,
+                    .Select(post => IndexedReceiptRow(post,index,latestReviews,directoryState,
                         directoryState=="current"&&receiptDirectory!=null?
                             handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
                         missing.GetValueOrDefault(post.Aid))).ToArray();
@@ -208,8 +216,8 @@ public sealed partial class CreatorWorkspace
                     $"已读取本账号本机回执；平台目录为 {directoryState}，在线审核和入集状态需要重新同步。", new
                 {
                     source = "live_desktop_memory", current = true, observedAt = DateTimeOffset.UtcNow,
-                    account = AccountSummary(receiptOwner), directory = DirectorySummary(receiptOwner.Uid, receiptDirectory),
-                    expected_version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory),
+                    account = AccountSummary(receiptOwner), directory = DirectorySummary(receiptOwner.Uid, receiptDirectory, directoryState, version),
+                    expected_version = version,
                     filter = new
                     {
                         collection_id = collectionFilter,
@@ -341,13 +349,13 @@ public sealed partial class CreatorWorkspace
         workflowBusy = running is not null || controlling
     };
 
-    static object DirectorySummary(long? uid, CreatorDirectory? directory)
+    static object DirectorySummary(long? uid, CreatorDirectory? directory, string? observedState=null, string? observedVersion=null)
     {
-        string state = uid is null && directory is not null ? "account_unavailable" : DirectoryState(directory);
+        string state = uid is null && directory is not null ? "account_unavailable" : observedState??DirectoryState(directory);
         return new
         {
             state, complete = state == "current", capturedAt = directory?.Captured,
-            version = uid is > 0 && directory is not null ? DirectoryVersion(uid.Value, directory) : null,
+            version = uid is > 0 && directory is not null ? observedVersion??DirectoryVersion(uid.Value, directory) : null,
             videoCount = directory?.Videos.Length, collectionCount = directory?.Seasons.Length,
             pageCount = directory?.Pages
         };
@@ -361,30 +369,28 @@ public sealed partial class CreatorWorkspace
         return NativeRepairPlan.Complete(directory) ? "current" : "incomplete";
     }
 
-    static object CollectionRow(DirectorySeason group, CreatorDirectory directory, NativePost[] posts,
-        IReadOnlyDictionary<long, NativeReview> reviews)
+    internal static object CollectionRow(DirectorySeason group, NativeReceiptIndex directory,
+        ILookup<long,NativePost> posts, ILookup<long,NativeReview> reviews)
     {
-        var memberIds = group.Members.ToHashSet();
-        var videos = directory.Videos.Where(x => memberIds.Contains(x.Aid)).ToArray();
-        var memberPosts = posts.Where(x => x.Collection == group.Id).ToArray();
-        var memberReviews = reviews.Values.Where(x => x.Collection == group.Id).ToArray();
+        var videos = group.Members.Distinct().Select(directory.UniqueVideo).OfType<DirectoryVideo>().ToArray();
+        var memberReviews = reviews[group.Id];
         return new
         {
             id = group.Id, title = SafeLabel(group.Title, 1024), state = CollectionState(group.State),
             reportedCount = group.Count, observedMemberCount = group.Members.Length,
-            directoryComplete = group.Complete && group.Count == group.Members.Length,
+            directoryComplete = directory.Verified(group.Id),
             statusCounts = new
             {
                 published = videos.Count(x => x.State == 0 && !NativeReview.TrafficAffected(x.State, x.Reason)),
                 trafficAffected = videos.Count(x => NativeReview.TrafficAffected(x.State, x.Reason)),
-                underReview = videos.Count(x => x.State is -30 or -60 or -6),
+                underReview = videos.Count(x => x.State is -1 or -30 or -60 or -6),
                 returned = videos.Count(x => x.State == -2), locked = videos.Count(x => x.State == -4),
-                selfVisible = videos.Count(x => x.State == -50), unknown = videos.Count(x => x.State is not (0 or -2 or -4 or -30 or -60 or -6 or -50))
+                selfVisible = videos.Count(x => x.State == -50), unknown = videos.Count(x => x.State is not (0 or -1 or -2 or -4 or -30 or -60 or -6 or -50))
             },
-            localReceipts = memberPosts.Length,
+            localReceipts = posts[group.Id].Count(),
             review = new
             {
-                records = memberReviews.Length, pendingRevision = memberReviews.Count(x => x.CanSubmitRevision),
+                records = memberReviews.Count(), pendingRevision = memberReviews.Count(x => x.CanSubmitRevision),
                 passed = memberReviews.Count(x => x.Passed), restricted = memberReviews.Count(x => x.Restricted),
                 stopped = memberReviews.Count(x => x.Action is NativeReview.Stop or NativeReview.SexualHold)
             }
@@ -394,24 +400,24 @@ public sealed partial class CreatorWorkspace
     static object ReceiptRow(NativePost post, CreatorDirectory? directory, IReadOnlyDictionary<long, NativeReview> reviews,
         string? directoryState=null,ReviewHandoff.Observation? latest=null,MissingReceiptDiagnostic? missing=null)
     {
-        directoryState??=DirectoryState(directory);
-        var view = NativeReceiptView.From(post, directory);
-        var groups = directory?.Seasons.Where(x => x.Id == post.Collection).Take(2).ToArray() ?? [];
-        var group = groups.Length == 1 ? groups[0] : null;
+        return IndexedReceiptRow(post,new NativeReceiptIndex(directory),reviews,directoryState??DirectoryState(directory),latest,missing);
+    }
+    static object IndexedReceiptRow(NativePost post, NativeReceiptIndex index, IReadOnlyDictionary<long,NativeReview> reviews,
+        string directoryState,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
+    {
+        var view = index.View(post);
+        var group = index.Collection(post.Collection);
         var review = reviews.GetValueOrDefault(post.Aid);
         string reviewState = NormalizeReviewState(review);
-        var observed = directoryState=="current"&&post.Aid>0 ? directory?.Videos.FirstOrDefault(
-            v=>v.Aid==post.Aid&&v.Bvid==post.Bvid&&v.Title==post.Title):null;
-        var absent=post.Aid>0&&directoryState=="current"&&directory!=null&&
-            !directory.Videos.Any(v=>v.Aid==post.Aid||v.Bvid==post.Bvid)&&
-            !directory.Seasons.Any(g=>g.Members.Contains(post.Aid));
-        bool inCollection = group is { Complete: true } && group.Count == group.Members.Length && group.Members.Contains(post.Aid);
-        bool membershipKnown = group is { Complete: true } && group.Count == group.Members.Length;
+        var observed = directoryState=="current"?index.Exact(post):null;
+        var absent=directoryState=="current"&&index.NoTrace(post);
+        bool inCollection = index.IsMember(post);
+        bool membershipKnown = index.Verified(post.Collection);
         return new
         {
             collectionId = post.Collection, collectionTitle = SafeLabel(group?.Title, 1024),
             collectionState = CollectionState(group?.State),
-            collectionDirectoryComplete = group is { Complete: true } && group.Count == group.Members.Length,
+            collectionDirectoryComplete = membershipKnown,
             focusedRead=latest==null?null:new{latest.PlatformState,latest.CheckedAt,adopted=false},
             platformState=observed?.State, statusLabel=observed==null?null:NativeCreator.StatusKey(observed),
             membershipState = !membershipKnown || observed==null

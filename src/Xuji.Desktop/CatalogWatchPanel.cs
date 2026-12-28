@@ -110,12 +110,8 @@ public sealed class CatalogWatchPanel : UserControl {
         start.Click+=async (_,_)=>await Change("start");
         retry.Click+=async (_,_)=>await Change("retry");
         stop.Click+=async (_,_)=>await Change("stop");
-        timer.Tick+=async (_,_)=>await RefreshAsync();
-        IsVisibleChanged+=async (_,_)=>{
-            if(IsVisible){timer.Start();await RefreshAsync();}
-            else{timer.Stop();consent.IsChecked=false;}
-        };
-        Unloaded+=(_,_)=>timer.Stop();
+        PanelActivation.Poll(this,timer,async _=>await RefreshAsync());
+        IsVisibleChanged+=(_,_)=>{if(!IsVisible)consent.IsChecked=false;};
         Note("选择目录并勾选确认后，才能开始监测。");
         ShowSelected();
     }

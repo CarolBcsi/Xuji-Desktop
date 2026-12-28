@@ -93,17 +93,15 @@ public sealed record NativeReceiptView(string Title,string Stage,string Online,s
             "传输中"=>"尚未提交","未提交，待复核"=>"未提交，待复核",_=>"未确认受理"
         };
     }
-    public static NativeReceiptView From(NativePost saved,CreatorDirectory? directory){
-        var season=directory?.Seasons.FirstOrDefault(x=>x.Id==saved.Collection);
-        var entry=saved.Aid<=0?null:directory?.Videos.FirstOrDefault(x=>x.Aid==saved.Aid);
-        var identity=entry!=null&&entry.Bvid==saved.Bvid&&entry.Title==saved.Title;
-        var state=saved.Aid<=0?BeforeReceipt(saved):entry==null?"等待回查":!identity?"身份待核":entry.State switch{
-            0 when NativeReview.TrafficAffected(0,entry.Reason)=>season is {Complete:true}&&season.Members.Contains(saved.Aid)?
+    public static NativeReceiptView From(NativePost saved,CreatorDirectory? directory)=>new NativeReceiptIndex(directory).View(saved);
+    internal static NativeReceiptView Project(NativePost saved,DirectorySeason? season,DirectoryVideo? entry,bool conflict,bool member){
+        var state=saved.Aid<=0?BeforeReceipt(saved):conflict?"身份待核":entry==null?"等待回查":entry.State switch{
+            0 when NativeReview.TrafficAffected(0,entry.Reason)=>member?
                 "公开限流 · 已入集":"公开限流 · 待核入集",
-            0 when season is {Complete:true}&&season.Members.Contains(saved.Aid)=>"已公开 · 已入集",
+            0 when member=>"已公开 · 已入集",
             0=>"已公开 · 待核入集",-2=>"退回",-4=>"锁定",-50=>"仅自见",-30 or -1=>"审核中",-60=>"转码中",-6=>"处理中",_=>"状态待核"
         };
         return new(saved.Title,saved.Stage,state,season?.Title??"待核对",saved.Episode,saved.Aid,saved.Bvid,
-            saved.Updated.ToLocalTime(),identity?entry!.Reason:"");
+            saved.Updated.ToLocalTime(),entry?.Reason??"");
     }
 }

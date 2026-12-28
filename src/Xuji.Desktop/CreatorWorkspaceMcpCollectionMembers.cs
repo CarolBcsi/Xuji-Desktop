@@ -42,12 +42,11 @@ public sealed partial class CreatorWorkspace
     internal static object CollectionMembersSnapshot(long uid, CreatorDirectory directory, DirectorySeason group,
         NativePost[] posts, int offset, int limit)
     {
-        var videos = directory.Videos.ToLookup(x => x.Aid);
+        var videos = new NativeReceiptIndex(directory);
         var receipts = posts.Where(x => x.Collection == group.Id).ToLookup(x => x.Aid);
         var members = group.Members.Select((aid, index) =>
         {
-            var found = videos[aid].Take(2).ToArray();
-            var video = found.Length == 1 ? found[0] : null;
+            var video = videos.UniqueVideo(aid);
             var recorded = receipts[aid].Where(x => video is not null && x.Bvid == video.Bvid && x.Title == video.Title)
                 .Select(x => x.Episode).Where(x => x > 0).Distinct().Take(2).ToArray();
             int parsed = video is null ? 0 : ExistingOrder.Episode(video.Title);
@@ -56,7 +55,7 @@ public sealed partial class CreatorWorkspace
             var memberTitle=NativeMemberTitles.Read(directory,group,video,uid);
             return new { aid, position = index + 1, video, episode, memberTitle,
                 memberTitleState=memberTitle==null?"unknown":memberTitle==video?.Title?"match":"mismatch",
-                identity = conflict || found.Length > 1 ? "ambiguous" : video is null ? "missing_video" :
+                identity = conflict || (video is null && videos.HasVideo(aid)) ? "ambiguous" : video is null ? "missing_video" :
                     episode is null ? "unknown_episode" : "identified",
                 episodeSource = episode is null ? null : recorded.Length == 1 ? "local_receipt" : "title" };
         }).ToArray();
@@ -64,7 +63,7 @@ public sealed partial class CreatorWorkspace
             .Where(x => x.Select(row => row.aid).Distinct().Count() > 1).Select(x => x.Key).ToHashSet();
         var duplicateIds = members.GroupBy(x => x.aid).Where(x => x.Count() > 1).Select(x => x.Key).ToHashSet();
         string directoryState = DirectoryState(directory);
-        bool complete = group.Complete && group.Count == members.Length && directoryState == "current";
+        bool complete = group.Complete && group.Count == members.Length && directoryState == "current" && videos.Verified(group.Id);
         var episodes = members.Where(x => x.episode.HasValue).Select(x => x.episode!.Value).ToArray();
         var partEvidence=ExistingPartOutline.For(directory,uid,group);
         string? partState=complete&&duplicateIds.Count==0&&members.All(x=>x.identity=="identified")?
@@ -83,10 +82,11 @@ public sealed partial class CreatorWorkspace
             title = SafeLabel(x.video?.Title, 1024), bvid = x.video?.Bvid,
             observedState = x.video?.State
         }).ToArray();
+        string version = DirectoryVersion(uid, directory);
         return new
         {
             source = "live_desktop_memory", current = true, observedAt = DateTimeOffset.UtcNow,
-            directory = DirectorySummary(uid, directory), expected_version = DirectoryVersion(uid, directory),
+            directory = DirectorySummary(uid, directory, directoryState, version), expected_version = version,
             collection = new { id = group.Id, title = SafeLabel(group.Title, 1024),
                 reportedCount = group.Count, observedMemberCount = members.Length, complete },
             orderState = order, duplicateEpisodeCount = partState==null?duplicateEpisodes.Count:0,

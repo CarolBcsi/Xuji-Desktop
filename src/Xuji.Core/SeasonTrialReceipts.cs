@@ -11,7 +11,8 @@ internal static class SeasonTrialReceipts {
     [DllImport("kernel32.dll",ExactSpelling=true)]
     static extern bool GetFileInformationByHandle(SafeFileHandle file,[Out] uint[] info);
 
-    internal static NativeReceiptView[] Read(long uid,CreatorDirectory? directory){
+    internal static NativeReceiptView[] Read(long uid,CreatorDirectory? directory)=>ReadIndexed(uid,new NativeReceiptIndex(directory));
+    internal static NativeReceiptView[] ReadIndexed(long uid,NativeReceiptIndex index){
         if(uid<=0)return [];
         var list=new List<NativeReceiptView>();
         string home=RuntimePaths.TestDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji");
@@ -27,7 +28,7 @@ internal static class SeasonTrialReceipts {
                    !int.TryParse(name.AsSpan(3),NumberStyles.None,CultureInfo.InvariantCulture,out int id)||id<1)continue;
                 try{
                     MediaEngine.RejectLinks(folder);
-                    list.AddRange(ReadClosed(Path.Combine(folder,"offline.db"),name,uid,directory));
+                    list.AddRange(ReadClosed(Path.Combine(folder,"offline.db"),name,uid,index));
                 }catch(Exception e)when(Unreadable(e)){ /* Skip this trial only. */ }
             }
         }catch(Exception e)when(Unreadable(e)){ /* The normal journal is independent. */ }
@@ -37,7 +38,7 @@ internal static class SeasonTrialReceipts {
         or SqliteException or ArgumentException or InvalidOperationException or InvalidCastException or NotSupportedException
         or OverflowException or FormatException or System.Security.SecurityException;
 
-    static List<NativeReceiptView> ReadClosed(string path,string label,long uid,CreatorDirectory? directory){
+    static List<NativeReceiptView> ReadClosed(string path,string label,long uid,NativeReceiptIndex index){
         MediaEngine.RejectLinks(path);
         if(!File.Exists(path)||(File.GetAttributes(path)&(FileAttributes.Offline|FileAttributes.Device|FileAttributes.ReparsePoint))!=0)return [];
         // Never open Store on a trial. Pin a closed snapshot and skip live WALs instead
@@ -74,10 +75,8 @@ internal static class SeasonTrialReceipts {
                stage.Any(char.IsControl)||!DateTimeOffset.TryParseExact(rows.GetString(6),"O",CultureInfo.InvariantCulture,
                    DateTimeStyles.None,out var updated))continue;
             var display=new NativePost(uid,season,(int)ep,title,"",aid,bv,stage,updated);
-            var view=NativeReceiptView.From(display,directory);
-            if(aid>0&&(string.IsNullOrWhiteSpace(bv)||directory!=null&&
-               (directory.Videos.Count(x=>x.Aid==aid||x.Bvid==bv)>1||
-                directory.Videos.Any(x=>x.Bvid==bv&&x.Aid!=aid))))
+            var view=index.View(display);
+            if(aid>0&&string.IsNullOrWhiteSpace(bv))
                 view=view with{Online="身份待核",Message=""};
             result.Add(view with{Title="『单番实测』"+title,Message=$"{label} · 只读"+(view.Message==""?"":" · "+view.Message)});
         }

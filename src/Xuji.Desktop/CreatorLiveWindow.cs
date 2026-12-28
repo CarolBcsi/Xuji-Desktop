@@ -392,13 +392,14 @@ public sealed partial class CreatorWorkspace:UserControl {
         var records=db.NativePosts(user.Uid);
         receiptCount=records.Length;
         var observed=client.ObservedDirectory;
+        var index=new NativeReceiptIndex(observed);
         var missing=observed!=null&&NativeRepairPlan.Complete(observed)?
             db.MissingReceiptDiagnostics(user.Uid).ToDictionary(m=>m.Aid):null;
         WorkNames? names=null;
         var views=records.Select(r=>{
-            var view=NativeReceiptView.From(r,observed);
+            var view=index.View(r);
             if(view.Online=="等待回查"&&missing?.GetValueOrDefault(r.Aid) is {} info&&observed!=null&&
-               !observed.Videos.Any(v=>v.Bvid==r.Bvid)&&!observed.Seasons.Any(s=>s.Members.Contains(r.Aid)))
+               index.NoTrace(r))
                 view=view with{Online=info.Evidence?.Deleted==true?
                     info.Result!="Protected"?"已删除 · 待核补投":info.Evidence.Reasons.Any(r=>r.Code is
                         "CopyrightMention" or "CopyrightRestriction" or "RightsComplaint" or "AuthorizationRequired")?
@@ -421,7 +422,8 @@ public sealed partial class CreatorWorkspace:UserControl {
             x.Second.Online is not ("退回" or "锁定" or "仅自见" or "身份待核")&&
             x.First.Stage is "已受理" or "等待排序" or "入集待核" or "排序待核")?5:30);
         // Trial rows are for display only, outside the follow, retry and scheduling inputs.
-        var rows=views.Concat(SeasonTrialReceipts.Read(user.Uid,observed)).ToArray();
+        var trials=SeasonTrialReceipts.ReadIndexed(user.Uid,index);
+        var rows=trials.Length==0?views:views.Concat(trials).ToArray();
         BindJournal(user.Uid,rows,views.Length);
         UpdateMembershipAudit();
     }

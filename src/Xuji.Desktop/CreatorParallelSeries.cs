@@ -158,8 +158,9 @@ public sealed partial class CreatorWorkspace {
                 fullReadRequired|=receipt!=null||error is PreSubmitInterruption{RequiresDirectoryRefresh:true};
                 if(receipt!=null&&db.PartRefusalUntil(receipt) is {} retry&&retry>now)
                     grant.HoldEpisode(original.Collection,original.Episode,retry);
-                if(receipt?.Aid is null or 0)
-                    grant.HoldEpisode(original.Collection,original.Episode,uncertain?DateTimeOffset.MaxValue:
+                if(uncertain)grant.HoldPendingSubmission(db,original.Collection,receipt!);
+                else if(receipt?.Aid is null or 0)
+                    grant.HoldEpisode(original.Collection,original.Episode,
                         error is EpisodeSynopsisException?now.AddMinutes(10):now.AddMinutes(2));
                 RecordSeriesFailure(original,error,uncertain?"分 P 提交结果待核":"分 P 预检或传输中断");
                 if(run.Transfer.Committing)Handoff(original.Title+(uncertain?

@@ -64,6 +64,13 @@ Check(await upload=="one"&&fixture.Writes==3&&fixture.Disposals==0,"分片与合
 Check(client.AdoptPrefetch(preview,ct)&&client.MemberChecks==null&&ReferenceEquals(client.Categories,categories),
     "写入完成后一次接收，保留分区，定点结果不会当成全量核对");
 var current=client.Directory!;
+static bool Evidence(CreatorDirectory snapshot,string state="first_cid_match")=>
+    ExistingPartOutline.For(snapshot,99,snapshot.Seasons[1]).GetValueOrDefault(201) is {Count:2} item&&item.State==state&&
+    NativeMemberTitles.Read(snapshot,snapshot.Seasons[1],snapshot.Videos.Single(v=>v.Aid==201),99)==Fixture.Title(201);
+Check(Evidence(before)&&Evidence(current)&&!Evidence(preview.Directory)&&
+    ExistingPartOutline.For(current,100,current.Seasons[1]).Count==0&&
+    NativeMemberTitles.Read(current,current.Seasons[1],current.Videos.Single(v=>v.Aid==201),100)==null,
+    "定点接收保留其他合集的首 P 和展示标题凭据，不授予预览副本和其他账号");
 Check(!ReferenceEquals(current,before)&&current.Captured==before.Captured&&current.Videos.Length==51&&current.Pages==2&&
     current.Seasons[0].Members.SequenceEqual([101L,102L])&&current.Seasons[1].Members.SequenceEqual([201L])&&
     current.Videos.Single(v=>v.Aid==101).Title==Fixture.Title(101)&&current.Videos.Single(v=>v.Aid==201)==before.Videos[1],
@@ -160,6 +167,49 @@ changed=await Read("");
 Set(nameof(NativeCreator.Account),new NativeIdentity(100,"changed"));
 try{client.AdoptPrefetch(changed,ct);throw new Exception("跨账号接收");}
 catch(InvalidDataException e)when(NativeCreator.NeedsLogin(e)){Check(ReferenceEquals(current,client.Directory),"账号切换后禁止接收");}
+Set(nameof(NativeCreator.Account),account);
+fixture.Reset();fixture.Mode="different-cid";
+var refresh=await client.PrefetchDirectoryAsync(current,99,new HashSet<long>{72},[],null,ct);
+Check(client.AdoptPrefetch(refresh,ct)&&Evidence(client.Directory!,"different_cid")&&Evidence(current),
+    "新分节指向不同 CID 必须显示真实差异，不能丢失或沿用旧首 P");
+var basis=client.Directory!;
+var details=client.Details.ToDictionary(d=>d.Aid);
+CreatorDirectory Rebind(CreatorDirectory source,NativeDirectoryPrefetch update){
+    var next=update.Directory;
+    ExistingPartOutline.BindPrefetch(source,next,99,details,update.Groups.ToDictionary(p=>p.Key,p=>p.Value),update);
+    return next;
+}
+fixture.Mode="missing-cid";
+var incomplete=await client.PrefetchDirectoryAsync(basis,99,new HashSet<long>{72},[],null,ct);
+var noCid=Rebind(basis,incomplete);
+Check(!incomplete.NeedsFullSync&&incomplete.CheckedGroup(72)&&ExistingPartOutline.For(noCid,99,noCid.Seasons[1]).Count==0&&
+    NativeMemberTitles.Read(noCid,noCid.Seasons[1],noCid.Videos.Single(v=>v.Aid==201),99)==Fixture.Title(201),
+    "复查仅返回真实标题而缺少有效 CID 时，不沿用旧首 P 或旧差异");
+var detached=Rebind(basis with{},refresh);
+Check(ExistingPartOutline.For(detached,99,detached.Seasons[1]).Count==0,
+    "原始目录已失效，旧详情和新合集成员也不能拼出分 P 证据");
+var observe=typeof(NativeCreator).GetMethod("ObserveMembers",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+observe.Invoke(client,[basis,99L,71L,new long[]{101}]);
+var overlay=client.ObservedDirectory!;
+Check(!ReferenceEquals(overlay,basis)&&Evidence(overlay,"different_cid")&&ReferenceEquals(client.Directory,basis),
+    "单独观察另一合集成员删减不抹去未变合集的凭据，不污染上传目录");
+observe.Invoke(client,[basis,99L,72L,Array.Empty<long>()]);
+observe.Invoke(client,[basis,99L,72L,new long[]{201}]);
+var readded=client.ObservedDirectory!;
+fixture.Mode="";
+await Task.Delay(20,ct); // The next prefetch must start strictly after the readback.
+var again=await client.PrefetchDirectoryAsync(basis,99,new HashSet<long>{71,72},[],null,ct);
+Check(client.AdoptPrefetch(again,ct),"后续复查核对全部发生变动的合集，允许合并");
+var rechecked=client.Directory!;
+Check(readded.Seasons[1].Members.SequenceEqual([201L])&&ExistingPartOutline.For(readded,99,readded.Seasons[1]).Count==0&&
+    ExistingPartOutline.For(rechecked,99,rechecked.Seasons[1]).Count==0&&
+    NativeMemberTitles.Read(readded,readded.Seasons[1],readded.Videos.Single(v=>v.Aid==201),99)==null&&Evidence(basis,"different_cid"),
+    "成员消失后仅凭相同稿件编号重新出现，不能复用原展示标题或分 P 凭据");
+var patched=refresh.Directory;
+ExistingPartOutline.Bind(patched,99,client.Details.ToDictionary(d=>d.Aid,d=>d with{}),
+    refresh.Groups.ToDictionary(p=>p.Key,p=>p.Value));
+Check(ExistingPartOutline.For(patched,99,patched.Seasons[1]).Count==0,
+    "同值的新详情没有完整分 P 响应，不能继承旧详情凭据");
 await TrafficPrefetchTests.Run(Check);
 Console.WriteLine($"TOTAL {count} checks passed");
 
@@ -176,6 +226,10 @@ sealed class Fixture:HttpMessageHandler {
     internal static string Title(long aid)=>$"回归第 {aid} 话";
     internal static NativePost Post(long aid)=>new(99,aid>=200?72:71,(int)aid,Title(aid),"",aid,Bv(aid),"已受理",DateTimeOffset.UtcNow);
     static object Archive(long aid)=>new{aid,bvid=Bv(aid),mid=99,title=Title(aid),state=-30,state_desc="审核中",desc="基线简介",tid=27};
+    static object ArchiveRow(int aid)=>aid==201?
+        new{Archive=new{aid,bvid=Bv(aid),mid=99,title=Title(aid),state=0,state_desc="开放浏览",desc="基线简介",tid=27,season_id=72,videos=2},
+            Videos=new[]{new{cid=20101,page=1},new{cid=20102,page=2}}}:
+        new{Archive=Archive(aid)};
     object Season(long id)=>new{id,title=Mode=="renamed"?"不同合集":$"合集{id}",mid=Mode=="member-owner"?(int?)null:99,state=0,epCount=Active&&id==71?2:1};
     object Group(Uri uri){
         long id=long.Parse(uri.Query.Split('=')[1]);
@@ -184,7 +238,8 @@ sealed class Fixture:HttpMessageHandler {
         if(Mode.StartsWith("section"))return new{season=Season(id),sections=new[]{
             new{section=new{id=id+1000,seasonId=id,mid=99,state=0,epCount=ids.Length}}}};
         return new{season=Season(id),sections=new[]{new{section=new{id=id+1000,seasonId=id,mid=99,state=0,epCount=ids.Length},
-            episodes=ids.Select(aid=>new{aid})}}};
+            episodes=ids.Select(aid=>new{aid,title=Title(aid),cid=aid==201?(Mode switch{
+                "different-cid"=>20109,"missing-cid"=>0,_=>20101}):aid})}}};
     }
     static HttpResponseMessage Reply(object body)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(body))};
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
@@ -230,7 +285,7 @@ sealed class Fixture:HttpMessageHandler {
         }
         object data=uri.AbsolutePath switch{
             "/x/web-interface/nav"=>new{isLogin=true,mid=Mode=="change-user"&&Identities==2?100:99,uname="offline"},
-            "/x/web/archives"=>new{page=new{count=50},arc_audits=new[]{101,201}.Concat(Enumerable.Range(1001,48)).Select(aid=>new{Archive=Archive(aid)})},
+            "/x/web/archives"=>new{page=new{count=50},arc_audits=new[]{101,201}.Concat(Enumerable.Range(1001,48)).Select(ArchiveRow)},
             "/x2/creative/web/seasons"=>new{total=2,seasons=new[]{new{season=Season(71)},new{season=Season(72)}}},
             "/x2/creative/web/season"=>Group(uri),
             "/x/vupre/web/archive/pre"=>new{typelist=new[]{new{id=27,name="动画"}}},

@@ -5,6 +5,13 @@ using System.Text.Json;
 namespace Xuji.Core;
 
 public sealed partial class Store {
+    internal bool PendingSubmissionCurrent(NativePost post){
+        using var check=Cmd("""
+            SELECT 1 FROM native_posts WHERE uid=$0 AND season=$1 AND ep=$2 AND title=$3 AND digest=$4
+                AND updated=$5 AND stage='提交待核' AND aid=$6 AND bvid=$7
+            """,post.Uid,post.Collection,post.Episode,post.Title,post.Sha256,post.Updated.ToString("O"),post.Aid,post.Bvid);
+        return check.ExecuteScalar()!=null;
+    }
     // A frequency response to a preflight or an edit says nothing about the
     // final add request. Bind only an explicit add refusal to the exact claim.
     internal void RecordSubmissionFrequencyRefusal(NativePost pending,Exception refusal,NativeReview? prior=null){
@@ -99,7 +106,8 @@ public sealed partial class Store {
         using(var any=Cmd("SELECT 1 FROM native_posts WHERE uid=$0 AND stage IN ('未提交，待复核','提交待核') AND aid=0 AND bvid='' LIMIT 1",uid))
             if(any.ExecuteScalar()==null)return 0;
         if(!NativeRepairPlan.Complete(directory))return 0;
-        return Atomic(()=>{
+        List<NativePost>? recoveredRefusals=null;
+        int count=Atomic(()=>{
             if(!Current()||grant!=null&&!grant.SameScope(this,uid,DateTimeOffset.UtcNow))return 0;
             var scope=NativeAutoSlot.Preview(this,uid);
             var singles=grant is {Continuous:true}?FreshSplitRows(uid).Where(grant.TracksFresh)
@@ -191,10 +199,14 @@ public sealed partial class Store {
                 ReleaseParts(post);
                 string reason=refused?"平台明确拒绝投稿，频率等待已结束":"传输中断，未发起投稿";
                 Event("NATIVE_TRANSFER_RECOVERED",$"{post.Collection} E{post.Episode} · {reason}，完整核对无同集，已释放占位");
+                if(refused&&grant!=null)(recoveredRefusals??=[]).Add(post);
                 released++;
             }
             return released;
         });
+        // No in-memory release on rollback, including a failed COMMIT.
+        if(recoveredRefusals!=null)grant!.RecoveredFrequencyRefusals(recoveredRefusals);
+        return count;
     }
 
     // Only a confirmed, episode-scoped selection may trigger this second

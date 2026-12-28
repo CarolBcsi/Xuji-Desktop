@@ -16,25 +16,34 @@ internal static class NativeMemberTitles {
     internal static NativeMembers CopyForPrefetch(NativeMembers members){
         var copy=members with{Members=[..members.Members!]};
         if(Sources.TryGetValue(members,out var source))Sources.Add(copy,source);
+        ExistingPartOutline.CopyMemberEvidence(members,copy);
         return copy;
+    }
+    internal static void BindUnchanged(CreatorDirectory source,CreatorDirectory view,long uid,IReadOnlySet<long> unchanged){
+        if(!Reports.TryGetValue(source,out var report)||report.Uid!=uid)return;
+        var entries=report.Entries.Where(p=>unchanged.Contains(p.Value.Group.Id)).ToDictionary(p=>p.Key,p=>p.Value);
+        if(entries.Count>0)Reports.Add(view,new(uid,entries));
     }
     internal static bool Matches(NativeMembers group,long uid,DirectoryVideo video,string expected,long id,long cid)=>
         Sources.TryGetValue(group,out var source)&&source.Uid==uid&&source.Labels.TryGetValue(video.Aid,out var label)&&
         label.Id==id&&label.Cid==cid&&label.Display==expected&&(label.ArchiveTitle==null||label.ArchiveTitle==video.Title)&&
         (label.ArchiveBvid==null||label.ArchiveBvid==video.Bvid)&&(label.MemberBvid==null||label.MemberBvid==video.Bvid);
-    internal static void Bind(CreatorDirectory directory,long uid,Dictionary<long,NativeMembers> members){
+    internal static void Bind(CreatorDirectory directory,long uid,Dictionary<long,NativeMembers> members,
+        Dictionary<long,DirectoryVideo?> videos,CreatorDirectory? previous,NativeDirectoryPrefetch? read){
         if(uid<=0)return;
         var entries=new Dictionary<long,Entry>();
-        var videos=directory.Videos.ToLookup(v=>v.Aid);
-        var owners=directory.Seasons.SelectMany(g=>g.Members).ToLookup(a=>a);
+        Report? prior=null;
+        if(previous!=null&&Reports.TryGetValue(previous,out var stored)&&stored.Uid==uid)prior=stored;
         foreach(var group in directory.Seasons){
             if(!group.Complete||group.Count!=group.Members.Length||
                !members.TryGetValue(group.Id,out var raw)||raw.Id!=group.Id||raw.Title!=group.Title||
-               raw.Members==null||!raw.Members.SequenceEqual(group.Members)||
+               raw.Count!=group.Count||raw.Members==null||!raw.Members.SequenceEqual(group.Members)||
                !Sources.TryGetValue(raw,out var source)||source.Uid!=uid)continue;
             foreach(var aid in group.Members){
-                if(owners[aid].Count()!=1||videos[aid].Count()!=1||!source.Labels.TryGetValue(aid,out var label))continue;
-                var video=videos[aid].First();
+                if(videos.GetValueOrDefault(aid) is not {} video||!source.Labels.TryGetValue(aid,out var label))continue;
+                if(read!=null&&!read.CheckedGroup(group.Id)&&(prior==null||!prior.Entries.TryGetValue(aid,out var old)||
+                    !ReferenceEquals(label,old.Label)||old.Group.Id!=group.Id||old.Group.Title!=group.Title||
+                    old.Video.Bvid!=video.Bvid||old.Video.Title!=video.Title))continue;
                 if(label.ArchiveBvid!=null&&label.ArchiveBvid!=video.Bvid||
                    label.MemberBvid!=null&&label.MemberBvid!=video.Bvid||
                    label.ArchiveTitle!=null&&label.ArchiveTitle!=video.Title)continue;

@@ -150,8 +150,10 @@ public sealed partial class CreatorWorkspace {
             }
         };
         var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(20)};
-        timer.Tick+=(_,_)=>{if(!panel.IsVisible||closed)timer.Stop();else if(!confirm||shown!=CleanupSession?.CleanupRevision)Reload();};
-        panel.IsVisibleChanged+=(_,_)=>{if(panel.IsVisible&&!closed){Reload();timer.Start();}else timer.Stop();};
+        PanelActivation.Poll(panel,timer,entering=>{
+            if(closed)timer.Stop();
+            else if(entering||!confirm||shown!=CleanupSession?.CleanupRevision)Reload();
+        });
         return panel;
     }
 }

@@ -455,7 +455,8 @@ public sealed partial class NativeCreator {
     bool AdoptCurrentPrefetch(NativeDirectoryPrefetch prefetch,CancellationToken ct){
         if(!prefetch.Owns(prefetchOwner,Account))throw Expired();
         if(!prefetch.Take(Directory,ct))return false;
-        if(CurrentReadback is {} newer&&(prefetch.Started<=newer.At||!newer.Collections.All(prefetch.CheckedGroup)))return false;
+        var newer=CurrentReadback;
+        if(newer!=null&&(prefetch.Started<=newer.At||!newer.Collections.All(prefetch.CheckedGroup)))return false;
         var groups=prefetch.Groups;
         if(prefetch.Patches.Count==0&&groups.Count==0)return true;
         var next=prefetch.Directory;
@@ -483,7 +484,9 @@ public sealed partial class NativeCreator {
         }
         foreach(var (id,group) in groups)nextMembers[id]=group;
         ct.ThrowIfCancellationRequested();
-        NativeMemberTitles.Bind(next,Account!.Uid,nextMembers);
+        // Rebuild both read-only reports on the new directory. Only the exact
+        // original detail objects have part evidence; a patch never inherits it.
+        ExistingPartOutline.BindPrefetch(newer?.View??Directory!,next,Account!.Uid,nextDetails,nextMembers,prefetch);
         details=nextDetails;
         members=nextMembers;
         MemberChecks=null;

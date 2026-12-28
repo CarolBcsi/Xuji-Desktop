@@ -52,12 +52,8 @@ public sealed class InboxPanel:UserControl {
             Converter=new SourceUi.Display<string>(id=>names.ForShow(id))};
         Row(history,true);
         Content=grid;
-        IsVisibleChanged+=(_,_)=>{
-            if(!IsVisible){timer.Stop();return;}
-            Refresh(true);timer.Start();
-        };
-        Unloaded+=(_,_)=>{timer.Stop();bind.IsChecked=false;ticket=null;};
-        timer.Tick+=(_,_)=>Refresh(false);
+        PanelActivation.Poll(this,timer,Refresh);
+        Unloaded+=(_,_)=>{bind.IsChecked=false;ticket=null;};
         scan.Click+=(_,_)=>{ticket=null;Refresh(true);};
         available.SelectionChanged+=(_,_)=>Buttons();
         history.SelectionChanged+=(_,_)=>Buttons();

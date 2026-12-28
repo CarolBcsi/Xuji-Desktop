@@ -210,7 +210,7 @@ try{
         catch(InvalidDataException ex){return ex;}
         throw new Exception("应收到平台频率限制");
     }
-    var pending=db.AdvancePost(Claim(db,70),"提交待核");
+    var pending=db.AdvancePost(Multi(db,70,true),"提交待核");
     db.RecordSubmissionFrequencyRefusal(pending,new TimeoutException("投稿频率受限"));
     db.RecordSubmissionFrequencyRefusal(pending,Frequency("/x/vu/web/edit"));
     db.RecordSubmissionFrequencyRefusal(pending with{Updated=pending.Updated.AddTicks(1)},Frequency());
@@ -228,11 +228,38 @@ try{
         UPDATE native_posts SET updated='{aged:O}' WHERE uid=99 AND season=72 AND ep=70;
         UPDATE native_frequency_refusals SET updated='{aged:O}',refused='{aged.AddSeconds(1):O}' WHERE uid=99 AND ep=70;
         """);
+    db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+    db.StartDrill();
+    var continuous=NativeAutoSlot.Arm(db,user,null,true,DateTimeOffset.UtcNow,true);
+    var exact=db.NativePosts(user).Single(p=>p.Episode==70);
+    var afterWait=DateTimeOffset.UtcNow.AddDays(2);
+    continuous.HoldPendingSubmission(db,"72",exact);
+    continuous.HoldPendingSubmission(db,"072",exact);
+    continuous.HoldPendingSubmission(db,"72",db.NativePosts(user).Single(p=>p.Episode==14));
+    continuous.HoldEpisode("72",70,DateTimeOffset.UtcNow.AddMinutes(10));
     db.StartSubmissionFrequencyHold(user,DateTimeOffset.UtcNow);
-    Check(Recover(snapshot)==0&&Exists(70),"账号另有生效中的冷却时不释放旧稿");
+    Check(Recover(snapshot,user,continuous)==0&&Exists(70)&&!continuous.EpisodeReady("72",70,afterWait),
+        "账号另有生效中的冷却时不释放旧稿或本轮待核保护");
     ExpireFrequency();
-    Check(Recover(Duplicate(70,-4))==0&&Exists(70)&&Recover(snapshot)==1&&!Exists(70)&&Recover(snapshot)==0,
-        "频率等待结束仍需完整独立核对，存在锁定同集时不放行，凭证仅消费一次");
+    Check(Recover(Duplicate(70,-4),user,continuous)==0&&Exists(70)&&!continuous.EpisodeReady("072",70,afterWait),
+        "频率等待结束仍需完整独立核对，存在锁定同集时不放行");
+    Sql("""
+        CREATE TRIGGER fail_frequency BEFORE INSERT ON events WHEN NEW.kind='NATIVE_TRANSFER_RECOVERED'
+        BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;
+        """);
+    try{Recover(snapshot,user,continuous);throw new Exception("应触发模拟事务失败");}
+    catch(SqliteException ex)when(ex.SqliteErrorCode==19){
+        Check(Exists(70)&&!continuous.EpisodeReady("72",70,afterWait),"恢复事务失败时同时保留分 P 回执和内存保护");
+    }
+    Sql("DROP TRIGGER fail_frequency");
+    Check(Recover(snapshot,user,continuous)==1&&!Exists(70)&&Recover(snapshot,user,continuous)==0&&
+        !continuous.EpisodeReady("72",70,DateTimeOffset.UtcNow)&&continuous.EpisodeReady("72",70,afterWait)&&
+        continuous.EpisodeReady("072",70,afterWait)&&!continuous.EpisodeReady("72",14,afterWait),
+        "同一授权只释放已确认拒绝的分 P 回执，保留其他待核和独立冷却，凭证仅消费一次");
+    continuous.HoldPendingSubmission(db,"072",exact);
+    Check(continuous.EpisodeReady("072",70,afterWait),"较晚到达的原传输回调不会重新锁住已恢复的集");
+    continuous.Cancel();
+    db.Stop();
 
     var original=db.AdvancePost(db.AdvancePost(Claim(db,71),"提交待核"),"已受理",9101,"BV0000009101");
     snapshot=await active.Sync(null,default);

@@ -50,6 +50,9 @@ internal sealed partial class NativeAutoSlot {
     // account refresh. Keep it out of this run temporarily without revoking
     // the workflow grant or blocking unrelated episodes.
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string Collection,int Episode),DateTimeOffset> episodeHolds=new();
+    // A pending add is tied to its exact receipt, not a date. Keep timed
+    // backoffs independent so a confirmed refusal cannot erase another wait.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string Collection,int Episode),NativePost> pendingSubmissions=new();
     internal bool SynopsisReady(string collection,int episode,DateTimeOffset now)=>
         !synopsisHolds.TryGetValue((collection,episode),out var until)||until<=now;
     internal void ClearExpiredSynopses(DateTimeOffset now){
@@ -57,7 +60,23 @@ internal sealed partial class NativeAutoSlot {
             if(hold.Value<=now)synopsisHolds.TryRemove(hold);
     }
     internal bool EpisodeReady(string collection,int episode,DateTimeOffset now)=>
-        !episodeHolds.TryGetValue((collection,episode),out var until)||until<=now;
+        !pendingSubmissions.ContainsKey((collection,episode))&&
+        (!episodeHolds.TryGetValue((collection,episode),out var until)||until<=now);
+    internal void HoldPendingSubmission(Store db,string collection,NativePost post){
+        if(!Continuous||post.Uid!=uid||post.Stage!="提交待核"||
+           !long.TryParse(collection,out var id)||id!=post.Collection)throw Changed();
+        // A late transfer callback may have read its receipt before another
+        // connection finished recovery. Serialize its final read with release.
+        lock(pendingSubmissions){
+            if(db.PendingSubmissionCurrent(post))pendingSubmissions[(collection,post.Episode)]=post;
+        }
+    }
+    internal void RecoveredFrequencyRefusals(List<NativePost> released){
+        lock(pendingSubmissions){
+            foreach(var pair in pendingSubmissions)
+                if(pair.Value.Uid==uid&&released.Contains(pair.Value))pendingSubmissions.TryRemove(pair);
+        }
+    }
     internal void HoldEpisode(string collection,int episode,DateTimeOffset until){
         episodeHolds.AddOrUpdate((collection,episode),until,(_,prior)=>prior>until?prior:until);
         ClearExpiredEpisodes(DateTimeOffset.UtcNow);
@@ -162,7 +181,8 @@ internal sealed partial class NativeAutoSlot {
            saved.Title!=held.Title||saved.Sha256!=digest||saved.Updated==default||
            !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held))return false;
         Interlocked.CompareExchange(ref editUnavailable,null,item);
-        HoldEpisode(held.Collection,held.Episode,saved.Stage=="提交待核"?DateTimeOffset.MaxValue:now.AddMinutes(10));
+        if(saved.Stage=="提交待核")HoldPendingSubmission(db,held.Collection,saved);
+        else HoldEpisode(held.Collection,held.Episode,now.AddMinutes(10));
         return true;
     }
     // An unambiguous pre-submit interruption may release this in-memory turn.

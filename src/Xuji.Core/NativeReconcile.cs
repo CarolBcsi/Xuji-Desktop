@@ -98,6 +98,7 @@ public sealed partial class NativeCreator {
             var updated=view with{Seasons=view.Seasons.Select(s=>s.Id==collection?next:s).ToArray()};
             var changes=previous==null?new HashSet<long>():new HashSet<long>(previous.Collections);
             changes.Add(collection);
+            ExistingPartOutline.BindUnchanged(source,updated,uid);
             Volatile.Write(ref membershipReadback,new MembershipReadback(owner,source,updated,DateTimeOffset.UtcNow,changes));
         }
     }

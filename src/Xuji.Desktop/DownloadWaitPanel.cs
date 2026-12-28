@@ -60,11 +60,7 @@ public sealed class DownloadWaitPanel : UserControl {
         table.FrozenColumnCount=2;
         var body=new Grid();body.Children.Add(table);body.Children.Add(empty);root.Children.Add(body);Content=root;
         reload.Click+=async (_,_)=>await RefreshData();
-        timer.Tick+=async (_,_)=>await RefreshData();
-        IsVisibleChanged+=async (_,_)=>{
-            if(IsVisible){timer.Start();await RefreshData();}else timer.Stop();
-        };
-        Unloaded+=(_,_)=>timer.Stop();
+        PanelActivation.Poll(this,timer,async _=>await RefreshData());
     }
 
     async Task RefreshData(){
