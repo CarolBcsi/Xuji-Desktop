@@ -147,8 +147,21 @@ public sealed partial class CreatorWorkspace {
         // active job is the reader in that interval. Reflect the actual
         // lifecycle so monitoring does not report a false idle stage.
         bool receiptEnabled=timer.IsEnabled||running!=null;
-        stages.Add(new("receipt",receiptEnabled?"watching":"idle",receiptEnabled,running!=null,
-            focusedLabel.Length>0?focusedLabel.TrimStart(' ','·'):running!=null?$"正在定点回查；当前记录 {receiptCount} 条回执。":$"当前记录 {receiptCount} 条回执；瞬时回查活动未观察。",now,NextReadAt));
+        var localCount=CurrentReceiptCount;
+        string receiptState=closed||!loggedIn?"signedOut":localCount==null?journalLoading?"loading":"unavailable":
+            !HasCurrentDirectory?"localOnly":receiptEnabled?"watching":"idle";
+        string receiptMessage=receiptState switch{
+            "signedOut"=>"尚未登录，未读取账号回执。",
+            "loading"=>"正在读取本机回执，平台状态待同步。",
+            "unavailable"=>"当前账号的本机回执数量尚未核实。",
+            "localOnly"=>$"本机投稿回执 {localCount} 条，平台审核和入集状态待同步。",
+            _=>$"本机投稿回执 {localCount} 条。"+(focusedLabel.Length>0?focusedLabel.TrimStart(' ','·'):"")
+        };
+        stages.Add(new("receipt",receiptState,receiptEnabled,receiptState switch{
+            "signedOut"=>false,"loading"=>true,"unavailable"=>null,
+            "localOnly"=>client?.RefreshingDirectory==true,
+            _=>running!=null
+        },receiptMessage,now,NextReadAt));
         var membershipState=membershipWritesInFlight>0?"reconciling":
             membershipAuditLoading?"checkingPlan":membershipAuditOutstanding?"pending":"idle";
         var membershipDetail=membershipWritesInFlight>0?membershipWriteStage:membershipAuditNote.Text;

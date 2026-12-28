@@ -7,22 +7,11 @@ namespace Xuji.Desktop;
 // The staged file stays private to this run and has no submission receipt yet.
 internal sealed class EditCommitTurn {
     internal static bool RequiresRefresh(TimeSpan age)=>age<TimeSpan.Zero||age>=TimeSpan.FromMinutes(38);
-    readonly TaskCompletionSource turn=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public bool Waiting {get;private set;}
-    public bool Committing=>turn.Task.IsCompletedSuccessfully;
-    public async Task WaitAsync(Action ready,CancellationToken ct){
-        ct.ThrowIfCancellationRequested();
-        if(Waiting||Committing)throw new InvalidOperationException("本次编辑已排队。");
-        Waiting=true;
-        try {
-            ready();
-            // Allow one slow foreground transfer and the following full read.
-            // A timeout never releases the POST or extends the account grant.
-            await turn.Task.WaitAsync(TimeSpan.FromMinutes(45),ct);
-            ct.ThrowIfCancellationRequested();
-        }finally{Waiting=false;}
-    }
-    public bool Release()=>Waiting&&turn.TrySetResult();
+    readonly NativeCommitTurn turn=new();
+    public bool Waiting=>turn.Waiting;
+    public bool Committing=>turn.Committing;
+    public Task WaitAsync(Action ready,CancellationToken ct)=>turn.WaitAsync(ready,ct);
+    public bool Release()=>turn.Release();
 }
 
 public sealed partial class CreatorWorkspace {

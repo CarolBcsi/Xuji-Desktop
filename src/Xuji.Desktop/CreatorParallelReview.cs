@@ -118,7 +118,7 @@ public sealed partial class CreatorWorkspace {
         }
         Task<bool> ReserveFromWorker(RenderTarget target)=>Dispatcher.InvokeAsync<Task<bool>>(()=>Reserve(target)).Task.Unwrap();
         int episode=0,subject=0;
-        bool prepared=false;
+        bool prepared=false,skippedInput=false;
         try{
             await Task.Yield();
             if(!Current())return;
@@ -295,6 +295,7 @@ public sealed partial class CreatorWorkspace {
                     reviewNote.Text=work.Status=$"正在后台出片 · {task.Detail}，投稿队列独立运行。";
                     return true;
                 }))return null;
+                if(!File.Exists(task.Raw.Path))throw new LocalProgrammeException("本集原片已移走或暂不可读。");
                 await LocalEpisodeRender.PrepareAsync(task,encoder,"",null,token,Guard,permit.ReusableTail).ConfigureAwait(false);
                 Guard();
                 return task.Detail;
@@ -323,9 +324,12 @@ public sealed partial class CreatorWorkspace {
         }catch(OperationCanceledException)when(token.IsCancellationRequested){}
         catch(Exception error)when(error is not OutOfMemoryException){
             if(!Current())return;
+            skippedInput=work.Local is {} input&&permit.DeferLocalInput(input,error,DateTimeOffset.UtcNow);
+            if(skippedInput)renderReady=true;
             var issue=new CreatorFlowIssue("后台出片",subject,episode);
             try{using var report=new Store(RuntimePaths.Database);report.RecordCreatorIssue(issue,error,true);}catch(Exception){}
-            reviewNote.Text=$"{issue.Where} · {issue.Explain(error)}，保留待办，当前上传继续。";
+            reviewNote.Text=$"{issue.Where} · {issue.Explain(error)}"+(skippedInput?
+                "，此文件 2 分钟后再核对，其他素材继续。":"，保留待办，当前上传继续。");
         }finally{
             renderSeats.Release(work.Lane);
             preparations.Remove(work);
@@ -338,7 +342,7 @@ public sealed partial class CreatorWorkspace {
                 }
                 // A durable output or a new history decision can refill one lane.
                 // A blocked/empty queue or cancellation cannot spin the dispatcher.
-                if((prepared||refreshRenderPlan)&&!token.IsCancellationRequested)
+                if((prepared||skippedInput||refreshRenderPlan)&&!token.IsCancellationRequested)
                     BeginParallelReview(permit,owner,queue.Current);
                 if(!closed&&slot==permit&&renderReady&&running==null&&!controlling)
                     ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));

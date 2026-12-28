@@ -53,6 +53,21 @@ internal sealed partial class NativeAutoSlot {
     // A pending add is tied to its exact receipt, not a date. Keep timed
     // backoffs independent so a confirmed refusal cannot erase another wait.
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string Collection,int Episode),NativePost> pendingSubmissions=new();
+    // This backoff belongs only to one on-disk input, never to the episode's
+    // download permission or a replacement source. It dies with the grant.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(long Collection,int Subject,int Season,LocalEpisodeFile Raw),DateTimeOffset> inputHolds=new();
+    internal bool LocalInputReady(LocalQueueEntry task,DateTimeOffset now)=>
+        !inputHolds.TryGetValue((task.Collection,task.Subject,task.Season,task.Raw),out var until)||until<=now;
+    internal bool DeferLocalInput(LocalQueueEntry task,Exception error,DateTimeOffset now){
+        if(!Continuous||!ValidAt(now)||!CoversFresh(task))return false;
+        if(error is not LocalProgrammeException&&
+           !(error is InvalidDataException&&error.Data["AdReport"] is ProgrammeAdReport)&&
+           !(error is FileNotFoundException missing&&string.Equals(missing.FileName,task.Raw.Path,StringComparison.OrdinalIgnoreCase)))
+            return false;
+        foreach(var prior in inputHolds)
+            if(prior.Value<=now)inputHolds.TryRemove(prior);
+        return inputHolds.TryAdd((task.Collection,task.Subject,task.Season,task.Raw),now.AddMinutes(2));
+    }
     internal bool SynopsisReady(string collection,int episode,DateTimeOffset now)=>
         !synopsisHolds.TryGetValue((collection,episode),out var until)||until<=now;
     internal void ClearExpiredSynopses(DateTimeOffset now){

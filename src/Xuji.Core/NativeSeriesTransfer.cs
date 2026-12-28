@@ -1,11 +1,38 @@
 namespace Xuji.Core;
 
+// An edit and a multipart upload have the same single-use handoff. Cancel
+// the actual permission, not just the task that happens to be awaiting it.
+internal sealed class NativeCommitTurn {
+    readonly TaskCompletionSource turn=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    int entered;
+    volatile bool ready;
+    CancellationToken cancellation;
+    internal bool Ended=>turn.Task.IsCompleted;
+    internal bool Waiting=>ready&&!cancellation.IsCancellationRequested&&!Ended;
+    internal bool Committing=>turn.Task.IsCompletedSuccessfully;
+    internal bool Release()=>Waiting&&turn.TrySetResult();
+    internal void Cancel()=>turn.TrySetCanceled();
+    internal async Task WaitAsync(Action notify,CancellationToken ct){
+        if(Interlocked.Exchange(ref entered,1)!=0)throw new InvalidOperationException("本次提交已排队或结束。");
+        cancellation=ct;
+        using var stop=ct.Register(Cancel);
+        try{
+            ct.ThrowIfCancellationRequested();
+            if(turn.Task.IsCanceled)throw new OperationCanceledException();
+            ready=true;
+            notify();
+            await turn.Task.WaitAsync(TimeSpan.FromMinutes(45)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }finally{Cancel();}
+    }
+}
+
 // The foreground dispatcher owns all final POSTs. A second claim may only
 // stream a verified whole-series cut, then park with every input still pinned.
 internal sealed class NativeSeriesTransfer {
-    readonly TaskCompletionSource turn=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    readonly NativeCommitTurn turn=new();
     readonly Action ready;
-    int waiting,started;
+    int started;
     internal CreatorQueueItem Item{get;}
     internal SeriesPartRequest Request{get;}
     internal NativeSeriesTransfer(SeriesPartRequest request,EpisodePart[] parts,Action onReady){
@@ -15,29 +42,23 @@ internal sealed class NativeSeriesTransfer {
             File=parts[0].File,Fresh=null,Parts=parts,PartOrigins=[request.Item],PreparedSeriesToken=request.Token
         });
     }
-    internal bool Waiting=>Volatile.Read(ref waiting)!=0&&!turn.Task.IsCompleted;
-    internal bool Committing=>turn.Task.IsCompletedSuccessfully;
+    internal bool Waiting=>turn.Waiting;
+    internal bool Committing=>turn.Committing;
     internal bool Conflicts(CreatorQueueItem row)=>Item.Title==row.Title||
         Item.Collection==row.Collection&&Item.Episode==row.Episode||
         string.Equals(Request.Item.File,row.File,StringComparison.OrdinalIgnoreCase)||
         Item.Parts!.Any(p=>string.Equals(p.File,row.File,StringComparison.OrdinalIgnoreCase)||
             p.Sha256==NativePartUpload.ReceiptDigest(row));
     internal void Start(){
-        if(Interlocked.Exchange(ref started,1)!=0||turn.Task.IsCompleted)
+        if(Interlocked.Exchange(ref started,1)!=0||turn.Ended)
             throw new InvalidOperationException("分 P 传输已经领取或取消。");
     }
     internal async Task AwaitCommit(CancellationToken ct){
-        ct.ThrowIfCancellationRequested();
-        if(Volatile.Read(ref started)!=1||Interlocked.Exchange(ref waiting,1)!=0)
-            throw new InvalidOperationException("分 P 传输未领取或已排队。");
-        try{
-            ready();
-            await turn.Task.WaitAsync(TimeSpan.FromMinutes(45),ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-        }finally{Volatile.Write(ref waiting,0);}
+        if(Volatile.Read(ref started)!=1)throw new InvalidOperationException("分 P 传输未领取。");
+        await turn.WaitAsync(ready,ct).ConfigureAwait(false);
     }
-    internal bool Release()=>Waiting&&turn.TrySetResult();
-    internal void Cancel()=>turn.TrySetCanceled();
+    internal bool Release()=>turn.Release();
+    internal void Cancel()=>turn.Cancel();
 }
 
 internal sealed partial class NativeAutoSlot {

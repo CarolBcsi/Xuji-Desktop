@@ -46,7 +46,7 @@ public sealed partial class CreatorWorkspace {
         rememberNote.Margin=new Thickness(0,4,0,0);
         var directoryDetails=CreatorVisual.Text("");
         directoryDetails.SetBinding(TextBlock.TextProperty,new Binding(nameof(summary.Text)){Source=summary});
-        directoryDetails.SetBinding(VisibilityProperty,new Binding(nameof(directoryLinks.Visibility)){Source=directoryLinks});
+        directoryDetails.SetBinding(VisibilityProperty,new Binding(nameof(archiveLink.Visibility)){Source=archiveLink});
         loginOptions.Content=new StackPanel{Children={
             directoryDetails,managerBadge,new WrapPanel{Children={remember,forget,NativeDirectoryButton()}},rememberNote}};
         UpdateManagerBadge();
@@ -149,11 +149,11 @@ public sealed partial class CreatorWorkspace {
     }
     void ShowDirectoryLinks(CreatorDirectory? data){
         UpdateManagerBadge();
-        directoryLinks.Visibility=data==null?Visibility.Collapsed:Visibility.Visible;
+        archiveLink.Visibility=collectionLink.Visibility=reviewLink.Visibility=data==null?Visibility.Collapsed:Visibility.Visible;
         summary.Visibility=data==null&&client?.Account!=null?Visibility.Visible:Visibility.Collapsed;
         journalLocate.IsEnabled=false;
         directoryTime.Text="";
-        if(data==null)return;
+        if(data==null){UpdateReceiptLink();return;}
         directoryTime.Text=$"账号目录  ·  {data.Captured.ToLocalTime():HH:mm} 同步  ·  已核对 {data.Pages} 页";
         archiveLink.Content=$"稿件 {data.Videos.Length}";
         collectionLink.Content=$"合集 {data.Seasons.Length}";collectionLink.IsEnabled=data.Seasons.Length>0;
@@ -164,9 +164,11 @@ public sealed partial class CreatorWorkspace {
         UpdateReceiptLink();
     }
     void UpdateReceiptLink(){
-        bool current=journalUid>0&&journalUid==displayUid;
-        receiptLink.Content=current?$"回执 {receiptRows.Length}":"回执";
-        receiptLink.ToolTip=current?$"本机投稿 {localReceiptCount} 条，试投记录 {receiptRows.Length-localReceiptCount} 条":"查看当前账号的本机回执";
+        var count=CurrentReceiptCount;
+        directoryLinks.Visibility=HasCurrentDirectory||count!=null?Visibility.Visible:Visibility.Collapsed;
+        receiptLink.Content=count is {} value?$"本机回执 {value}":"回执";
+        receiptLink.ToolTip=count!=null?$"本机投稿 {receiptCount} 条，试投记录 {receiptRows.Length-receiptCount} 条"+
+            (HasCurrentDirectory?"":" · 平台状态待同步"):"查看当前账号的本机回执";
     }
     void UpdateFlowStrip(){
         flowStrip.Visibility=flowOwner!=null&&(!compact||tabs.SelectedIndex==0||slot!=null||waitingForFlow||autoState=="held")?

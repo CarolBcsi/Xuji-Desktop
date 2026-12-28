@@ -463,7 +463,8 @@ internal static class CreatorMcpServer {
                 source="live_desktop_pipe",available=root.TryGetProperty("ok",out var ok)&&ok.GetBoolean(),
                 state=Text(root,"state"),message=Sanitize(Text(root,"message")),loggedIn=Bool(root,"loggedIn"),
                 armed=Bool(root,"armed"),busy=Bool(root,"busy"),ready=Bool(root,"ready"),
-                currentEpisode=Int(root,"episode"),receiptCount=Int(root,"receipts"),identity=ProcessIdentity(root),workflow=WorkflowRuntime(root),
+                currentEpisode=Int(root,"episode"),receiptCount=StatusReceiptCount(root),receiptSource="local_posts",
+                identity=ProcessIdentity(root),workflow=WorkflowRuntime(root),
                 observedAt=DateTimeOffset.UtcNow
             };
         }
@@ -473,6 +474,19 @@ internal static class CreatorMcpServer {
         }
         Console.Error.WriteLine("status: reading persisted snapshot");
         return new{monitor=CreatorProcessIdentity.Current,live,persisted=ReadControlSnapshot()};
+    }
+    // The v1 desktop pipe always carries a nonnegative integer. Only the
+    // monitor's projection distinguishes a missing observation from true zero.
+    internal static int? StatusReceiptCount(JsonElement root){
+        if(!Bool(root,"loggedIn"))return null;
+        if(root.TryGetProperty("workflow",out var workflow)&&workflow.ValueKind==JsonValueKind.Object&&
+            workflow.TryGetProperty("stages",out var stages)&&stages.ValueKind==JsonValueKind.Array){
+            foreach(var item in stages.EnumerateArray()){
+                if(item.ValueKind!=JsonValueKind.Object||Text(item,"stage")!="receipt")continue;
+                if(Text(item,"state") is "signedOut" or "loading" or "unavailable")return null;
+            }
+        }
+        return NullableInt(root,"receipts");
     }
     static object? ProcessIdentity(JsonElement root){
         if(!root.TryGetProperty("identity",out var identity)||identity.ValueKind!=JsonValueKind.Object)return null;

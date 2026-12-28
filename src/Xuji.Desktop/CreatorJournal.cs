@@ -1,6 +1,8 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -14,7 +16,11 @@ public sealed partial class CreatorWorkspace {
     readonly TextBlock journalDetail=CreatorVisual.Text("");
     NativeReceiptView[] receiptRows=[];
     long journalUid;
-    int localReceiptCount;
+    NativeIdentity? journalOwner;
+    long journalGeneration;
+    bool journalLoading;
+    int? CurrentReceiptCount=>!closed&&journalUid>0&&journalOwner?.Uid==journalUid&&
+        ReferenceEquals(journalOwner,client?.Account)?receiptCount:null;
     bool journalUpdating;
     readonly TextBlock journalCounts=CreatorVisual.Text("",CreatorVisual.Accent,13,true);
     static bool NeedsReview(NativeReceiptView row)=>row.Online is "退回" or "锁定" or "仅自见" or "身份待核" or "状态待核" or "未确认受理" or "未提交，待复核"||
@@ -121,13 +127,68 @@ public sealed partial class CreatorWorkspace {
         journalLocate.IsEnabled=false;
         return root;
     }
+    // This is a preview of local rows, never a recovery or account operation.
+    // A normal Store open can initialize tables and run a full integrity check.
+    static NativeReceiptView[] ReadLocalJournal(string path,long uid,CancellationToken ct){
+        ct.ThrowIfCancellationRequested();
+        MediaEngine.RejectLinks(path);
+        if(Path.Exists(path+".write-hold"))throw new IOException();
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{
+            DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false,DefaultTimeout=1
+        }.ToString());
+        db.Open();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="PRAGMA trusted_schema=OFF";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_posts'";
+        if(cmd.ExecuteScalar() is not 1L)throw new InvalidDataException();
+        cmd.CommandText="""
+            SELECT season,ep,title,digest,aid,bvid,stage,updated FROM native_posts
+            WHERE uid=$uid ORDER BY updated DESC
+            """;
+        cmd.Parameters.AddWithValue("$uid",uid);
+        using var rows=cmd.ExecuteReader();
+        var views=new List<NativeReceiptView>();
+        var local=new NativeReceiptIndex(null);
+        while(rows.Read()){
+            ct.ThrowIfCancellationRequested();
+            views.Add(local.View(new NativePost(uid,rows.GetInt64(0),rows.GetInt32(1),rows.GetString(2),rows.GetString(3),
+                rows.GetInt64(4),rows.GetString(5),rows.GetString(6),DateTimeOffset.Parse(rows.GetString(7)))));
+        }
+        return views.ToArray();
+    }
+    async Task ShowLocalJournalAsync(NativeCreator active,NativeIdentity owner,CancellationToken ct){
+        if(closed||ct.IsCancellationRequested||owner.Uid<=0||!ReferenceEquals(active,client)||!ReferenceEquals(active.Account,owner))return;
+        if(CurrentReceiptCount is {} count){
+            journalStatus.Text=$"本机投稿回执 {count} 条 · 正在同步平台状态，以下为上次记录";
+            return;
+        }
+        ClearJournal();
+        long generation=journalGeneration;
+        journalLoading=true;
+        journalStatus.Text="正在读取当前账号的本机回执 · 平台状态待同步";
+        bool Current()=>!closed&&generation==journalGeneration&&ReferenceEquals(active,client)&&ReferenceEquals(active.Account,owner);
+        try{
+            string path=RuntimePaths.Database;
+            var rows=await Task.Run(()=>ReadLocalJournal(path,owner.Uid,ct),ct);
+            if(!Current()||ct.IsCancellationRequested||path!=RuntimePaths.Database)return;
+            BindJournal(owner.Uid,rows,rows.Length);
+            journalStatus.Text=$"本机投稿回执 {rows.Length} 条 · 平台审核和入集状态待同步";
+        }catch(Exception){
+            if(Current())journalStatus.Text="本机回执暂未读到，目录同步后重新核对。";
+        }finally{
+            if(Current())journalLoading=false;
+        }
+    }
     void BindJournal(long uid,NativeReceiptView[] rows,int localCount){
         if(uid!=journalUid)ClearJournal();
         // A changed receipt may be the only evidence of a pending sort.
         // Do not wait for the next full directory sync, or include trial rows.
-        if(localCount!=localReceiptCount||!receiptRows.AsSpan(0,localCount).SequenceEqual(rows.AsSpan(0,localCount)))
+        if(localCount!=receiptCount||!receiptRows.AsSpan(0,localCount).SequenceEqual(rows.AsSpan(0,localCount)))
             membershipAuditDirectory=null;
-        journalUid=uid;receiptRows=rows;localReceiptCount=localCount;
+        journalGeneration++;journalLoading=false;
+        journalOwner=client?.Account;
+        journalUid=uid;receiptRows=rows;receiptCount=localCount;
         journalStatus.Text=rows.Length==0?"当前账号暂无本机投稿回执。全部线上稿件请查看「稿件与合集」。":
             $"本机投稿回执 {localCount} 条"+(rows.Length==localCount?"":$" · 另有试投记录 {rows.Length-localCount} 条，仅供查看")+
             (client?.Directory==null?" · 等待同步平台状态":"");
@@ -137,7 +198,9 @@ public sealed partial class CreatorWorkspace {
     void ClearJournal(){
         journalUpdating=true;
         try{
-            receiptRows=[];journalUid=0;localReceiptCount=0;journal.ItemsSource=null;
+            journalGeneration++;journalLoading=false;journalOwner=null;
+            receiptRows=[];journalUid=0;receiptCount=0;journal.ItemsSource=null;
+            journalStatus.Text="登录后显示当前账号的本机投稿回执与平台回查结果。";
             journalQuery.Clear();journalFilter.SelectedIndex=0;
             journalCounts.Text=journalDetail.Text="";
             journalLocate.IsEnabled=false;
@@ -165,7 +228,7 @@ public sealed partial class CreatorWorkspace {
         int filter=journalFilter.SelectedIndex;
         var results=filter==0&&words.Length==0?receiptRows:receiptRows.Where((x,i)=>(filter switch{
             1=>NeedsReview(x),2=>Processing(x),3=>x.Online.EndsWith("待核入集",StringComparison.Ordinal),
-            4=>x.Online.EndsWith("已入集",StringComparison.Ordinal),5=>i<localReceiptCount,6=>i>=localReceiptCount,_=>true
+            4=>x.Online.EndsWith("已入集",StringComparison.Ordinal),5=>i<receiptCount,6=>i>=receiptCount,_=>true
         })&&words.All(word=>Contains(x,word))).ToArray();
         if(!preserve||journal.ItemsSource is not NativeReceiptView[] previous||!previous.SequenceEqual(results)){
             var selected=preserve?journal.SelectedItem as NativeReceiptView:null;

@@ -30,12 +30,12 @@ public sealed partial class CreatorWorkspace
                 return Reply(false, matches.Length > 1 ? "ambiguous" : "unverified",
                     "最近一次目录中没有唯一匹配的合集；此结果不能证明合集已被解散。",
                     new { directory = DirectorySummary(owner.Uid, directory) });
-            using var db = new Store(RuntimePaths.Database);
+            var posts = ReadAccountPage(owner.Uid,db=>db.NativePosts(owner.Uid));
             return Reply(true, "ok", "已读取最近一次目录中的成员原顺序；没有联网刷新或修改合集。",
-                CollectionMembersSnapshot(owner.Uid, directory, matches[0], db.NativePosts(owner.Uid), offset, limit));
+                CollectionMembersSnapshot(owner.Uid, directory, matches[0], posts, offset, limit));
         }
         catch (ArgumentException ex) { return Reply(false, "invalid", ex.Message); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or SqliteException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or FormatException or SqliteException)
         { return Reply(false, "unavailable", "成员目录或本机回执暂不可读，请重新同步后核对。"); }
     }
 

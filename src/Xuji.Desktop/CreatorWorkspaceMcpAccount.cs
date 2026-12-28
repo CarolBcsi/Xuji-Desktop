@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text.Json;
+using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -119,9 +121,7 @@ public sealed partial class CreatorWorkspace
                 NativeReview[] reviews = [];
                 if (owner is not null)
                 {
-                    using var db = new Store(RuntimePaths.Database);
-                    posts = db.NativePosts(owner.Uid);
-                    reviews = db.NativeReviews(owner.Uid);
+                    (posts,reviews) = ReadAccountPage(owner.Uid,db=>(db.NativePosts(owner.Uid),db.NativeReviews(owner.Uid)));
                 }
 
                 string directoryState = DirectoryState(directory);
@@ -162,9 +162,8 @@ public sealed partial class CreatorWorkspace
                             total = (int?)null, offset, limit, has_more = false, items = Array.Empty<object>()
                         });
 
-                using var db = new Store(RuntimePaths.Database);
-                var posts = db.NativePosts(owner.Uid);
-                var reviews = LatestReviews(db.NativeReviews(owner.Uid));
+                var (posts,storedReviews) = ReadAccountPage(owner.Uid,db=>(db.NativePosts(owner.Uid),db.NativeReviews(owner.Uid)));
+                var reviews = LatestReviews(storedReviews);
                 var collections = directory.Seasons.OrderBy(x => x.Id).ToArray();
                 int start = Math.Min(offset, collections.Length);
                 var videos=new NativeReceiptIndex(directory);
@@ -195,14 +194,15 @@ public sealed partial class CreatorWorkspace
                     total = (int?)null, offset = receiptOffset, limit = receiptLimit, has_more = false, items = Array.Empty<object>()
                 });
 
-            using (var db = new Store(RuntimePaths.Database))
             {
-                var allPosts = db.NativePosts(receiptOwner.Uid)
+                var (posts,reviews,diagnostics) = ReadAccountPage(receiptOwner.Uid,db=>
+                    (db.NativePosts(receiptOwner.Uid),db.NativeReviews(receiptOwner.Uid),db.MissingReceiptDiagnostics(receiptOwner.Uid)));
+                var allPosts = posts
                     .Where(x => collectionFilter is null || x.Collection == collectionFilter.Value)
                     .OrderByDescending(x => x.Updated).ThenBy(x => x.Collection).ThenBy(x => x.Episode).ThenBy(x => x.Aid)
                     .ToArray();
-                var latestReviews = LatestReviews(db.NativeReviews(receiptOwner.Uid));
-                var missing = db.MissingReceiptDiagnostics(receiptOwner.Uid).ToDictionary(m=>m.Aid);
+                var latestReviews = LatestReviews(reviews);
+                var missing = diagnostics.ToDictionary(m=>m.Aid);
                 int start = Math.Min(receiptOffset, allPosts.Length);
                 string directoryState = DirectoryState(receiptDirectory);
                 string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
@@ -239,9 +239,52 @@ public sealed partial class CreatorWorkspace
         {
             return Reply(false, "stale", "账号、目录或本机回执状态已变化；请重新读取当前页。");
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or FormatException or JsonException)
         {
             return Reply(false, "unavailable", "本机账号目录或回执暂不可读；请检查工作台状态后重读。");
+        }
+    }
+
+    // Only the dispatcher owns this connection. No account data, decisions,
+    // authentication results or WAL snapshots survive from one page to the next.
+    Store.WorkerPoll? accountReader;
+    DispatcherTimer? releaseAccountReader;
+    (long Uid,string File) readerOwner;
+    void CloseAccountReader()
+    {
+        releaseAccountReader?.Stop();
+        accountReader?.Dispose();
+        accountReader=null;
+        readerOwner=default;
+    }
+    T ReadAccountPage<T>(long uid,Func<Store,T> project)
+    {
+        Dispatcher.VerifyAccess();
+        if(closed||uid<=0||client?.Account?.Uid!=uid)throw new InvalidOperationException("账号已变化");
+        var key=(Uid:uid,File:RuntimePaths.Database);
+        if(key!=readerOwner)CloseAccountReader();
+        try
+        {
+            readerOwner=key;
+            accountReader??=new Store.WorkerPoll(key.File);
+            var db=accountReader.Next(out _);
+            // One snapshot for related tables. Roll back even lazy schema creation.
+            T result=default!;
+            db.ReadHome(()=>result=project(db));
+            if(releaseAccountReader is null)
+            {
+                releaseAccountReader=new DispatcherTimer(DispatcherPriority.Background,Dispatcher)
+                    {Interval=TimeSpan.FromSeconds(5)};
+                releaseAccountReader.Tick+=(_,_)=>CloseAccountReader();
+            }
+            releaseAccountReader.Stop();
+            releaseAccountReader.Start();
+            return result;
+        }
+        catch
+        {
+            CloseAccountReader();
+            throw;
         }
     }
 

@@ -126,6 +126,9 @@ partial class Program {
             tick();
             Check(logs.Items.Count==count+1,"外部写入的记录按原频率出现");
             PanelActivationCheck(w,store);
+            AccountReadCheck(store,writer);
+            ReceiptStartupCheck();
+            LifetimeCheck(w,store);
             w.WindowState=WindowState.Minimized;
             var minimized=Measure("minimized-10",()=>Repeat(10,tick));
             Check(minimized.Read<128*1024&&store.Control().Intent=="stopped","最小化不刷新，不改变队列状态");

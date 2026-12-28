@@ -3,8 +3,47 @@ using Xuji.Desktop;
 using Lane=Xuji.Desktop.CreatorWorkspace.RenderLane;
 
 static partial class Program {
+    static void InputBackoffChecks(LocalQueueEntry local){
+        using var db=new Store(RuntimePaths.Database);
+        var now=DateTimeOffset.UtcNow;
+        var grant=NativeAutoSlot.Arm(db,99,null,true,now,true);
+        var second=local with{Raw=local.Raw with{Episode=13,Path="next.mp4"},Output="next-out.mp4"};
+        var plan=new NativeQueuePlan(null!,[local,second],2,0,0,[]);
+        LocalQueueEntry? Next(NativeQueuePlan source,NativeAutoSlot scope)=>source.Next(PriorityMode.Normal,true,scope);
+        Check(Next(plan,grant)==local&&!grant.DeferLocalInput(local,new OperationCanceledException(),now)&&
+            !grant.DeferLocalInput(local,new GpuRenderException("GPU",new Exception()),now)&&
+            !grant.DeferLocalInput(local,new System.IO.IOException("disk"),now)&&
+            !grant.DeferLocalInput(local,new System.IO.FileNotFoundException("missing","tail.mp4"),now),
+            "取消、显卡、通用存储和片尾异常不作为单集素材错误");
+        Check(grant.DeferLocalInput(local,new LocalProgrammeException("音轨损坏"),now)&&
+            !grant.DeferLocalInput(local,new LocalProgrammeException("旧回调"),now.AddSeconds(40))&&
+            Next(plan,grant)==second&&grant.LocalInputReady(local,now.AddMinutes(2))&&
+            grant.EpisodeReady("71",local.Raw.Episode,now)&&grant.OriginReady(local.Subject,now),
+            "损坏原片仅暂缓当前文件，立即补上下一集，重复回调不延长冷却");
+        foreach(var raw in new[]{local.Raw with{Path="alternate.mp4"},local.Raw with{Bytes=local.Raw.Bytes+1},
+                local.Raw with{LastWriteUtc=local.Raw.LastWriteUtc.AddSeconds(1)}}){
+            var replacement=local with{Raw=raw};
+            Check(Next(plan with{Pending=[replacement,second]},grant)==replacement,
+                "换源或替换后的同集原片可重新核验");
+        }
+        var absent=local with{Raw=local.Raw with{Path="gone.mp4"}};
+        Check(grant.DeferLocalInput(absent,new System.IO.FileNotFoundException("missing",absent.Raw.Path),now)&&
+            Next(plan with{Pending=[absent,second]},grant)==second,"移走原片后不反复抢占队首");
+        var ad=new System.IO.InvalidDataException("画面检查不通过");
+        ad.Data["AdReport"]=new ProgrammeAdReport(ProgrammeAdState.Detected,"注册推广",1,[],TimeSpan.Zero);
+        Check(grant.DeferLocalInput(second,ad,now)&&Next(plan,grant)==null&&
+            plan.Next(PriorityMode.Normal,true)==local,"画面检查不通过后等待下一批候选，保留本地记录");
+        grant.Cancel();
+        var next=NativeAutoSlot.Arm(db,99,null,true,now,true);
+        Check(!grant.DeferLocalInput(local,new LocalProgrammeException("旧任务"),now.AddMinutes(5))&&
+            Next(plan,grant)==null&&Next(plan,next)==local,"旧轮停止后不再排片，下一轮独立复核");
+        next.HoldEpisode("71",local.Raw.Episode,now.AddHours(1));
+        Check(Next(plan,next)==second,"自动出片和前台选片共同遵守已有单集等待");
+        next.Cancel();
+    }
     static async Task ParallelRenderSeatChecks(NativeReview row,LocalQueueEntry local,LocalQueueEntry extension,
         LocalQueueEntry split,SeriesSplitSetting policy){
+        InputBackoffChecks(local);
         Check(CreatorWorkspace.LaneFor(row with{Action=NativeReview.ReplacedAction,Split=policy.Recipe})==Lane.Split&&
             CreatorWorkspace.LaneFor(row with{Action=NativeReview.Second})==Lane.Long&&
             CreatorWorkspace.LaneFor(local,null)==Lane.Ordinary&&CreatorWorkspace.LaneFor(extension,null)==Lane.Long&&

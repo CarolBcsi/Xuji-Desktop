@@ -772,7 +772,7 @@ public sealed partial class CreatorWorkspace {
     internal CreatorReply HandleCommand(string command){
         CreatorReply Reply(bool ok,string state,string msg)=>new(ok,state,msg,client?.Account!=null,slot!=null,
             running!=null||controlling||parallelSeries!=null||parallelEdit!=null,submit.IsEnabled,
-            queue.Current?.Episode??parallelSeries?.Transfer.Item.Episode??0,receiptCount){Workflow=CaptureWorkflowRuntime()};
+            queue.Current?.Episode??parallelSeries?.Transfer.Item.Episode??0,CurrentReceiptCount??0){Workflow=CaptureWorkflowRuntime()};
         if(closed)return Reply(false,"closed","工作台已关闭。");
         if(command=="status")return Reply(true,CreatorProfile.Paused?"paused":autoState,StageLabel);
         if(CreatorCommandServer.TryParseQueueSnapshot(command,out var itemOffset,out var itemLimit,

@@ -61,6 +61,45 @@ static partial class Program {
         }
     }
 
+    static async Task SeriesCommitCancellationChecks(CreatorQueueItem row){
+        var request=new SeriesPartRequest(99,72,Guid.NewGuid(),EpisodeSplit.DefaultSeries,row);
+        EpisodePart[] parts=[new(1,"P1","1.mp4",new string('A',64),0,10),
+            new(2,"P2","2.mp4",new string('B',64),10,10)];
+        using var stop=new CancellationTokenSource();
+        int notifications=0;
+        bool escaped=false;
+        NativeSeriesTransfer? previous=null;
+        previous=new(request,parts,()=>{
+            notifications++;
+            stop.Cancel();
+            escaped=previous!.Release();
+        });
+        previous.Start();
+        try{await previous.AwaitCommit(stop.Token);throw new Exception("旧分 P 取消后放行");}
+        catch(OperationCanceledException){}
+        Check(!escaped&&!previous.Committing&&!previous.Waiting&&!previous.Release(),
+            "分 P 等待时取消，迟到的放行信号不能把它标为提交中");
+        async Task CannotReuse(NativeSeriesTransfer transfer){
+            try{await transfer.AwaitCommit(default).WaitAsync(TimeSpan.FromSeconds(1));throw new Exception("旧分 P 重复等待");}
+            catch(InvalidOperationException){}
+        }
+        await CannotReuse(previous);
+        var beforeWait=new NativeSeriesTransfer(request,parts,()=>notifications++);
+        beforeWait.Start();
+        try{await beforeWait.AwaitCommit(stop.Token);throw new Exception("已取消分 P 开始等待");}
+        catch(OperationCanceledException){}
+        await CannotReuse(beforeWait);
+        var current=new NativeSeriesTransfer(request,parts,()=>notifications++);
+        current.Start();
+        var pending=current.AwaitCommit(default);
+        previous.Cancel();
+        Check(current.Waiting&&!pending.IsCompleted&&current.Release()&&!current.Release(),
+            "上一轮取消不影响新分 P，只有本轮可获得一次提交许可");
+        await pending;
+        await CannotReuse(current);
+        Check(current.Committing&&notifications==2,"已取消和已放行的分 P 均不可再次排队或重复唤醒");
+    }
+
     static async Task TransferReviewChecks(){
         ReviewHandoffChecks();
         var commit=new EditCommitTurn();
@@ -75,11 +114,15 @@ static partial class Program {
         Check(commit.Committing&&!commit.Waiting,"修订只在取得独立提交时段后发送");
         using(var stop=new CancellationTokenSource()){
             var cancelled=new EditCommitTurn();
-            var task=cancelled.WaitAsync(stop.Cancel,stop.Token);
+            bool escaped=false;
+            var task=cancelled.WaitAsync(()=>{stop.Cancel();escaped=cancelled.Release();},stop.Token);
             try{await task;throw new Exception("取消后竟可提交");}catch(OperationCanceledException){}
-            Check(!cancelled.Release()&&!cancelled.Committing,"停机取消未提交编辑");
+            Check(!escaped&&!cancelled.Release()&&!cancelled.Committing,"停机与调度交叠时不放行已取消编辑");
+            try{await cancelled.WaitAsync(()=>cancelled.Release(),default);throw new Exception("旧编辑重复排队");}
+            catch(InvalidOperationException){}
         }
         var foreground=new CreatorQueueItem(1,"72","星港",3,"第3话【星港】","ordinary.mp4","done","pending",false,false,false,false,null,true);
+        await SeriesCommitCancellationChecks(foreground);
         var edit=new NativeReview(99,72,2,17,"BV0000000017","第2话【星港】",0,true,NativeReview.First,"稿件流量受影响","repair.mp4",new string('B',64));
         var revision=foreground with{Revision=edit};
         var other=foreground with{Collection="73",Index=3};

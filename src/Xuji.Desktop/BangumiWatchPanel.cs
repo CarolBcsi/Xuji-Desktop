@@ -12,6 +12,9 @@ public sealed partial class BangumiWatchPanel:UserControl {
     readonly TextBlock network=new(){Name="WatchNetworkStatus",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5,0,5,0)};
     readonly TextBlock count=new(){Name="WatchCounts",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5,3,5,5)};
     readonly Button run=new(){Content="启动自动查集",Name="WatchRun"};
+    readonly Button cover=new(){Name="WatchCover",Content="封面…",Margin=new Thickness(4),
+        Padding=new Thickness(8,4,8,4),ToolTip="查看或下载所选 Bangumi 条目的封面。新合集使用 Bangumi 封面，视频封面从成片抽帧。"};
+    (CancellationTokenSource Stop,BangumiWatchRow Item,string Message)? coverRequest;
     readonly Button receive=new(){Content="允许自动下载已授权附件",Name="WatchReceive",Margin=new Thickness(4)};
     readonly TextBlock downloads=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5)};
     readonly DownloadReadinessBar readiness;
@@ -41,7 +44,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
     readonly DataGrid table=new(){Name="WatchLibrary",IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,RowHeight=34,
         HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Extended};
     CancellationTokenSource? cycle;
-    bool initialized;
+    WeakReference<Window>? watchOwner;
     Row[] rows=[];
     sealed record Row(BangumiWatchRow Item,string Result,string Due,WatchCount? Stats,string SearchTerms,string Name){
         public string ResultHelp {get;init;}="";
@@ -127,19 +130,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
             status.Text=dialog.Result;
         });
         SourceUi.Primary(subjects);filters.Children.Add(subjects);
-        var cover=new Button{Name="WatchCover",Content="封面…",Margin=new Thickness(4),
-            Padding=new Thickness(8,4,8,4),ToolTip="查看或下载所选 Bangumi 条目的封面。新合集使用 Bangumi 封面，视频封面从成片抽帧。"};
         extras.Children.Add(cover);
-        cover.Click+=async (_,_)=>{
-            if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Subject<=0){
-                status.Text="请选中一部带 Bangumi 编号的作品。";return;
-            }
-            cover.IsEnabled=false;
-            try{await ShowCover(row.Item);}
-            catch(OperationCanceledException){status.Text="封面下载超时或已取消。";}
-            catch(Exception e){status.Text="封面获取失败 · "+e.Message;}
-            finally{cover.IsEnabled=true;}
-        };
+        cover.Click+=async (_,_)=>await ShowSelectedCover(BangumiCover.DownloadAsync);
         subjects.Click+=(_,_)=>Run(db=>{
             var row=table.SelectedItems.Count==1?table.SelectedItem as Row:null;
             var dialog=new SubjectSearchWindow(query.Text,row?.Item.Show){Owner=Window.GetWindow(this)};
@@ -306,6 +298,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
             Tip("按 Ctrl 或 Shift 多选，只改筛选范围内选中的作品。只想暂停请关闭下载。关闭追踪将清理已核实的自动下载素材。"));
         advanced.Name="WatchExtras";
         void SelectionSummary(){
+            if(coverRequest is {} request&&!CoverSelected(request.Item))CancelCover();
             int n=table.SelectedItems.Count;
             advanced.Header="批量开关"+(n==0||advanced.IsExpanded?"  ·  追踪、下载、投稿":$"  ·  已选 {n} 部");
             selectedCount.Text=$"已选 {n} / {table.Items.Count} 部";
@@ -426,30 +419,91 @@ public sealed partial class BangumiWatchPanel:UserControl {
         query.TextChanged+=(_,_)=>Filter();
         scope.SelectionChanged+=(_,_)=>Filter();
         Loaded+=(_,_)=>{
-            if(!initialized){
-                initialized=true;
-                if(Window.GetWindow(this) is {} owner)owner.Closed+=(_,_)=>{cycle?.Cancel();accepting?.Cancel();checkingCatalogs?.Cancel();};
+            // A tab switch unloads this view but ongoing watch jobs still
+            // belong to its window. Do not root discarded views in the shell.
+            if(Window.GetWindow(this) is {} owner){
+                if(watchOwner!=null&&watchOwner.TryGetTarget(out var previous))
+                    WeakEventManager<Window,EventArgs>.RemoveHandler(previous,nameof(Window.Closed),WatchOwnerClosed);
+                watchOwner=new(owner);
+                WeakEventManager<Window,EventArgs>.AddHandler(owner,nameof(Window.Closed),WatchOwnerClosed);
             }
             Reload();
         };
-        Unloaded+=(_,_)=>ObservePostingModes(null);
+        IsVisibleChanged+=(_,_)=>{if(!IsVisible)CancelCover();};
+        Unloaded+=(_,_)=>{CancelCover();ObservePostingModes(null);};
     }
-    async Task ShowCover(BangumiWatchRow item){
-        using(var db=new Store(RuntimePaths.Database)){
-            db.CheckSubjectSearch();
-            if(db.OnlineWatchHolds().Concat(db.FeedPauses().Select(p=>p.Host)).Contains("lain.bgm.tv",StringComparer.OrdinalIgnoreCase))
-                throw new InvalidOperationException("封面站点已暂停。");
+    void WatchOwnerClosed(object? sender,EventArgs args){
+        watchOwner=null;
+        CancelCover();
+        cycle?.Cancel();accepting?.Cancel();checkingCatalogs?.Cancel();
+    }
+    bool CoverSelected(BangumiWatchRow item)=>table.SelectedItems.Count==1&&table.SelectedItem is Row current&&
+        current.Item.Show==item.Show&&current.Item.Subject==item.Subject;
+    void CancelCover(){
+        if(coverRequest is not {} request)return;
+        coverRequest=null;
+        cover.IsEnabled=true;
+        if(status.Text==request.Message)status.Text="";
+        request.Stop.Cancel();
+    }
+    internal async Task ShowSelectedCover(Func<int,CancellationToken,Task<byte[]>> download){
+        if(coverRequest!=null||!IsVisible||Window.GetWindow(this) is not {} owner)return;
+        if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Subject<=0){
+            status.Text="请选中一部带 Bangumi 编号的作品。";return;
         }
-        status.Text=$"正在下载《{item.Name}》封面…";
-        var bytes=await BangumiCover.DownloadAsync(item.Subject);
-        if(!IsLoaded||Window.GetWindow(this) is not {} owner)return;
-        var preview=CoverPreview(item,bytes);
-        preview.Owner=owner;
-        status.Text=$"已获取《{item.Name}》封面。";
-        preview.ShowDialog();
+        var item=row.Item;
+        using var stop=new CancellationTokenSource();
+        var message=$"正在下载《{item.Name}》封面…";
+        coverRequest=(stop,item,message);
+        cover.IsEnabled=false;
+        try{
+            using(var db=new Store(RuntimePaths.Database)){
+                db.CheckSubjectSearch();
+                if(db.OnlineWatchHolds().Concat(db.FeedPauses().Select(p=>p.Host)).Contains("lain.bgm.tv",StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("封面站点已暂停。");
+            }
+            status.Text=message;
+            var bytes=await download(item.Subject,stop.Token).WaitAsync(stop.Token);
+            if(stop.IsCancellationRequested||!IsVisible||Window.GetWindow(this)!=owner||!CoverSelected(item))return;
+            var preview=CoverPreview(item,bytes);
+            preview.Owner=owner;
+            status.Text=$"已获取《{item.Name}》封面。";
+            preview.ShowDialog();
+        }catch(OperationCanceledException){
+            if(!stop.IsCancellationRequested)status.Text="封面下载超时或已取消。";
+        }catch(Exception e){
+            if(!stop.IsCancellationRequested)status.Text="封面获取失败 · "+e.Message;
+        }finally{
+            if(coverRequest?.Stop==stop){coverRequest=null;cover.IsEnabled=true;}
+        }
+    }
+    // WIC can keep the metadata decoder and BitmapImage.StreamSource alive
+    // beyond the dialog. Disposed MemoryStream itself still owns its array.
+    // Disconnect the array after OnLoad without copying the full download.
+    sealed class CoverStream:System.IO.Stream {
+        System.IO.MemoryStream? source;
+        public CoverStream(byte[] data)=>source=new(data,writable:false);
+        System.IO.MemoryStream Open=>source??throw new ObjectDisposedException(nameof(CoverStream));
+        public override bool CanRead=>source!=null;
+        public override bool CanSeek=>source!=null;
+        public override bool CanWrite=>false;
+        public override long Length=>Open.Length;
+        public override long Position {get=>Open.Position;set=>Open.Position=value;}
+        public override int Read(byte[] buffer,int offset,int count)=>Open.Read(buffer,offset,count);
+        public override int Read(Span<byte> buffer)=>Open.Read(buffer);
+        public override long Seek(long offset,System.IO.SeekOrigin origin)=>Open.Seek(offset,origin);
+        public override void Flush(){}
+        public override void SetLength(long value)=>throw new NotSupportedException();
+        public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        protected override void Dispose(bool disposing){
+            var old=source;
+            source=null;
+            if(disposing)old?.Dispose();
+            base.Dispose(disposing);
+        }
     }
     internal static Window CoverPreview(BangumiWatchRow item,byte[] bytes){
-        using var stream=new System.IO.MemoryStream(bytes);
+        using var stream=new CoverStream(bytes);
         var info=BitmapFrame.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
         var size=(Width:info.PixelWidth,Height:info.PixelHeight);
         var ratio=Math.Min(1,Math.Min(560.0/size.Width,700.0/size.Height));
@@ -470,13 +524,23 @@ public sealed partial class BangumiWatchPanel:UserControl {
         DockPanel.SetDock(save,Dock.Bottom);panel.Children.Add(save);
         var detail=new ScrollViewer{Content=note,MaxHeight=79,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         DockPanel.SetDock(detail,Dock.Bottom);panel.Children.Add(detail);
-        panel.Children.Add(new Image{Source=frame,Stretch=System.Windows.Media.Stretch.Uniform});
-        save.Click+=(_,_)=>{
+        var image=new Image{Source=frame,Stretch=System.Windows.Media.Stretch.Uniform};
+        panel.Children.Add(image);
+        byte[]? original=bytes;
+        void Save(object sender,RoutedEventArgs args){
             var dialog=new Microsoft.Win32.SaveFileDialog{FileName=$"Bangumi-{item.Subject}.jpg",Filter="JPEG 图片|*.jpg",OverwritePrompt=true};
-            if(dialog.ShowDialog(preview)!=true)return;
-            try{System.IO.File.WriteAllBytes(dialog.FileName,bytes);note.Text="原图已保存至 "+dialog.FileName;}
+            if(dialog.ShowDialog(preview)!=true||original==null)return;
+            try{System.IO.File.WriteAllBytes(dialog.FileName,original);note.Text="原图已保存至 "+dialog.FileName;}
             catch(Exception e){note.Text="保存失败 · "+e.Message;}
-        };
+        }
+        void Release(object? sender,EventArgs args){
+            preview.Closed-=Release;
+            save.Click-=Save;
+            image.Source=null;
+            original=null;
+        }
+        save.Click+=Save;
+        preview.Closed+=Release;
         return preview;
     }
     void Run(Action<Store> action){

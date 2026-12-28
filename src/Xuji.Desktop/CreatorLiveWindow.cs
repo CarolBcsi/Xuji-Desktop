@@ -81,6 +81,7 @@ public sealed partial class CreatorWorkspace:UserControl {
 
     public CreatorWorkspace():this(null){}
     public CreatorWorkspace(PostDraft? draft){
+        IdentityChanged+=_=>CloseAccountReader();
         covers.Prefer(queue.SelectedPreferences.Cover);
         queue.CoverChanged+=covers.Prefer;
         queue.TransmittingEdit=()=>parallelEdit is {State:"transmitting"} run?run.Row:null;
@@ -131,8 +132,8 @@ public sealed partial class CreatorWorkspace:UserControl {
         Tab("回执与核序",BuildJournal());
         Tab("审核与修订",ReviewTab());
         notes.NavigateRequested+=LocateArchive;
-        notes.CurrentReceipts=uid=>uid>0&&client?.Account?.Uid==uid&&journalUid==uid?
-            receiptRows.Take(localReceiptCount):[];
+        notes.CurrentReceipts=uid=>uid>0&&journalUid==uid&&CurrentReceiptCount!=null?
+            receiptRows.Take(receiptCount):[];
         Tab("手工记录",notes);
         Tab("旧回执核对",olderReceipts);
         Tab("合集核序",existingOrder);
@@ -206,6 +207,7 @@ public sealed partial class CreatorWorkspace:UserControl {
     }
     internal void EndSession(){
         if(closed)return;
+        CloseAccountReader();
         ClearReconnect();
         waitingForFlow=false;
         Disarm("closed","工作台已关闭。");
@@ -261,7 +263,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             ScheduleRequestedWorkflow();
     }
     void Logout(string message="已退出本机账号，重新登录需扫码。"){
-        Disarm("offline","本次授权已清除。");receiptCount=0;
+        Disarm("offline","本次授权已清除。");
         Store.ClearPublished(this);
         timer.Stop();version++;queue.BeginSync();media.Reset();covers.Reset();client?.Dispose();client=null;
         ForgetSaved();
@@ -270,11 +272,11 @@ public sealed partial class CreatorWorkspace:UserControl {
         account.Text="未登录";status.Text=message;summary.Text="等待同步";
         quotaOwner=0;quotaUntil=null;
         loginHint.Visibility=Visibility.Collapsed;
-        IdentityChanged?.Invoke(null);
         acceptedThisSession.Clear();standaloneAccepted.Clear();standaloneOnly=false;restoredLogin=false;lastAccepted=null;
         follow.Content="受理后自动回查、入集并按集号排序";
-        ClearJournal();journalStatus.Text="登录后显示当前账号的本机投稿回执与平台回查结果。";
+        ClearJournal();lastWorkflowIssue=null;observedPostingLimits=null;
         ReleaseViews();
+        IdentityChanged?.Invoke(null);
         reviewGrid.ItemsSource=null;reviewNote.Text="未登录";
         repairPlan.Reset();categoryHint.Text="默认动画，登录后加载可选分区。";
         rights.SelectedIndex=0;origin.Clear();tid.ItemsSource=null;overrides.Clear();result.Text="未提交";bar.Value=0;Controls();
@@ -390,7 +392,6 @@ public sealed partial class CreatorWorkspace:UserControl {
         if(client?.Account is not {} user)return;
         using var db=new Store(RuntimePaths.Database);
         var records=db.NativePosts(user.Uid);
-        receiptCount=records.Length;
         var observed=client.ObservedDirectory;
         var index=new NativeReceiptIndex(observed);
         var missing=observed!=null&&NativeRepairPlan.Complete(observed)?
@@ -536,6 +537,9 @@ public sealed partial class CreatorWorkspace:UserControl {
         queue.BeginRecheck();repairPlan.Reset();tid.ItemsSource=null;
         summary.Text="正在核对本轮稿件与合集，完成后更新统计。";
         status.Text="读取账号目录与小节…";
+        // Read local receipts in parallel. This preview must not delay a sync,
+        // change follow-up timers or be used as authority for any submission.
+        _=ShowLocalJournalAsync(active,user,ct);
         bool reading=true;
         var updates=new Progress<string>(s=>{
             if(reading&&!closed&&running?.Token==ct&&active.Directory==null)status.Text=s;
