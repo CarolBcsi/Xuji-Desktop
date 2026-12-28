@@ -64,10 +64,12 @@ internal static partial class Program
             }
             const string overlay = "澳门新葡京  注册送彩金";
             CueChecks();
-            foreach(var (name,text) in new[]{("scan","字幕组  扫码下载"),("reward","压制  注册福利"),("ordinary","星空字幕组  压制  小明")}){
+            foreach(var (name,text) in new[]{("scan","字幕组  扫码下载"),("reward","压制  注册福利"),("ordinary","星空字幕组  压制  小明"),
+                ("site","稀饭 NEXT 官方网站 WWW.TEST.INVALID"),("source","番薯动漫 官方网址 WWW.TEST.INVALID"),
+                ("download","稀饭 NEXT 官方网站 WWW.TEST.INVALID 扫码下载"),("gift","番薯动漫 官方网址 WWW.TEST.INVALID 注册福利")}){
                 var sample=await Make(dir,name,18,Draw(text,"22:y=22",34));
                 var ad=await Scan(sample);
-                Require(name=="ordinary"?ad.State==ProgrammeAdState.NoEvidence:
+                Require(name is "ordinary" or "site" or "source"?ad.State==ProgrammeAdState.NoEvidence:
                     ad.State==ProgrammeAdState.Detected&&ad.ConfirmedHit!=null,"本机 OCR 区分署名和推广 "+text);
             }
             var boundaries = await Make(dir, "head-middle-tail", 48,

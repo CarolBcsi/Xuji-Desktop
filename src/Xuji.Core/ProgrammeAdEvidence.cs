@@ -70,7 +70,10 @@ internal static partial class ProgrammeAd
         if (wager && (offer || invite || site && !IsCredit(t)) || brand && Has(t, "官网", "注册即", "二维码"))
             return new(Confidence.Clear, "同一区域出现博彩推广和网址、邀约或奖励");
         if(offer&&(site||invite))return new(Confidence.Clear,"奖励信息和推广入口同时出现");
-        if(site&&invite)return new(Confidence.Likely,"网址与推广邀请相邻");
+        // "Official site" plus the site's own URL is a credit even when it
+        // persists throughout the episode. No site name can exempt a CTA.
+        if(site&&Has(t,"点击下载","立即下载","下载APP","扫码安装"))
+            return new(Confidence.Likely,"网址与下载引导相邻");
         if (brand && Has(t, "会员专区", "线上游戏", "迎新活动", "在线代理", "娱乐热线", "专属福利"))
             return new(Confidence.Possible, "画面疑似娱乐场推广，缺少明确邀请或奖励信息");
         return default;

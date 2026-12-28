@@ -95,12 +95,16 @@ internal static partial class Program
         var weak = ProgrammeAd.Classify(ProgrammeAd.Simplify("新葡京会员专区"));
         Require(ProgrammeAd.Summarize([weak, weak], default).State == ProgrammeAdState.Suspected, "重复弱线索仅标可疑");
         foreach(string credit in new[]{"星空字幕组 WWW.TEST.INVALID","压制：小明","翻译组 校对：小蓝",
+            "番薯动漫 官方网站 WWW.TEST.INVALID","稀饭 NEXT 官方网址 https://test.invalid",
+            "稀饭动漫 官方入口 TEST.INVALID","番鼠动漫 出品","稀飯 NEXT 來源 WWW.TEST.INVALID",
             "字幕組 製作 由小明壓製","谨防扫码下载诈骗","不要扫描二维码领取福利","今天要注册一个账号"}){
             var ordinary=ProgrammeAd.Classify(ProgrammeAd.Simplify(credit));
             Require(ProgrammeAd.Summarize([ordinary,ordinary],default).State==ProgrammeAdState.NoEvidence,
                 "普通署名、对白及防骗提醒不误封 "+credit);
         }
         foreach(string promotion in new[]{"扫码下载","注册福利","TEST.INVALID 扫码下载",
+            "稀饭 NEXT 官方网站 TEST.INVALID 扫码下载","番薯动漫 官方网址 TEST.INVALID 注册福利",
+            "稀饭 NEXT 官网 TEST.INVALID 澳门新葡京 注册送彩金",
             "星空字幕组 扫码下载 WWW.TEST.INVALID","压制：小明 扫码领红包","翻译组 注册领取福利",
             "新用户注册送 TEST.INVALID","掃碼下載","註冊即送大禮包","立即扫描下方二维码免费下载",
             "扫码 · 下载","首充送大礼","SCAN TO DOWNLOAD","SIGN UP BONUS"}){
