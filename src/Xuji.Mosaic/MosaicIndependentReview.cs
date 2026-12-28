@@ -5,15 +5,37 @@ internal sealed partial class MosaicVideo {
         Math.Max(0,Math.Min(a.Bottom,b.Bottom)-Math.Max(a.Y,b.Y));
     static int AreaOf(Box a)=>(a.Right-a.X)*(a.Bottom-a.Y);
 
+    // A weak measurement may go to XL only in a short interior gap.
+    // Recheck the same condition after XL and face decisions. Both ends
+    // must survive and every intervening frame needs its own measurement.
+    internal static List<Hit> SupportedInterior(List<Hit> rows){
+        var lookup=rows.ToLookup(x=>x.Frame);
+        bool StrongEnd(Hit item,int direction,out int distance){
+            for(distance=1;distance<=3;distance++){
+                bool close=false;
+                foreach(var other in lookup[item.Frame+direction*distance]){
+                    if(other.Scene!=item.Scene||Overlap(item.Area,other.Area)<.60)continue;
+                    if(other.Score>=.40f)return true;
+                    if(other.Score>=.30f)close=true;
+                }
+                if(!close)break;
+            }
+            return false;
+        }
+        return rows.Where(x=>x.Score>=.40f||x.Score>=.30f&&StrongEnd(x,-1,out int left)&&
+            StrongEnd(x,1,out int right)&&left+right<=4).ToList();
+    }
+
     internal static List<Hit> Disagreements(List<Hit> opinions,List<Hit> masks){
         var byFrame=masks.ToLookup(m=>m.Frame);
-        return opinions.Where(op=>op.Source==Origin.Corroborated&&op.Score>=.40f&&
+        return SupportedInterior(opinions.Where(op=>op.Source==Origin.Corroborated&&op.Score>=.30f&&
             !byFrame[op.Frame].Any(mask=>mask.Scene==op.Scene&&
-                Shared(op.Area,mask.Area)*5>=AreaOf(op.Area)*3)).ToList();
+                Shared(op.Area,mask.Area)*5>=AreaOf(op.Area)*3)).ToList());
     }
 
     internal static bool AgreesWithDetail(Hit candidate,Hit detail,IEnumerable<Hit> faces){
-        if(candidate.Score<.40f||detail.Score<.55f||candidate.Scene!=detail.Scene||candidate.Frame!=detail.Frame)
+        if(candidate.Score<.30f||detail.Score<(candidate.Score<.40f ? .70f : .55f)||
+            candidate.Scene!=detail.Scene||candidate.Frame!=detail.Frame)
             return false;
         var a=candidate.Area;
         var b=detail.Area;
@@ -67,7 +89,8 @@ internal sealed partial class MosaicVideo {
                 foreach(var op in rows){
                     // A fleeting extra vote stays in the review list. Require
                     // the same independent location on an adjacent frame.
-                    if(!byFrame[frame-1].Concat(byFrame[frame+1]).Any(n=>n.Scene==op.Scene&&Overlap(n.Area,op.Area)>=.4))continue;
+                    if(!byFrame[frame-1].Concat(byFrame[frame+1]).Any(n=>n.Scene==op.Scene&&
+                        (op.Score<.40f||n.Score>=.40f)&&Overlap(n.Area,op.Area)>=.4))continue;
                     int pick=details.FindIndex(d=>AgreesWithDetail(op,d,faces));
                     if(pick<0)continue;
                     accepted.Add(op);
@@ -77,6 +100,6 @@ internal sealed partial class MosaicVideo {
             }
         });
         if(cursor!=wanted.Length)throw new InvalidDataException("未核实全部高清复查帧。");
-        return accepted;
+        return SupportedInterior(accepted);
     }
 }

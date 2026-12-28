@@ -96,6 +96,12 @@ var tracePath=Path.Combine(job,"区域记录.csv");
 await File.WriteAllTextAsync(tracePath,"proof only");
 var precisionStyle=new Xuji.Core.MosaicOptions("马赛克 · 双模型 · 减少误遮",null,false,true);
 var preview=result with{Style=precisionStyle.Style,TraceHash=Hash(tracePath)};
+var oldTrace=preview with{TraceHash=null,File=preview.File+".comparison"};
+Check(AnimeMosaic.ComparisonTrace(preview,oldTrace,Hash(tracePath))==oldTrace&&
+    AnimeMosaic.ComparisonTrace(preview,oldTrace with{SourceHash="foreign"},Hash(tracePath))==null&&
+    AnimeMosaic.ComparisonTrace(preview,oldTrace with{TraceHash=new string('0',64)},Hash(tracePath))==null&&
+    AnimeMosaic.ComparisonTrace(preview,preview,Hash(tracePath))==null,
+    "only compare a distinct preview of the same original with the requested digest");
 using(var data=await AnimeMosaic.PinTrace(preview,precisionStyle,input,original,default))
     Check(data!=null&&data.Name==tracePath,"scan cache pinned to original, preview and trace");
 Check(await AnimeMosaic.PinTrace(preview,precisionStyle,input,"different",default)==null&&

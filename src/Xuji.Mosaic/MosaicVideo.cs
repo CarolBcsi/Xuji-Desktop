@@ -47,7 +47,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                (opinions.Count==0||opinions[^1].Frame!=frames-1||opinions[^1].Scene!=cuts!.Scene))return;
             int scene=cuts!.Scene;
             foreach(var (x,y,bw,bh,score) in opinion!(rgb))
-                if(score>=.40f&&views[0].Project(x,y,bw,bh,w,h) is {} box)
+                if(score>=(highResolution==null ? .40f : .30f)&&views[0].Project(x,y,bw,bh,w,h) is {} box)
                     opinions.Add(new(frames,box,score,Origin.Corroborated,scene));
             if(opinions.Count>0&&opinions[^1].Frame==frames)
                 foreach(var (x,y,bw,bh,score) in face!(rgb))

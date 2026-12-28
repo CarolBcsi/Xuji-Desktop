@@ -45,6 +45,21 @@ internal static class TraceChecks {
         check(detailFrames==12&&detailed.MaskedFrames==12&&detailed.Summary.Contains("高清模型共同确认 12"),
             "independent detail uses aligned frames and letterbox offsets");
         check(Review(null).MaskedFrames==0,"no self vote for extra regions");
+        ScanReport Dip(float middle){
+            int frame=0,high=0;
+            return new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
+                .ProcessVideo(_=>[(400,200,36,24,.22f)],_=>{},secondary:_=>[],precision:true,
+                    opinion:_=>[(256,402,31,40,frame++ is >=4 and <=6 ? .3456f : .52f)],face:_=>[],
+                    highResolution:_=>[(518,836,26,34,high++==5 ? middle : .802f)]);
+        }
+        check(Dip(.802f).MaskedFrames==12&&Dip(.69f).MaskedFrames==9,
+            "three-frame interior dip requires every high resolution observation");
+        List<Hit> weak=[At(0,.5f),At(1,.35f),At(2,.35f),At(3,.35f),At(4,.5f)];
+        check(SupportedInterior(weak).Count==5&&SupportedInterior(weak[..4]).Count==1&&
+            SupportedInterior([..weak[..4],At(4,.5f,scene:2)]).Count==2&&
+            SupportedInterior([..weak[..4],At(4,.35f),At(5,.5f)]).Count==2&&
+            SupportedInterior([weak[0],weak[1],weak[3],weak[4]]).Count==2,
+            "no crossing shots, missing measurements, longer gaps or open ends");
         var coincident=At(1,.48f);
         List<Hit> coinciding=[coincident,coincident with{Source=Origin.Corroborated}];
         var detailOnly=Refine(coinciding,640,360,24,details:[(1,1,coincident.Area)]);

@@ -149,7 +149,16 @@ internal static class AnimeMosaic {
             }catch(JsonException){/* An interrupted preview index can be rebuilt from the original. */}
         }
         var previous=redo?SavedPreview(item):null;
-        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token,options,previous).ConfigureAwait(false);
+        var basis=previous;
+        // A human-verified base trace may belong to the comparison copy.
+        // It is never a substitute for the latest preview in the commit
+        // check. PinTrace still validates source, style, file and CSV hashes.
+        if(previous?.TraceHash!=null&&options?.ExpectedTraceHash is {Length:64} requested&&
+           !requested.Equals(previous.TraceHash,StringComparison.OrdinalIgnoreCase)){
+            var earlier=SavedPreview(item,true);
+            basis=ComparisonTrace(previous,earlier,requested);
+        }
+        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token,options,basis).ConfigureAwait(false);
         if(redo&&copy.Regions<=0&&previous!=null)return copy;
         var temp=cache+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -179,6 +188,11 @@ internal static class AnimeMosaic {
         Guid.TryParseExact(Path.GetFileName(dir),"N",out _)&&Path.GetFileName(file)=="打码预览.mp4";
     // A trace is a cache of model output, never a posting or approval
     // decision. Pin all three files and verify the model selection.
+    internal static AnimeMosaicResult? ComparisonTrace(AnimeMosaicResult latest,AnimeMosaicResult? older,string expected)=>
+        expected.Length==64&&expected.All(char.IsAsciiHexDigit)&&older!=null&&older.Source==latest.Source&&
+        older.SourceHash==latest.SourceHash&&older.File!=latest.File&&
+        (older.TraceHash==null||expected.Equals(older.TraceHash,StringComparison.OrdinalIgnoreCase))?older:null;
+
     internal static async Task<FileStream?> PinTrace(AnimeMosaicResult? prior,MosaicOptions? settings,
         string source,string digest,CancellationToken ct){
         if(prior==null||settings is not {Precision:true}||settings.Tiled&&!settings.Secondary||
