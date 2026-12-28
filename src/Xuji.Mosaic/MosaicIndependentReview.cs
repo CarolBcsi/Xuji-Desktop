@@ -47,6 +47,59 @@ internal sealed partial class MosaicVideo {
             (CrossFace(a,f.Area)||CrossFace(b,f.Area)));
     }
 
+    // A strong endpoint without a strong neighbour can participate only
+    // through an intact, independently verified interior. A missing XL vote
+    // or a face veto in the gap must invalidate these provisional endpoints.
+    internal static List<Hit> VerifiedInterior(List<Hit> accepted,HashSet<Hit> provisional){
+        if(provisional.Count==0)return SupportedInterior(accepted);
+        var byFrame=accepted.ToLookup(x=>x.Frame);
+        var verified=new HashSet<Hit>();
+        var interior=new List<Box>(3);
+        bool Complete(Hit start,Hit end,int direction){
+            interior.Clear();
+            for(int f=start.Frame+direction;f!=end.Frame;f+=direction){
+                int count=interior.Count;
+                foreach(var entry in byFrame[f]){
+                    if(entry.Scene!=start.Scene||entry.Score is <.30f or >=.40f||
+                       Overlap(start.Area,entry.Area)<.60||Overlap(end.Area,entry.Area)<.60||
+                       interior.Any(b=>Overlap(b,entry.Area)<.60))continue;
+                    interior.Add(entry.Area);
+                    break;
+                }
+                if(interior.Count==count)return false;
+            }
+            return true;
+        }
+        foreach(var start in provisional){
+            if(verified.Contains(start))continue;
+            for(int offset=-4;offset<=4&&!verified.Contains(start);offset++){
+                if(Math.Abs(offset)<2)continue;
+                foreach(var end in byFrame[start.Frame+offset]){
+                    if(end.Scene!=start.Scene||end.Score<.40f||Overlap(start.Area,end.Area)<.60||
+                        !Complete(start,end,Math.Sign(offset)))continue;
+                    verified.Add(start);
+                    verified.Add(end);
+                    break;
+                }
+            }
+        }
+        return SupportedInterior(accepted.Where(x=>!provisional.Contains(x)||verified.Contains(x)).ToList());
+    }
+
+    // FFmpeg also limits expression depth. A flat sum of a hundred or
+    // more short ranges may fail well below Windows' command-line limit.
+    internal static string SelectionFilter(List<(int Left,int Right)> spans){
+        string Sum(int first,int count){
+            if(count==1){
+                var s=spans[first];
+                return FormattableString.Invariant($"between(n\\,{s.Left}\\,{s.Right})");
+            }
+            int left=count/2;
+            return "("+Sum(first,left)+"+"+Sum(first+left,count-left)+")";
+        }
+        return spans.Count==0?"0":Sum(0,spans.Count);
+    }
+
     List<Hit> ReviewExtra(List<Hit> disputed,List<Hit> faces,int w,int h,string timing,
         Detector? highResolution,Action<string> status){
         if(highResolution==null)return [];
@@ -60,13 +113,14 @@ internal sealed partial class MosaicVideo {
             if(spans.Count==0||frame>spans[^1].Right+1)spans.Add((frame,frame));
             else spans[^1]=(spans[^1].Left,frame);
         }
-        string select=string.Join("+",spans.Select(s=>$"between(n\\,{s.Left}\\,{s.Right})"));
+        string select=SelectionFilter(spans);
         bool sparse=select.Length<=12000;
         string filter=timing+(sparse?",select="+select:"")+
             $",scale={2*w}:{2*h}:flags=bicubic,pad=1280:1280:{640-w}:{640-h}:color=0x727272,format=rgb24";
         var view=new Tile(w*2,h*2,w-640,h-640);
         int cursor=0,full=0;
         var accepted=new List<Hit>();
+        var provisional=new HashSet<Hit>();
         status($"高清模型正在复查 {wanted.Length} 帧独立线索…");
         Pipe(false,["-map","0:v:0","-an","-vf",filter,"-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var rgb=new byte[1280*1280*3];
@@ -86,13 +140,17 @@ internal sealed partial class MosaicVideo {
                     if(x0<x1&&y0<y1)details.Add(new(frame,new(x0/2,y0/2,(x1+1)/2,(y1+1)/2),
                         score,Origin.Corroborated,rows.First().Scene));
                 }
-                foreach(var op in rows){
-                    // A fleeting extra vote stays in the review list. Require
-                    // the same independent location on an adjacent frame.
-                    if(!byFrame[frame-1].Concat(byFrame[frame+1]).Any(n=>n.Scene==op.Scene&&
-                        (op.Score<.40f||n.Score>=.40f)&&Overlap(n.Area,op.Area)>=.4))continue;
+                var neighbors=byFrame[frame-1].Concat(byFrame[frame+1]);
+                bool HasSupport(Hit op)=>neighbors.Any(n=>n.Scene==op.Scene&&
+                    (op.Score<.40f||n.Score>=.40f)&&Overlap(n.Area,op.Area)>=.4);
+                // Give the original matches first choice of each XL box.
+                foreach(var op in rows.OrderByDescending(HasSupport)){
+                    bool pending=!HasSupport(op);
+                    if(pending&&(op.Score<.40f||!neighbors.Any(n=>n.Scene==op.Scene&&
+                        n.Score<.40f&&Overlap(n.Area,op.Area)>=.60)))continue;
                     int pick=details.FindIndex(d=>AgreesWithDetail(op,d,faces));
                     if(pick<0)continue;
+                    if(pending)provisional.Add(op);
                     accepted.Add(op);
                     details.RemoveAt(pick);
                 }
@@ -100,6 +158,6 @@ internal sealed partial class MosaicVideo {
             }
         });
         if(cursor!=wanted.Length)throw new InvalidDataException("未核实全部高清复查帧。");
-        return SupportedInterior(accepted);
+        return VerifiedInterior(accepted,provisional);
     }
 }

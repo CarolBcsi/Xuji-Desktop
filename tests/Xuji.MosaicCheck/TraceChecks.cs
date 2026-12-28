@@ -28,6 +28,12 @@ internal static class TraceChecks {
     }
 
     internal static void Replay(string scratch,string encoder,Func<string[],byte[]> ff,Action<bool,string> check){
+        var picks=Enumerable.Range(0,120).Select(i=>(Left:i*3,Right:i*3+1)).ToList();
+        var select=MosaicVideo.SelectionFilter(picks);
+        byte[] values=ff(["-f","lavfi","-i","color=black:size=64x64:rate=24","-t","15",
+            "-vf","trim=end_frame=360,select="+select+",format=gray","-fps_mode","passthrough",
+            "-f","rawvideo","-pix_fmt","gray","pipe:1"]);
+        check(values.Length==64*64*240,"FFmpeg accepts 120 disjoint review windows without dropping selected frames");
         var dir=Directory.CreateDirectory(Path.Combine(scratch,"单集打码",Guid.NewGuid().ToString("N"))).FullName;
         var csv=Path.Combine(dir,"区域记录.csv");
         var clip=Path.Combine(dir,"test.mp4");
@@ -45,6 +51,19 @@ internal static class TraceChecks {
         check(detailFrames==12&&detailed.MaskedFrames==12&&detailed.Summary.Contains("高清模型共同确认 12"),
             "independent detail uses aligned frames and letterbox offsets");
         check(Review(null).MaskedFrames==0,"no self vote for extra regions");
+        var noXl=new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
+            .ProcessVideo(_=>[(100,240,40,40,.9f)],_=>{},secondary:_=>[],precision:true,
+                opinion:_=>[(300,240,40,40,.75f)],face:_=>[]);
+        check(noXl.Summary.Contains("高清未安装")&&!noXl.Summary.Contains("高清模型共同确认"),
+            "missing XL is not reported as a completed check with zero confirmations");
+        List<Hit> cues=[];
+        var partial=new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
+            .ProcessVideo(_=>[(100,240,40,40,.9f)],_=>{},secondary:_=>[],precision:true,
+                opinion:_=>[(114,240,40,40,.80f)],face:_=>[(90,220,90,90,.90f)],
+                highResolution:_=>throw new Exception("unnecessary XL"),recordClues:r=>cues=r);
+        check(partial.Regions==12&&partial.HintRows==24&&cues.Count(x=>x.Source==Origin.Face)==12&&
+            cues.Count(x=>x.Source==Origin.Corroborated)==12&&partial.DetectorNote.Contains("无需高清"),
+            "partially covered second opinions and face intersections are review hints only");
         ScanReport Dip(float middle){
             int frame=0,high=0;
             return new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
@@ -54,6 +73,69 @@ internal static class TraceChecks {
         }
         check(Dip(.802f).MaskedFrames==12&&Dip(.69f).MaskedFrames==9,
             "three-frame interior dip requires every high resolution observation");
+        ScanReport ShortRun(int absent){
+            int frame=0,high=0;
+            return new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
+                .ProcessVideo(_=>[(400,200,36,24,.22f)],_=>{},secondary:_=>[],precision:true,
+                    opinion:_=>frame++ switch{
+                        4 or 6=>[(80,240,30,24,.50f)],
+                        5=>[(80,240,30,24,.35f)],
+                        _=>[]
+                    },face:_=>[],highResolution:_=>high++==absent?[]:[(160,480,60,48,.90f)]);
+        }
+        check(ShortRun(-1).MaskedFrames==3&&Enumerable.Range(0,3).All(i=>ShortRun(i).MaskedFrames==0),
+            "isolated strong-weak-strong run requires three individual XL matches");
+        var left=At(4,.50f,Origin.Corroborated);
+        var low=left with{Frame=5,Score=.35f};
+        var right=left with{Frame=6};
+        var cutEnd=right with{Scene=2};
+        check(VerifiedInterior([left],[left]).Count==0&&VerifiedInterior([left,right],[left,right]).Count==0&&
+            VerifiedInterior([left,low,cutEnd],[left,cutEnd]).Count==0&&
+            VerifiedInterior([left,low,right],[left,right]).Count==3,
+            "provisional endpoints cannot bridge an isolated vote, a gap or a cut");
+        var last=right with{Frame=8};
+        var drifting=right with{Area=new Box(55,100,95,130)};
+        check(VerifiedInterior([left,low,low with{Frame=6},low with{Frame=7},last],[left,last]).Count==5&&
+            VerifiedInterior([left,low,low with{Frame=7},last],[left,last]).Count==0&&
+            VerifiedInterior([left,low with{Area=new Box(48,100,88,130)},drifting],[left,drifting]).Count==0,
+            "short XL interiors require a stable location and every intermediate frame");
+        void TileReview(bool cached){
+            int views=ScanViews("",640,360,true).Views.Length;
+            int calls=0;
+            List<Hit> original=[],expected=[];
+            List<(int X,int Y,int W,int H,float Score)> Measure(byte[] rgb){
+                int index=calls++,frame=index/views,view=index%views;
+                if(cached&&view==2)return [(400,200,36,24,.90f)];
+                if(view==1&&(cached||frame is 5 or 6))return [(80,240,30,24,.30f)];
+                return view==0&&!cached&&frame==11?[(400,200,36,24,.9f)]:[];
+            }
+            ScanReport Scan(bool replay){
+                int opinions=0;
+                return new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),320,180,"24/1",.5)
+                    .ProcessVideo(replay?_=>throw new Exception("unexpected tiled inference"):Measure,_=>{},
+                        enhanced:true,secondary:_=>[],precision:true,reuseIdentical:cached,
+                        audit:(_,_,rows,masks)=>{
+                            if(!replay){original=rows;expected=masks;}
+                            else check(original.SequenceEqual(rows)&&expected.SequenceEqual(masks),"identical tiled geometry");
+                        },trace:replay?csv:null,opinion:rgb=>{
+                            // At y=80 only the full view still has grey letterboxing.
+                            if(rgb[80*640*3]<60)throw new InvalidDataException("opinion got a tile");
+                            int i=opinions++;
+                            return (cached?i>0:i is 1 or 2)?[(80,240,30,24,.8f)]:[];
+                        },face:_=>[],highResolution:_=>[(160,480,60,48,.9f)]);
+            }
+            var scan=Scan(false);
+            check(scan.MaskedFrames==(cached?12:3)&&calls==(cached?views:12*views)&&
+                expected.Count(x=>x.Source==Origin.Corroborated)==(cached?11:2),
+                "tile-only frames receive full-view review including reused identical tiles");
+            var measured=original.Where(x=>x.Source!=Origin.Corroborated).ToList();
+            File.WriteAllText(csv,Csv(measured,Refine(measured,640,360,24).Masks),new UTF8Encoding(false));
+            var replay=Scan(true);
+            check(replay.MaskedFrames==scan.MaskedFrames&&replay.Summary.Contains("复用已核验"),
+                "fresh and replayed tile-only evidence trigger the same opinions");
+        }
+        TileReview(false);
+        TileReview(true);
         List<Hit> weak=[At(0,.5f),At(1,.35f),At(2,.35f),At(3,.35f),At(4,.5f)];
         check(SupportedInterior(weak).Count==5&&SupportedInterior(weak[..4]).Count==1&&
             SupportedInterior([..weak[..4],At(4,.5f,scene:2)]).Count==2&&
@@ -97,6 +179,22 @@ internal static class TraceChecks {
             Write(csv);
             check(Reject(file),"rescan on "+reason);
         }
+        var measured=At(10,.90f);
+        var op=At(11,.51f,Origin.Corroborated);
+        var priorReviewed=Refine([measured,op],640,360,24,details:[(op.Frame,op.Scene,op.Area)]);
+        string reviewCsv=Csv([measured,op],priorReviewed.Masks);
+        string cue="2,10,1,5,0.89000,35,91,93,135,640,360\r\n";
+        string Digest()=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
+        Write(reviewCsv);
+        string originalDigest=Digest();
+        check(Reject(file)&&TryReadTrace(file,640,360,24,48,true,false,out var onlyBase,originalDigest)&&
+            onlyBase.SequenceEqual([measured]),"verify reviewed trace and discard all previous extra votes before replay");
+        Write(reviewCsv+cue);
+        check(!TryReadTrace(file,640,360,24,48,true,false,out _,originalDigest)&&
+            TryReadTrace(file,640,360,24,48,true,false,out onlyBase,Digest())&&onlyBase.SequenceEqual([measured]),
+            "review-only rows require a verified current digest, never reused as input");
+        Write(reviewCsv.Replace("1,11,1,4,0.51000","1,11,1,4,0.61000"));
+        check(!TryReadTrace(file,640,360,24,48,true,false,out _,Digest()),"inconsistent prior review masks force fresh inference");
         Write(Single);
         using(var pin=File.OpenRead(file)){
             check(TryReadTrace(file,640,360,24,48,false,false,out var one)&&one.SequenceEqual([At(2,.9f)]),

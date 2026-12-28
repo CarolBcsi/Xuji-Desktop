@@ -172,16 +172,17 @@ internal sealed partial class MosaicVideo {
             }
         }
         if(masks.Count!=kept)masks.Sort((a,b)=>a.Frame.CompareTo(b.Frame));
-        for(int i=0;i<masks.Count;i++){
-            var area=masks[i].Area;
-            int dx=Math.Clamp((area.Right-area.X+9)/10,2,12),dy=Math.Clamp((area.Bottom-area.Y+9)/10,2,12);
-            masks[i]=masks[i] with{Area=new(Math.Max(0,area.X-dx),Math.Max(0,area.Y-dy),
-                Math.Min(w,area.Right+dx),Math.Min(h,area.Bottom+dy))};
-        }
+        for(int i=0;i<masks.Count;i++)masks[i]=PadDetection(masks[i],w,h);
         string optional=opinions==0?"":$"、复查 {opinions}";
         string summary=$"精确判定 · 原始 {raw.Count}（主 {main}、辅 {aux}、分块 {tiles}{optional}），保留 {kept}，弱证据 {raw.Count-kept}，补帧区域 {masks.Count-kept}。"+
             (weak.Count==0?"":"请复核弱证据 "+string.Join("、",weak)+"。");
         if(confirmed!=null)summary+=$" 动漫与人脸复核补足 {rescued} 个区域。";
         return new(masks,kept,summary+"\n");
+    }
+    static Hit PadDetection(Hit hit,int w,int h){
+        var area=hit.Area;
+        int dx=Math.Clamp((area.Right-area.X+9)/10,2,12),dy=Math.Clamp((area.Bottom-area.Y+9)/10,2,12);
+        return hit with{Area=new(Math.Max(0,area.X-dx),Math.Max(0,area.Y-dy),
+            Math.Min(w,area.Right+dx),Math.Min(h,area.Bottom+dy))};
     }
 }

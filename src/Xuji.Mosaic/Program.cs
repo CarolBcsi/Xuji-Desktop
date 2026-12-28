@@ -31,6 +31,7 @@ try{
     var work=new MosaicVideo(encoder,source,target,int.Parse(width),int.Parse(height),rate,double.Parse(length));
     // Diagnostics contain geometry and scores only. No frames, titles or
     // account identifiers. Never read these back as an approval signal.
+    List<MosaicVideo.Hit> clues=[];
     void Audit(int w,int h,List<MosaicVideo.Hit> raw,List<MosaicVideo.Hit> masks){
         if(Path.GetFileName(target)!="处理中.mp4")return;
         using var file=new FileStream(Path.Combine(Path.GetDirectoryName(target)!,"区域记录.csv"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -44,12 +45,15 @@ try{
         }
         Rows(0,raw);
         Rows(1,masks);
+        Rows(2,clues);
     }
     var report=work.ProcessVideo(frame=>detector.Detect(frame,640,640),Console.WriteLine,
         options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
         precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace,
         opinion:review==null?null:review.DetectCandidate,face:review==null?null:review.DetectFace,
-        highResolution:high==null?null:high.Detect);
+        highResolution:high==null?null:high.Detect,recordClues:rows=>clues=rows,savedDigest:options.SavedDigest);
+    var version=typeof(MosaicVideo).Assembly.GetName().Version?.ToString(3);
+    report=report with{DetectorNote=$"{version} · {report.DetectorNote}"};
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
 }catch(Exception ex){

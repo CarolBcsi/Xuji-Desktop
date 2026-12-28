@@ -109,6 +109,7 @@ internal static class SeriesSourceChecks {
                 var savedControl=background.Control();
                 check(gate.CoversMosaic(background,uid,selected)&&!gate.CoversMosaic(background,uid+1,selected),
                     "换片仅限已有授权的同一账号和整部分 P");
+                await MosaicApprovalChecks.Run(background,uid,selected,DirectoryFor(generic),gate,copy,ct,check);
                 await background.ResumeMosaicInFlow(uid,selected,DirectoryFor(generic),gate,copy,
                     file=>backup=file,ct.ThrowIfCancellationRequested,ct);
                 var resumedCopy=background.NativeReviews(uid).Single();

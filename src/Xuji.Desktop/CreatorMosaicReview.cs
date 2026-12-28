@@ -160,12 +160,12 @@ public sealed partial class CreatorWorkspace {
     }
 
     async Task ComparePreviousMosaic(PostingHold item,MosaicKey key,AnimeMosaicResult latest,AnimeMosaicResult earlier){
-        if(reviewWindow is not {} owner||reviewStop!=null||holdBusy||MosaicRedoPending(item)||
-           mosaicStop!=null&&lastMosaic==key||SavedKey(item)!=key||!holdRows.Contains(item))return;
+        if(reviewWindow is not {} owner||reviewStop!=null||holdBusy||MosaicPreviewBusy(key)||
+           SavedKey(item)!=key||!holdRows.Contains(item))return;
         using var stop=new CancellationTokenSource();
         reviewStop=stop;
         var token=stop.Token;
-        bool Current()=>owner==reviewWindow&&holdRows.Contains(item)&&SavedKey(item)==key&&!MosaicRedoPending(item)&&
+        bool Current()=>owner==reviewWindow&&holdRows.Contains(item)&&SavedKey(item)==key&&!MosaicPreviewBusy(key)&&
             mosaicCopies.GetValueOrDefault(key)==latest&&AnimeMosaic.SavedPreview(item)==latest&&PreviousMosaic(item,latest)==earlier;
         try{
             RefreshMosaicList();
@@ -205,11 +205,11 @@ public sealed partial class CreatorWorkspace {
             row.Children.Add(CreatorVisual.Text(title,CreatorVisual.Ink,16,true));
             if(copy!=null)row.Children.Add(MosaicRedoChoice(item));
             var note=CreatorVisual.Text(saved is {} id&&mosaicNotes.TryGetValue(id,out var msg)?msg:
-                copy!=null?$"待审阅 · {copy.Style} · {copy.Regions} 段遮挡":busy?"正在准备…":
+                copy!=null?$"待审阅 · {copy.Style} · {MosaicTimeIndex.Describe(copy)}":busy?"正在准备…":
                 item.CheckBlock.Length>0?item.CheckBlock:CurrentMosaic(item)==null?"等待账号目录同步或核对原片。":"等待打码",copy!=null?CreatorVisual.Success:CreatorVisual.Muted);
             AutomationProperties.SetAutomationId(note,"MosaicStatus_"+episodeKey);
             if(!busy&&copy!=null&&saved is {} proof&&mosaicNotes.ContainsKey(proof))
-                note.Text=$"现有副本 · {copy.Style} · {copy.Regions} 段遮挡\n"+note.Text;
+                note.Text=$"现有副本 · {copy.Style} · {MosaicTimeIndex.Describe(copy)}\n"+note.Text;
             if(busy){progressLabel=note;progressKey=saved;}
             row.Children.Add(note);
             var actions=new WrapPanel{Margin=new(0,6,0,0)};
@@ -217,7 +217,7 @@ public sealed partial class CreatorWorkspace {
                 var play=HoldAction("ReviewPreview","审阅副本");
                 IdentifyMosaic(play,"ReviewPreview_"+episodeKey,title+" · 审阅副本");
                 play.Foreground=CreatorVisual.Accent;
-                play.IsEnabled=reviewStop==null&&!busy&&!holdBusy&&!MosaicRedoPending(item);
+                play.IsEnabled=reviewStop==null&&!holdBusy&&!MosaicPreviewBusy(key);
                 if(MosaicRedoPending(item)){
                     play.ToolTip="本集已排队重做，完成后请审阅新副本。";
                     ToolTipService.SetShowOnDisabled(play,true);

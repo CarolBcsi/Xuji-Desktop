@@ -2,18 +2,25 @@ namespace Xuji.Mosaic;
 
 internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secondary,bool Precision=false){
     internal string? Trace {get;init;}
+    internal string? SavedDigest {get;init;}
     internal string? Detail {get;init;}
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
         bool enhanced=false,precision=false;
-        string? secondary=null,trace=null,detail=null;
+        string? secondary=null,trace=null,detail=null,digest=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
             if(name=="--precision"&&!precision){precision=true;continue;}
             if(name=="--enhanced"&&!enhanced){enhanced=true;continue;}
+            if(name=="--saved-digest"){
+                if(digest!=null||++index>=arguments.Length||arguments[index].Length!=64||!arguments[index].All(char.IsAsciiHexDigit))
+                    throw new InvalidDataException("检测记录摘要无效或重复。");
+                digest=arguments[index];
+                continue;
+            }
             if(name is not ("--sticker" or "--secondary" or "--review-trace" or "--detail")||++index>=arguments.Length)
                 throw new InvalidDataException("打码选项缺失、重复或无法识别。");
             var file=arguments[index];
@@ -42,6 +49,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
         }
         if(trace!=null&&!precision)throw new InvalidDataException("仅精确模式支持复核检测记录。");
         if(detail!=null&&(!precision||secondary==null))throw new InvalidDataException("高清复核需要双模型和减少误遮。");
-        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail};
+        if(digest!=null&&trace==null)throw new InvalidDataException("缺少检测记录。");
+        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail,SavedDigest=digest};
     }
 }

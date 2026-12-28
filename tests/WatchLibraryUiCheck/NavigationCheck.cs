@@ -44,6 +44,17 @@ static partial class Program {
         Check(Read()==null,"缺少定位记录只保留原摘要");
         File.WriteAllText(csv,valid);
         var index=Read()??throw new InvalidOperationException("模拟区域记录应当可读");
+        var signedCopy=copy with{TraceHash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(csv)))};
+        Check(MosaicTimeIndex.Read(signedCopy,seconds,default)!=null,"可读取摘要一致的检测记录");
+        File.WriteAllText(csv,valid.Replace("0,203,","0,204,"));
+        bool rejected=MosaicTimeIndex.Read(signedCopy,seconds,default)==null;
+        var nested=copy with{Regions=2,Summary="已检查 100 帧，遮挡 1 帧，共 1 段。精确判定 · 原始 2（主 2、辅 0、分块 0），保留 2，弱证据 0，补帧区域 0。"};
+        File.WriteAllLines(csv,[raw[0],"0,10,0,0,0.90000,110,110,120,120,640,360",
+            "0,10,0,0,0.90000,100,100,150,150,640,360","1,10,0,0,0.90000,95,95,155,155,640,360",
+            "1,10,0,0,0.90000,108,108,122,122,640,360"]);
+        bool matched=MosaicTimeIndex.Read(nested,4.2,default) is {Masked.Length:1,PossibleMisses.Length:0};
+        File.WriteAllText(csv,valid);
+        Check(rejected&&matched,$"索引校验文件摘要和同分嵌套框，拒绝被改记录={rejected}，嵌套识别={matched}");
         Check(index.Masked.Length==132&&Math.Abs(index.Masked[^1].Start-6650*secondsPerFrame)<1e-6,
             "132 个片段不截断，使用实际时长和总帧数推算非整数帧率");
         Check(index.PossibleMisses.Length==2&&Math.Abs(index.PossibleMisses[0].Start-150*secondsPerFrame)<1e-6&&
@@ -70,6 +81,14 @@ static partial class Program {
         Check(MosaicTimeIndex.Read(detail,4.2,default) is {Masked.Length:1,PossibleMisses.Length:1}&&
             MosaicTimeIndex.Read(detail with{Summary=detail.Summary.Replace("复查 2","复查 1")},4.2,default)==null,
             "独立复查能分别跳到遮挡与分歧，拒收计数不符的记录");
+        File.AppendAllLines(csv,["2,10,0,4,0.80000,16,20,36,40,640,360","2,10,0,5,0.80000,0,10,68,63,640,360"]);
+        var marked=detail with{HintRows=2,TraceHash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(csv)))};
+        var marks=MosaicTimeIndex.Read(marked,4.2,default);
+        Check(marks is {Masked.Length:1,PossibleMisses.Length:2,FaceContacts.Length:1}&&
+            marks.PossibleMisses[0].Location.Contains("左上")&&MosaicTimeIndex.Read(detail,4.2,default)==null,
+            "部分遮挡和脸部邻近单独定位，未登记的线索不能混入");
+        Check(MosaicTimeIndex.Describe(copy).Contains("132 段")&&!MosaicTimeIndex.Describe(copy).Contains("133 段"),
+            "审阅清单按时间段显示，不把 133 个框误标为 133 段");
         using(var large=File.OpenWrite(csv))large.SetLength(MosaicTimeIndex.MaxBytes+1L);
         Check(Read()==null,"超大定位表不载入");
         File.Delete(csv);
@@ -300,10 +319,13 @@ static partial class Program {
                 AutomationProperties.GetAutomationId(review)=="MosaicReviewWindow"&&
                 ActiveOptions() is {Precision:true,Tiled:false,Secondary:true,Sticker:null},"首次使用默认减少误遮，检测与贴纸设置独立");
             Check(Children<TextBlock>(review).Any(t=>t.Text.Contains("误判")&&t.Text.Contains("漏遮")),"说明模型局限和复核要求");
+            string Plan()=>Named<TextBlock>(review,"MosaicModelPlan").Text;
+            Check(Plan().Contains("2 个")&&Plan().Contains("人脸"),"双模型标明基础检测和复核模型的区别");
             style.SelectedIndex=2;Settle();
             Check(!File.Exists(file)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),"没有 PNG 时拒绝保存自选贴纸");
             style.SelectedIndex=1;detector.SelectedIndex=2;Settle();
             precision.IsChecked=false;Settle();
+            Check(Plan().Contains("2 个")&&!Plan().Contains("人脸"),"关闭复核后只显示基础检测");
             using(var json=JsonDocument.Parse(File.ReadAllBytes(file))){
                 Check(json.RootElement.GetProperty("Mode").GetInt32()==1&&json.RootElement.GetProperty("Detector").GetInt32()==2&&
                     !json.RootElement.GetProperty("Precision").GetBoolean()&&
@@ -326,13 +348,14 @@ static partial class Program {
             const string legacy="""{"Mode":1,"Detector":0,"Custom":null}""";
             File.WriteAllText(file,legacy);
             review=Open(creator,"MosaicReviewHolds","打码审阅");
+            Check(Plan().Contains("1 个")&&!Plan().Contains("人脸"),"单模型模式不承诺额外复核");
             Check(Named<CheckBox>(review,"MosaicPrecision").IsChecked==true&&Option(review,"马赛克").SelectedIndex==1&&
                 Option(review,"动漫检测").SelectedIndex==0&&ActiveOptions() is {Precision:true,Tiled:false,Secondary:false}&&
                 File.ReadAllText(file)==legacy,"旧设置缺少减少误遮时默认勾选，保留模型和贴纸且不主动改写原设置");
             // Exercise seek controls with a capture callback and no media player.
             var (sample,indexData)=CheckMosaicMarkers(work);
             var positions=new List<double>();
-            var markers=new MosaicSegmentList(indexData,positions.Add);
+            var markers=new MosaicSegmentList(indexData with{FaceContacts=[indexData.Masked[2]]},positions.Add);
             var markerWindow=new Window{Owner=review,Width=270,Height=380,Opacity=0,ShowActivated=false,ShowInTaskbar=false,Content=markers};
             markerWindow.Show();Settle();markerWindow.UpdateLayout();
             var times=Named<ComboBox>(markers,"MosaicSegmentPicker");
@@ -347,8 +370,13 @@ static partial class Program {
                 Named<TextBlock>(markers,"MosaicSegmentGuide").Text.Contains("线索"),"切换疑似漏遮只展示线索，不自动播放");
             Click(markers,"MosaicPlaySegment");Click(markers,"MosaicNextSegment");Click(markers,"MosaicPreviousSegment");
             Check(positions.Count==5&&Math.Abs(positions[^1]-indexData.PossibleMisses[0].Start+1)<1e-6,"漏遮线索可回放与前后跳转");
+            Click(markers,"MosaicFaceContacts");
+            Check(times.Items.Count==1&&positions.Count==5&&Named<TextBlock>(markers,"MosaicSegmentGuide").Text.Contains("下巴"),
+                "人脸附近独立定位不自动播放");
+            Click(markers,"MosaicPlaySegment");
+            Check(positions.Count==6&&Math.Abs(positions[^1]-indexData.Masked[2].Start+1)<1e-6,"人脸定位从目标前一秒播放");
             Click(markers,"MosaicMasked");
-            Check(times.SelectedIndex==131&&positions.Count==5,"两份清单分别保留选段位置");
+            Check(times.SelectedIndex==131&&positions.Count==6,"三份清单分别保留选段位置");
             markerWindow.Close();Settle();
             // No media is opened. Check the previous-copy player before playback.
             var compare=MosaicPlayer.CompareAsync(review,"模拟单集","原片 00:00:06.0–00:00:09.5",sample,CancellationToken.None);

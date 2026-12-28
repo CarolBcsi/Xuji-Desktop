@@ -93,7 +93,13 @@ public sealed partial class CreatorWorkspace {
         var sample=new Image{Width=36,Height=36,Margin=new(0,0,6,0)};
         var hint=CreatorVisual.Text("重做使用当前已保存的设置。请审阅新副本，原片不会自动替换。");
         hint.Name="MosaicSettingsStatus";
+        var modelCount=CreatorVisual.Text("");
+        modelCount.Name="MosaicModelPlan";
         void Preview(){
+            modelCount.Text="下次重做 · "+(model.SelectedIndex==0?"1 个动漫检测模型":
+                precision.IsChecked!=true?"2 个基础检测模型":
+                AnimeMosaic.HighResolutionFile==null?"2 个基础检测模型 + 动漫、人脸复核，共 4 个模型":
+                "2 个基础检测模型 + 动漫、人脸复核，分歧处按需高清复核，最多 5 个模型");
             var data=style.SelectedIndex switch{1=>ComposeSticker(null),2=>custom,_=>null};
             sample.Source=data==null?null:BitmapSource.Create(256,256,96,96,PixelFormats.Bgra32,null,data,1024);
             sample.Visibility=data==null?Visibility.Collapsed:Visibility.Visible;
@@ -138,6 +144,6 @@ public sealed partial class CreatorWorkspace {
             new WrapPanel{Children={
                 new WrapPanel{Children={CreatorVisual.Text("检测"),model}},
                 new WrapPanel{Children={CreatorVisual.Text("遮挡"),style,sample,choose}},precision}},
-            CreatorVisual.Text("双模型开启「减少误遮」后，用动漫和人脸模型复查，有高清模型时自动核对分歧。仍可能误判或漏遮，请核对整集。"),hint}};
+            modelCount,CreatorVisual.Text("检测可能误判或漏遮，请核对整集。"),hint}};
     }
 }

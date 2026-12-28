@@ -50,7 +50,7 @@ public sealed partial class Store {
             if(MosaicInput(uid,item,directory,token)!=media)
                 throw new InvalidDataException("单集原片或视频工具已变化。");
         }
-        var backup=await AnimeMosaic.ApplyAsync(copy,token,CheckFile).ConfigureAwait(false);
+        var backup=await AnimeMosaic.ApplyCurrentAsync(item,copy,token,CheckFile).ConfigureAwait(false);
         saved(backup);
         using var pin=File.OpenRead(media.File);
         if(Convert.ToHexString(await SHA256.HashDataAsync(pin,token).ConfigureAwait(false))!=copy.ResultHash)
@@ -69,6 +69,8 @@ public sealed partial class Store {
 internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary){
     public string Style {get;init;}="马赛克 · 动漫检测";
     public string? TraceHash {get;init;}
+    public string? DetectorNote {get;init;}
+    public int? HintRows {get;init;}
 }
 internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary,bool Precision=true){
     internal string? ExpectedTraceHash {get;init;}
@@ -88,7 +90,10 @@ internal static class AnimeMosaic {
         }
     }
     static readonly SemaphoreSlim Slot=new(1,1);
-    sealed record Report(int Regions,int Frames,int MaskedFrames,string Summary);
+    sealed record Report(int Regions,int Frames,int MaskedFrames,string Summary){
+        public string? DetectorNote {get;init;}
+        public int? HintRows {get;init;}
+    }
     static string Root=>Path.Combine(MediaLibraryPaths.MediaWorkRoot,"单集打码");
     static FileStream Pin(string path,bool allowRename=false){
         MediaEngine.RejectLinks(path);
@@ -246,7 +251,12 @@ internal static class AnimeMosaic {
                 before.Height.ToString(CultureInfo.InvariantCulture),before.NominalFrameRate,before.VideoLength.ToString("R",CultureInfo.InvariantCulture)})
                 info.ArgumentList.Add(arg);
             if(options?.Precision==true)info.ArgumentList.Add("--precision");
-            if(trace!=null){info.ArgumentList.Add("--review-trace");info.ArgumentList.Add(trace.Name);}
+            if(trace!=null){
+                info.ArgumentList.Add("--review-trace");info.ArgumentList.Add(trace.Name);
+                if(previous?.TraceHash is {Length:64} savedHash){
+                    info.ArgumentList.Add("--saved-digest");info.ArgumentList.Add(savedHash);
+                }
+            }
             if(options?.Tiled==true)info.ArgumentList.Add("--enhanced");
             if(options?.Secondary==true){
                 var model=Path.Combine(Path.GetDirectoryName(helper)!,"640m.onnx");
@@ -288,7 +298,7 @@ internal static class AnimeMosaic {
                 if(!process.HasExited)process.WaitForExit(5000);
             }
             token.ThrowIfCancellationRequested();
-            if(report.Regions==0)return new(source,digest,"","",0,report.Summary);
+            if(report.Regions==0)return new(source,digest,"","",0,report.Summary){DetectorNote=report.DetectorNote};
             progress.Report("正在核对画面尺寸、时长和音轨…");
             string resultHash;
             using(var pin=Pin(partial)){
@@ -310,7 +320,8 @@ internal static class AnimeMosaic {
             }
             File.Move(partial,result,false);
             partial=null;
-            return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测",TraceHash=traceHash};
+            return new(source,digest,result,resultHash,report.Regions,report.Summary){Style=options?.Style??"马赛克 · 动漫检测",
+                TraceHash=traceHash,DetectorNote=report.DetectorNote,HintRows=report.HintRows};
         }finally{
             Slot.Release();
             if(partial!=null){
@@ -334,6 +345,26 @@ internal static class AnimeMosaic {
         }
         using var read=Pin(target);
         if(await Hash(read,token).ConfigureAwait(false)!=expected)throw new IOException("写入验证失败，未替换原片。");
+    }
+
+    // An older preview can have perfectly valid hashes. Pin the current index
+    // for this receipt only, denying writes and atomic replacement while we
+    // back up and copy. Recheck after the caller's authorization callback.
+    internal static async Task<string> ApplyCurrentAsync(PostingHold item,AnimeMosaicResult result,
+        CancellationToken token,Action beforeReplace){
+        token.ThrowIfCancellationRequested();
+        var path=IndexPath(item);
+        if(!File.Exists(path))throw new InvalidDataException("本集审阅记录已失效，请重新核对。");
+        using var index=Pin(path);
+        void CheckPreview(){
+            if(SavedPreview(item)!=result)
+                throw new InvalidDataException("本集待审副本已更新，未换片。请重新审阅最新副本。");
+        }
+        CheckPreview();
+        return await ApplyAsync(result,token,()=>{
+            beforeReplace();
+            CheckPreview();
+        }).ConfigureAwait(false);
     }
 
     // The backup lives outside the indexed media folders. Stage the replacement on

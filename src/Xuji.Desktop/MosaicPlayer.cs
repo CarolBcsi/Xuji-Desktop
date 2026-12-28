@@ -245,6 +245,7 @@ internal static class MosaicPlayer {
         reason.Margin=new(0,4,0,16);
         markers.Children.Add(reason);
         markers.Children.Add(CreatorVisual.Heading("\uE8B2","逐段检查"));
+        markers.Children.Add(CreatorVisual.Text(MosaicTimeIndex.Describe(copy)));
         var summary=new StackPanel();
         var segmentHost=new ContentControl{Content=summary,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         markers.Children.Add(segmentHost);
