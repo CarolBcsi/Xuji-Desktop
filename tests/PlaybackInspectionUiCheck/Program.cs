@@ -29,6 +29,11 @@ static class Program {
         var grid=Get<DataGrid>("Inspections");
         var note=Get<TextBlock>("InspectionDetail");
         Check(grid.Items.Count==0&&note.Text.Contains("尚未"),"无记录不假定已检测");
+        string guide=Get<TextBlock>("InspectionGuide").Text;
+        Check(guide.Contains($"每 {ProgrammeAd.Step} 秒")&&guide.Contains("漏检")&&guide.Contains("简繁未知不等于无字幕")&&
+            guide.Contains("只跳过当前候选")&&guide.Contains("其他源"),"明确本机抽检范围和换源条件");
+        Check(grid.Columns.Select(c=>c.Header as string).Intersect(new[]{"字幕","广告检查","当前线路"}).Count()==3,
+            "分列显示字幕、抽帧结论和当前线路状态");
         var ad=new ProgrammeAdReport(ProgrammeAdState.Detected,"占位",450,[new(149,"博彩","广告")],TimeSpan.Zero){Caption="简中"};
         var source=Store.FlowId("MX动漫");
         const string title="你好，我是受心上人所托来做恋爱药的魔女。";
@@ -61,6 +66,38 @@ static class Program {
         Check(grid.Items.Count==0,"解除后当前状态同步");
         filter.SelectedIndex=1;
         Check(grid.Items.Count==1&&note.Text.Contains("未屏蔽"),"解除屏蔽保留旧检测结果");
+        var clear=ad with{State=ProgrammeAdState.NoEvidence,Hits=[]};
+        const string line="子源 星空 · 备用线";
+        db.RecordInspection("AniCh",line,"星河旅行",2,new string('4',64),clear with{Caption="非中文"});
+        db.RecordInspection("AniCh",line,"星河旅行",3,new string('5',64),clear with{Caption="无字幕"});
+        db.RecordInspection("AniCh",line,"星河旅行",4,new string('6',64),clear with{Caption="简繁"});
+        db.RecordInspection("AniCh",line,"星河旅行",5,new string('7',64),clear with{Caption="繁中"});
+        db.RecordInspection("AniCh",line,"星河旅行",6,new string('8',64),
+            clear with{State=ProgrammeAdState.Unknown,Samples=0,Caption="未知"});
+        Get<Button>("InspectionRefresh").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        filter.SelectedIndex=0;
+        Check(grid.Items.Count==8&&note.Text.Contains("第 6 话")&&note.Text.Contains("查验不完整"),"刷新后最新检查在前，未完成不当作未检出");
+        filter.SelectedIndex=5;
+        Check(grid.Items.Count==1&&note.Text.Contains("非中文")&&note.Text.Contains("抽检未见广告")&&
+            note.Text.Contains("未屏蔽")&&note.Text.Contains("其他可用来源"),"非中文提示换源，未误判广告或屏蔽线路");
+        filter.SelectedIndex=6;
+        Check(grid.Items.Count==1&&note.Text.Contains("无字幕")&&note.Text.Contains("第 3 话"),"明确无字幕与非中文单独筛选");
+        filter.SelectedIndex=7;
+        Check(grid.Items.Count==2&&note.Text.Contains("简繁未知")&&!note.Text.Contains("本候选不作原片"),
+            "简繁未知不能推断当前片源没有中文字幕");
+        filter.SelectedIndex=8;
+        Check(grid.Items.Count==2&&note.Text.Contains("第 4 话"),"简中与简繁双字同组");
+        filter.SelectedIndex=9;
+        Check(grid.Items.Count==2&&note.Text.Contains("第 5 话"),"繁中可独立查看");
+        filter.SelectedIndex=3;
+        Check(grid.Items.Count==5,"广告未检出与字幕合格是两个独立结果");
+        query.Text="非中文";
+        Check(grid.Items.Count==1&&note.Text.Contains("第 2 话"),"字幕关键字可叠加广告筛选");
+        query.Clear();filter.SelectedIndex=4;
+        Check(grid.Items.Count==0,"换源、未知、未完成均不新增屏蔽");
+        var watch=new BangumiWatchPanel();
+        Check(Tree(watch).OfType<Button>().Single(b=>b.Name=="WatchInspections") is {Content:"广告与字幕检查…",IsEnabled:true},
+            "我的追番可直接进入实片检查，无需先选番或登录");
         w.Close();app.Shutdown();
     }
 }

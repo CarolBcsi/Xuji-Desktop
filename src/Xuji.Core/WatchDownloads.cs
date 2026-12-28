@@ -73,8 +73,9 @@ public sealed partial class Store {
         PlaybackLineBlocklist.Listed(saved.Gap.Site,saved.Line)||
         !string.IsNullOrEmpty(saved.AdLine)&&PlaybackLineBlocklist.Listed(saved.Gap.Site,saved.AdLine);
     EditionMark VerifiedCaption(WatchReceipt saved){
-        if(ProgrammeAdGuard.NoSubtitles(saved.InspectedCaption))return new("冲突",false,"实片无字幕");
+        if(ProgrammeAdGuard.NoSubtitles(saved.InspectedCaption))return new("冲突",false,ProgrammeAdGuard.SubtitleProblem(saved.InspectedCaption));
         var inspected=ProgrammeAdGuard.ScreenCaption(saved.Digest)??saved.InspectedCaption;
+        if(ProgrammeAdGuard.NoSubtitles(inspected))return new("冲突",false,ProgrammeAdGuard.SubtitleProblem(inspected));
         return inspected is "简中" or "繁中" or "简繁"?new(inspected,false,"实片字幕"):PlaybackMark(saved.Route,saved.Line);
     }
     bool WatchGapOpen(DiscoveryEpisode gap)=>ReadWatch(gap.Id,gap.Season,gap.Episode) is {RepairOf:null} saved&&saved.Gap==gap&&
@@ -516,7 +517,7 @@ public sealed partial class Store {
             string line="";
             // Retain the checked handle through the move or upgrade handoff.
             // A deferred traditional fallback is opened and verified again.
-            async Task<(FileStream Pin,MediaInfo Info,string Digest,string Identity,string Caption)> Inspect(string file,string actual){
+            async Task<(FileStream Pin,MediaInfo Info,string Digest,string Identity,string Caption)> Inspect(string file,string actual,PlayMedia? inspectedMedia){
                 Guard();
                 PlaybackLineBlocklist.Check(route.Source,actual);
                 CheckRepairLine(actual);
@@ -549,7 +550,14 @@ public sealed partial class Store {
                     if(sha.Length!=64||!sha.All(char.IsAsciiHexDigit)||await MirrorHash(pin,ct).ConfigureAwait(false)!=sha)
                         throw new InvalidDataException("已下载正片与接收指纹不符，未归档。");
                     var identity=choice.AniCh?.StableAdLine??PlaybackIdentity.Site(actual);
-                    var report=await InspectPlayback(pin,encoder,mediaInfo,sha,route.Source,identity,title,route.Episode,ct,progress).ConfigureAwait(false);
+                    ProgrammeAdReport report;
+                    try{
+                        report=await InspectPlayback(pin,encoder,mediaInfo,sha,route.Source,identity,title,route.Episode,ct,progress).ConfigureAwait(false);
+                    }catch(InvalidDataException error)when(!ct.IsCancellationRequested&&inspectedMedia!=null&&
+                        error.Data["AdReport"] is ProgrammeAdReport {State:ProgrammeAdState.NoEvidence,Caption:"非中文"}){
+                        RememberNonChineseMedia(route,choice.AniCh?.StableAdLine??actual,inspectedMedia,error,DateTimeOffset.UtcNow);
+                        throw;
+                    }
                     Guard();
                     var caption=report.Caption is "简中" or "繁中" or "简繁"?report.Caption:"";
                     var claimed=PlaybackMark(route,actual);
@@ -573,8 +581,8 @@ public sealed partial class Store {
                 PlaybackLineBlocklist.Check(media.Url);
                 PlaybackLineBlocklist.Check(media.Page);
                 if(WatchMediaHeld(media))throw new InvalidDataException("该地址已受限，等待复核。");
-                if(WatchMediaCooling(route,identity,media,DateTimeOffset.UtcNow))
-                    throw new InvalidDataException("该地址此前返回 HTTP 404，稍后重查。");
+                if(WatchMediaCoolingReason(route,identity,media,DateTimeOffset.UtcNow) is {} reason)
+                    throw new InvalidDataException(reason+"，稍后重查。");
                 try{
                     return await DirectMedia.DownloadAsync(media,folder,encoder,ProgressFor(actual),ct,DuringTransfer(actual),transport,programme:true).ConfigureAwait(false);
                 }catch(Exception e)when(!ct.IsCancellationRequested&&MissingWatchMedia(e)){
@@ -627,7 +635,7 @@ public sealed partial class Store {
                     source=await DownloadMedia(media,candidate.Line).ConfigureAwait(false);
                     line=candidate.Line;
                     bool moreLines=pages.Skip(index+1).Any(p=>InspectionRank(PlaybackMark(route,p.Line))<2);
-                    inspected=await Inspect(source,line).ConfigureAwait(false);
+                    inspected=await Inspect(source,line,media).ConfigureAwait(false);
                     if(inspected.Value.Caption=="繁中"&&captions.Defer(choice with{
                         Route=route,Line=line,Media=media,StagedTraditional=(source,inspected.Value.Digest)
                     },moreLines)){
@@ -653,10 +661,10 @@ public sealed partial class Store {
                 if(subtitleSkips>0)reasons.Add($"{subtitleSkips} 条字幕不符");
                 if(blockedSkips>0)reasons.Add($"{blockedSkips} 条在黑名单");
                 if(pausedSkips>0)reasons.Add($"{pausedSkips} 条需复核");
-                if(coolingSkips>0)reasons.Add($"{coolingSkips} 条已知 HTTP 404 地址暂缓");
+                if(coolingSkips>0)reasons.Add($"{coolingSkips} 条媒体地址暂缓");
                 throw new InvalidDataException(reasons.Count==0?"未取得本集可核线路。":string.Join(" · ",reasons));
             }
-            var checkedMedia=inspected??await Inspect(source,line).ConfigureAwait(false);
+            var checkedMedia=inspected??await Inspect(source,line,choice.Media).ConfigureAwait(false);
             using var sourceLock=checkedMedia.Pin;
             if(choice.StagedTraditional is {} expected){
                 if(checkedMedia.Digest!=expected.Digest||checkedMedia.Caption!="繁中")
@@ -683,7 +691,7 @@ public sealed partial class Store {
             if(upgrading!=null){
                 sourceLock.Dispose();
                 await UpgradeWatch(upgrading,saved,source,encoder,Guard,ct).ConfigureAwait(false);
-                progress?.Report(label+$" · 已将本机低清原片升级为 {info.Width}×{info.Height}。");
+                progress?.Report(label+$" · 已换用符合要求的原片 {info.Width}×{info.Height}。");
             }else Atomic(()=>{
                 Guard();
                 PlaybackLineBlocklist.Check(route.Source,line);
@@ -721,6 +729,8 @@ public sealed partial class Store {
         if(ReceiptLineBlocked(saved))throw new InvalidDataException(PlaybackLineBlocklist.Rejected);
         var verifiedSize=await LocalProgrammeQuality.ProbeAsync(saved.Source,encoder,ct).ConfigureAwait(false);
         ProgrammeQuality.Require(verifiedSize.Width,verifiedSize.Height);
+        if(ProgrammeAdGuard.NoSubtitles(saved.InspectedCaption)||ProgrammeAdGuard.NoSubtitles(InspectedLanguage(saved,verifiedSize)))
+            throw new InvalidDataException("原片缺少中文字幕，暂缓本集，未交给出片。");
         if(repair!=null||saved.RepairOf!=null)return label+" · 已保存补档原片，原稿仍在平台，未重复投稿。";
         if(localGuard!=null)return label+" · 已保存补档原片，未启动出片和上传。";
         var current=ShelfShow(route.Show,route.Season);

@@ -126,8 +126,8 @@ public sealed partial class Store {
                     PlaybackLineBlocklist.CheckCapture(page,media);
                     Guard();
                     if(WatchMediaHeld(media))continue;
-                    if(WatchMediaCooling(route,line,media,DateTimeOffset.UtcNow)){
-                        progress?.Report(label+" · "+line+" · 该地址此前返回 HTTP 404，继续其他地址");
+                    if(WatchMediaCoolingReason(route,line,media,DateTimeOffset.UtcNow) is {} reason){
+                        progress?.Report(label+" · "+line+" · "+reason+"，继续其他地址");
                         continue;
                     }
                     MediaDurationProbe.Failure? failure=null;

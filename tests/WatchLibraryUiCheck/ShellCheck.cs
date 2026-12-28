@@ -110,6 +110,9 @@ static partial class Program {
                     Capture(shell,page+suffix,width);
                     if(index==4&&width==900){
                         var hosts=Children<ComboBox>(sources).Single(c=>c.Name=="WatchHeldHosts");
+                        Check(hosts.Items.Contains("api.xifanacg.com")&&hosts.Items.Contains("www.fsdm03.com"),
+                            "两条受限目录均可选择，不依赖来源排序");
+                        hosts.SelectedItem="api.xifanacg.com";Settle(shell);
                         Check(hosts.SelectedItem is "api.xifanacg.com"&&hosts.ToolTip is string caption&&
                             caption.Contains("稀饭动漫")&&caption.Contains("api.xifanacg.com")&&
                             Children<TextBlock>(hosts).Any(t=>t.Text==caption),"暂停选择显示来源中文名，复核身份仍为原始主机");

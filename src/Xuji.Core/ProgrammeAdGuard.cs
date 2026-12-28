@@ -12,7 +12,8 @@ internal static class ProgrammeAdGuard
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> ScreenCaptions=new(StringComparer.OrdinalIgnoreCase);
     internal static string? ScreenCaption(string? digest)=>digest is {Length:64}&&
         ScreenCaptions.TryGetValue(digest,out var caption)?caption:null;
-    internal static bool NoSubtitles(string? caption)=>caption is "无字幕" or "無字幕" or "无字" or "無字" or "生肉" or "无中文字幕" or "無中文字幕";
+    internal static bool NoSubtitles(string? caption)=>caption is "非中文" or "无字幕" or "無字幕" or "无字" or "無字" or "生肉" or "无中文字幕" or "無中文字幕";
+    internal static string SubtitleProblem(string? caption)=>caption=="非中文"?"实片对白字幕为非中文":"实片无中文字幕";
     static readonly SemaphoreSlim[] Locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     // Offline checks can provide a deterministic reader within their async flow.
@@ -109,10 +110,21 @@ internal static class ProgrammeAdGuard
         if (result.Samples <= 0 || result.Hits.Length > 0 ||
             result.Samples * (double)ProgrammeAd.Step < info.Duration - .6)
             throw Unknown("未完成覆盖整段原片的分时采样");
-        if(NoSubtitles(result.Caption))throw new InvalidDataException("实片已确认无字幕，本集不投稿。");
-        if(injected==null&&result.Caption is "简中" or "繁中" or "简繁"){
+        if(result.CreditObstructionAt!=null){
+            var obstruction=new InvalidDataException("片中署名持续大面积遮挡，跳过当前候选，未屏蔽线路。");
+            obstruction.Data["AdReport"]=result;
+            throw obstruction;
+        }
+        if(injected==null&&(result.Caption is "简中" or "繁中" or "简繁"||NoSubtitles(result.Caption))){
             if(ScreenCaptions.Count>=8192)ScreenCaptions.Clear();
             ScreenCaptions[digest]=result.Caption;
+        }
+        if(NoSubtitles(result.Caption)){
+            // Keep the clean ad verdict and the independent subtitle rejection
+            // together. This rejects one file, never the provider or series.
+            var error=new InvalidDataException(SubtitleProblem(result.Caption)+"，跳过本片源。");
+            error.Data["AdReport"]=result;
+            throw error;
         }
         return result;
     }

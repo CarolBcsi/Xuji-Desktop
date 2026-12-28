@@ -42,7 +42,7 @@ internal readonly record struct ProgrammeAdCache(string Folder, string Fingerpri
     {
         string material = FormattableString.Invariant($"{digest}/{bytes}/{media.Width}/{media.Height}/{media.Duration:0.000}");
         string Key(string version) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(version + "/" + material)));
-        return new(RuntimePaths.Data, Key("ad-v2"), Key("ad-v1"));
+        return new(RuntimePaths.Data, Key("ad-v3"), Key("ad-v2"));
     }
 
     static string Checksum(string key, string result) =>
@@ -59,11 +59,10 @@ internal readonly record struct ProgrammeAdCache(string Folder, string Fingerpri
             using var query = db.CreateCommand();
             query.CommandText = """
                 SELECT result, checksum, fingerprint FROM programme_ad_cache
-                WHERE fingerprint IN ($key,$old) AND length(result) BETWEEN 20 AND 32000 AND length(checksum)=64
-                ORDER BY (fingerprint=$key) DESC LIMIT 1
+                WHERE fingerprint=$key AND length(result) BETWEEN 20 AND 32000 AND length(checksum)=64
+                LIMIT 1
                 """;
             query.Parameters.AddWithValue("$key", Fingerprint);
-            query.Parameters.AddWithValue("$old", Previous);
             using var row = query.ExecuteReader();
             if (!row.Read()) return null;
             var data = row.GetString(0);
@@ -73,14 +72,14 @@ internal readonly record struct ProgrammeAdCache(string Folder, string Fingerpri
             if (report is null || report.State is not (ProgrammeAdState.NoEvidence or ProgrammeAdState.Detected or ProgrammeAdState.Suspected)
                 || report.Samples <= 0 || report.Samples * (double)ProgrammeAd.Step < media.Duration - .6 ||
                 report.Samples > Math.Ceiling(media.Duration / ProgrammeAd.Step) + 1 ||
+                report.CreditObstructionAt is {} t&&(!double.IsFinite(t)||t<0||t>=media.Duration)||
                 report.Hits is not { Length: <= 16 } || (report.State == ProgrammeAdState.NoEvidence) != (report.Hits.Length == 0)
                 || report.State == ProgrammeAdState.Detected && report.ConfirmedHit == null
                 || report.Hits.Any(h => h == null || h.Seconds < 0 || h.Seconds > media.Duration || string.IsNullOrWhiteSpace(h.Kind)
                     || string.IsNullOrWhiteSpace(h.Reason)) || string.IsNullOrWhiteSpace(report.Reason)
-                || report.Caption is not ("简中" or "繁中" or "未知")) return null;
-            // v1 sometimes attributed a positive report to an earlier suspicious
-            // frame. Clean reports have no hit positions and remain reusable.
-            if (key != Fingerprint && report.State != ProgrammeAdState.NoEvidence) return null;
+                || report.Caption is not ("简中" or "繁中" or "简繁" or "非中文" or "无字幕" or "未知")) return null;
+            // v2 did not distinguish foreign dialogue from missing evidence.
+            // Its negative reports cannot qualify an original for a new use.
             return report with { Cached = true, Elapsed = TimeSpan.Zero };
         }
         catch (Exception ex) when (CacheFailure(ex)) { return null; }

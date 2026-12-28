@@ -46,6 +46,60 @@ public sealed partial class Store {
         }
     }
 
+    // Desktop and Worker may observe different in-memory captions. Check the
+    // current detector's digest-bound cache too. Cache misses only suppress
+    // polling. They are never evidence that a replacement is allowed.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string,long> CaptionMisses=new();
+    static string? InspectedLanguage(WatchReceipt receipt,MediaInfo media){
+        if(ProgrammeAdGuard.ScreenCaption(receipt.Digest) is {} current)return current;
+        var report=ProgrammeAdCache.For(receipt.Digest,receipt.Size,media).Get(media);
+        return report is {State:ProgrammeAdState.NoEvidence}?report.Caption:null;
+    }
+    static async Task<bool> ForeignWatchSource(WatchReceipt receipt,string encoder,CancellationToken ct){
+        if(ProgrammeAdGuard.ScreenCaption(receipt.Digest) is {} current)return current=="非中文";
+        if(!File.Exists(Path.Combine(RuntimePaths.Data,"programme-analysis.db")))return false;
+        string key=RuntimePaths.Data+"/"+receipt.Digest;
+        long now=Environment.TickCount64;
+        if(CaptionMisses.TryGetValue(key,out long due)&&now<due)return false;
+        var media=await LocalProgrammeQuality.ProbeAsync(receipt.Source,encoder,ct).ConfigureAwait(false);
+        if(InspectedLanguage(receipt,media)=="非中文")return true;
+        if(CaptionMisses.Count>=8192)CaptionMisses.Clear();
+        CaptionMisses[key]=now+300000;
+        return false;
+    }
+    bool ForeignSourceFree(WatchReceipt saved,ShowRow owner,MediaFolders paths){
+        var route=saved.Route;
+        if(saved.RepairOf!=null||saved.Gap.FirstSeen==default||saved.Gap.FirstSeen>DateTimeOffset.UtcNow||
+           route.Original<=0||PackLine(route.Revision) is not {} map||route.Original!=route.Episode-map.Shift||
+           ReadRepair(route.Show,route.Season,route.Episode)!=null||
+           !WatchRouteAllowed(route,saved.Subject,local:true))return false;
+        string output=MediaLibraryPaths.EpisodePath(paths.Output,ManualName(owner),route.Episode);
+        if(LocalEpisodeRender.Occupied(saved.Source,output))return false;
+        // Reuse the read-only dependency check (including shared paths,
+        // active locks, private edits, retained revisions and multipart files).
+        // An empty archive list deliberately rejects any archived derivative.
+        try{
+            if(TrackingBusy(new(owner,saved.Subject,route.Season,paths,DateTime.UtcNow.Ticks),
+                new(route.Episode,saved.Source,output,saved.Digest,saved,null,null,null,[],"[]")))return false;
+        }catch(Exception ex)when(ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException){
+            return false;
+        }
+        if(MigrationTable("local_intake")){
+            using var query=Cmd("SELECT 1 FROM local_intake WHERE (show_id=$0 AND season=$1 AND episode=$2) OR digest=$3 LIMIT 1",
+                route.Show,route.Season,route.Episode,saved.Digest);
+            if(query.ExecuteScalar()!=null)return false;
+        }
+        if(MigrationTable("render_jobs")){
+            using var query=Cmd("SELECT 1 FROM render_jobs WHERE source_hash=$0 OR tail_hash=$0 LIMIT 1",saved.Digest);
+            if(query.ExecuteScalar()!=null)return false;
+        }
+        if(long.TryParse(owner.Season,out long collection)&&MigrationTable("native_posts")){
+            using var query=Cmd("SELECT 1 FROM native_posts WHERE season=$0 AND ep=$1 LIMIT 1",collection,route.Episode);
+            if(query.ExecuteScalar()!=null)return false;
+        }
+        return true;
+    }
+
     // Only upgrade a file the app received, before it has been consumed by a
     // render or intake job. A user's unrelated file is never a replacement target.
     async Task<bool> NeedsWatchUpgrade(WatchReceipt saved,CancellationToken ct)=>
@@ -65,7 +119,14 @@ public sealed partial class Store {
                 var media=await LocalProgrammeQuality.ProbeAsync(saved.Source,encoder,ct).ConfigureAwait(false);
                 w=media.Width;h=media.Height;
             }
-            if(ProgrammeQuality.MeetsMinimum(w,h))return WatchChange.None;
+            if(ProgrammeQuality.MeetsMinimum(w,h)){
+                if(!await ForeignWatchSource(saved,encoder,ct).ConfigureAwait(false)||!ForeignSourceFree(saved,owner,paths))
+                    return WatchChange.None;
+                // Even readers that allow renames must finish before we try
+                // replacing their source. Repeated before the final hash.
+                using var exclusive=new FileStream(CheckedShelfFile(saved.Source),FileMode.Open,FileAccess.Read,FileShare.None);
+                if(!SingleLocalMedia(exclusive)||exclusive.Length!=saved.Size)return WatchChange.None;
+            }
         }else return CanRecoverWatch(saved,owner,paths,ct)?WatchChange.Recover:WatchChange.None;
         if(LocalEpisodeRender.Occupied(saved.Source,MediaLibraryPaths.EpisodePath(paths.Output,name,r.Episode)))return WatchChange.None;
         using var cmd=Cmd("SELECT 1 FROM watch_play WHERE show=$0 AND season=$1 AND episode=$2 AND intake IS NULL",r.Show,r.Season,r.Episode);
@@ -162,8 +223,17 @@ public sealed partial class Store {
         var oldMedia=await LocalProgrammeQuality.ProbeAsync(dest,encoder,ct,true).ConfigureAwait(false);
         var newMedia=await LocalProgrammeQuality.ProbeAsync(staged,encoder,ct,true).ConfigureAwait(false);
         ProgrammeQuality.Require(newMedia.Width,newMedia.Height);
-        if(ProgrammeQuality.MeetsMinimum(oldMedia.Width,oldMedia.Height)||Math.Abs(newMedia.Duration-oldMedia.Duration)>8)
+        bool foreign=InspectedLanguage(prior,oldMedia)=="非中文";
+        if(!foreign&&ProgrammeQuality.MeetsMinimum(oldMedia.Width,oldMedia.Height)||
+           !double.IsFinite(oldMedia.Duration)||!double.IsFinite(newMedia.Duration)||Math.Abs(newMedia.Duration-oldMedia.Duration)>8)
             throw new InvalidDataException("原片已经合格或新旧片长不一致，未替换。");
+        using var candidate=new FileStream(CheckedShelfFile(staged),FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(!SingleLocalMedia(original)||!SingleLocalMedia(candidate)||candidate.Length!=next.Size||
+            await MirrorHash(candidate,ct).ConfigureAwait(false)!=next.Digest)
+            throw new InvalidDataException("原片或候选片源的指纹、链接已变化，未替换。");
+        if(foreign&&(next.Digest==prior.Digest||next.InspectedCaption is not ("简中" or "简繁" or "繁中")||
+            InspectedLanguage(next,newMedia)!=next.InspectedCaption))
+            throw new InvalidDataException("候选片源未核实中文字幕，保留原片，继续换源。");
         string old=staged+"."+Guid.NewGuid().ToString("N")+".previous";
         bool moved=false;
         try{
@@ -177,12 +247,20 @@ public sealed partial class Store {
                 if(MediaLibraryPaths.EpisodePath(paths.Download,name,route.Episode)!=dest||
                    LocalEpisodeRender.Occupied(dest,MediaLibraryPaths.EpisodePath(paths.Output,name,route.Episode)))
                     throw new InvalidOperationException("目录变化或已有成片，保留原片。");
+                if(foreign&&(!ForeignSourceFree(prior,owner,paths)||!WatchRouteAllowed(route,next.Subject,local:true)||
+                    ReceiptLineBlocked(next)||!CurrentEdition(route.Show,route.Season).Accepts(VerifiedCaption(next))))
+                    throw new InvalidOperationException("原片已有引用或线路条件变化，保留原片。");
+                VerifyTrackingPin(original,new(dest,prior.Digest,prior.Size),DateTime.MaxValue.Ticks);
+                VerifyTrackingPin(candidate,new(staged,next.Digest,next.Size),DateTime.MaxValue.Ticks);
                 using var update=Cmd("UPDATE watch_play SET receipt=$0 WHERE show=$1 AND season=$2 AND episode=$3 AND intake IS NULL",
                     JsonSerializer.Serialize(next),route.Show,route.Season,route.Episode);
                 if(update.ExecuteNonQuery()!=1)throw new InvalidOperationException("已有接收任务，保留原片。");
                 Exec("DELETE FROM watch_retry WHERE show=$0 AND season=$1 AND episode=$2",route.Show,route.Season,route.Episode);
-                Event("WATCH_UPGRADE",$"{route.Title} 第 {route.Episode} 话 · {oldMedia.Width}×{oldMedia.Height} → {newMedia.Width}×{newMedia.Height} · {next.Line}");
+                string reason=foreign?$"非中文 → {next.InspectedCaption}":$"{oldMedia.Width}×{oldMedia.Height} → {newMedia.Width}×{newMedia.Height}";
+                Event("WATCH_UPGRADE",$"{route.Title} 第 {route.Episode} 话 · {reason} · {next.Line}");
                 MediaEngine.RejectLinks(dest);
+                ct.ThrowIfCancellationRequested();
+                candidate.Dispose();
                 File.Replace(staged,dest,old,true);
                 moved=true;
                 return true;

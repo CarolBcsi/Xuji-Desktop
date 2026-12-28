@@ -42,22 +42,24 @@ public sealed partial class Store {
 
     internal void RecordInspection(string site,string line,string title,int episode,string digest,ProgrammeAdReport report){
         var marker=PlaybackIdentity.Site(line);
-        string safeTitle=PlaybackIdentity.Safe(title,"未命名作品",148);
+        string safeTitle=PlaybackIdentity.DisplayTitle(title);
         var hit=report.State==ProgrammeAdState.Detected?report.ConfirmedHit:
             report.Hits.FirstOrDefault(h=>h!=null&&double.IsFinite(h.Seconds)&&h.Seconds>=0);
         bool confirmed=report.State==ProgrammeAdState.Detected&&hit!=null;
         bool added=confirmed&&PlaybackLineBlocklist.BlockDetected(site,marker,report);
         string status=report.State switch{
             ProgrammeAdState.Detected when confirmed=>"检测到广告",
+            ProgrammeAdState.NoEvidence when report.CreditObstructionAt!=null=>"署名大面积遮挡，已跳过",
             ProgrammeAdState.NoEvidence when report.Samples>0&&report.Hits.Length==0=>"抽检未见广告",
             ProgrammeAdState.Suspected=>"疑似广告，已跳过",
             _=>"查验不完整，已跳过"
         };
-        string caption=report.Caption is "简中" or "繁中" or "简繁"?report.Caption:"未判定";
+        string caption=report.Caption is "简中" or "繁中" or "简繁" or "非中文"?report.Caption:
+            ProgrammeAdGuard.NoSubtitles(report.Caption)?"无字幕":"未判定";
         InitPlaybackInspections();
         Exec("""
             INSERT OR REPLACE INTO playback_inspection VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9)
-            """,site,marker,digest,safeTitle,episode,caption,status,report.Samples,hit?.Seconds??-1,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            """,site,marker,digest,safeTitle,episode,caption,status,report.Samples,hit?.Seconds??report.CreditObstructionAt??-1,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         // Keep the full recent window. Busy months must not erase the only
         // explanation for a block. Bound the extra history to the rule capacity.
         Exec("""
@@ -73,6 +75,10 @@ public sealed partial class Store {
             """);
         if(added||report.State!=ProgrammeAdState.NoEvidence)
             Event(added?"WATCH_AD_BLOCKED":"WATCH_AD_SKIPPED",$"{safeTitle} 第 {episode} 话 · {marker} · {status}"+(added?"，已加入线路黑名单":""));
+        else if(report.CreditObstructionAt!=null)
+            Event("WATCH_CREDIT_SKIPPED",$"{safeTitle} 第 {episode} 话 · {marker} · {status}，未屏蔽线路。");
+        else if(ProgrammeAdGuard.NoSubtitles(caption))
+            Event("WATCH_CAPTION_SKIPPED",$"{safeTitle} 第 {episode} 话 · {marker} · {ProgrammeAdGuard.SubtitleProblem(caption)}，已跳过本片源。");
     }
 
     internal async Task<ProgrammeAdReport> InspectPlayback(FileStream pin,string encoder,MediaInfo info,string digest,

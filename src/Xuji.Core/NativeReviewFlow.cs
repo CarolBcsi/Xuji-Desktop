@@ -487,12 +487,14 @@ public sealed partial class Store {
             prior.Bvid!=current.Bvid||prior.Attempt!=current.Attempt||prior.Action!=current.Action||
             prior.RestartAid!=current.RestartAid||prior.Split!=current.Split||prior.Passed!=current.Passed)
             throw new InvalidDataException("回执或审核状态已变化，未关联新成片。");
+        var observedCaption=ProgrammeAdGuard.ScreenCaption(sourceDigest);
+        if(ProgrammeAdGuard.NoSubtitles(caption)||ProgrammeAdGuard.NoSubtitles(observedCaption))
+            throw new InvalidDataException("明确没有中文字幕的正片不能关联投稿。");
         if(current.Output.Length!=0||current.Digest.Length!=0){
             if(current.Output==file.Output&&current.Digest==file.Sha256)return true;
             throw new InvalidDataException("本集已登记其他成片，保留原有凭据。");
         }
-        if(ProgrammeAdGuard.NoSubtitles(caption))throw new InvalidDataException("明确无字幕的正片不能关联投稿。");
-        caption=ProgrammeAdGuard.ScreenCaption(sourceDigest)??caption;
+        caption=observedCaption??caption;
         if(stagedOutput!=null)ArchiveRevisionBoundary(current,file,stagedOutput,recipe==null);
         if(recipe!=null)RememberRevisionRender(current,post,file,recipe);
         WriteReview(current with{Output=file.Output,Digest=file.Sha256,OutputCaption=caption is "简中" or "繁中" or "简繁"?caption:null,

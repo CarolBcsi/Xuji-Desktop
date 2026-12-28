@@ -155,7 +155,9 @@ internal sealed class CustomizationWindow:Window {
             Line(CreatorVisual.Text("方案名  "),customName,save,delete),
             CreatorVisual.Text("可以先存多套方案。设为默认会同步主窗和投稿偏好。已移出、正在上传和待核稿件不会被重新加入。"),
             status);
-        Group("追番、来源与出片",Line(Link("library","追番与投稿模式"),Link("sources","来源顺序与屏蔽线路"),
+        var inspections=Command("Custom_inspections","广告与字幕检查",()=>PlaybackInspectionWindow.ShowLatest(this));
+        inspections.ToolTip=PlaybackInspectionWindow.Guide;
+        Group("追番、来源与出片",Line(Link("library","追番与投稿模式"),inspections,Link("sources","来源顺序与屏蔽线路"),
             Link("剪辑与投稿工具","剪辑与素材"),Link("环境与路径","目录与工具"),Link("storage","空间管理")));
         Group("工作台",Line(Link("style","外观、启动页与常用页面"),Link("运行记录","运行记录")));
         savedList.SelectionChanged+=(_,_)=>Load();

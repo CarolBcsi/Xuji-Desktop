@@ -17,6 +17,16 @@ internal static class PlaybackIdentity {
     }
     static readonly Regex Language=new(@"(?:简体中文|簡體中文|繁體中文|繁体中文|简繁|簡繁|简中|簡中|繁中|简体|簡體|繁体|繁體|中文字幕|字幕|中字|\b(?:chs|cht|zh-hans|zh-hant|hls|mp4|m3u8|dash|flv)\b)",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+    // A final full-width question mark is common in show titles. Only allow
+    // this punctuation at the end of an otherwise safe Chinese title.
+    internal static string DisplayTitle(string? title){
+        const string fallback="未命名作品";
+        if(title is {Length:>1 and <=148}&&title.EndsWith('？')&&title.Any(c=>c is >= '一' and <= '鿿')){
+            var stem=Safe(title[..^1],"",147);
+            if(stem.Length!=0)return stem+"？";
+        }
+        return Safe(title,fallback,148);
+    }
     static string Label(string? value){
         var label=Language.Replace(Safe(value,""),"").Trim(' ','·','-','_','|','[',']','(',')','【','】');
         return Regex.IsMatch(label,@"^(?:(?:原站|默认|默認|自动|自動|高清|超清|备用|備用|线路|線路|播放|源|视频|視頻|正片|中字|无名|標清|标清|1080[Pp]|720[Pp]|4[Kk])|[\d\p{P}\p{Z}])*$",

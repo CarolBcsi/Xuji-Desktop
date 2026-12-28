@@ -73,6 +73,15 @@ internal static partial class Program
     {
         var nowhere = ProgrammeAd.Confidence.None;
         var clear = ProgrammeAd.Confidence.Clear;
+        Require(ProgrammeAd.Classify(ProgrammeAd.Simplify("Casino Deposit Bonus Sign Up Now")).Level==clear,
+            "英文博彩奖励和明确推广邀约共同命中");
+        Require(ProgrammeAd.Classify(ProgrammeAd.Simplify("Warning! Casino Deposit Bonus Sign Up Now")).Level==nowhere&&
+            ProgrammeAd.Classify(ProgrammeAd.Simplify("We meet near the casino tonight")).Level==nowhere,
+            "普通英语对白和风险提示不能作为推广");
+        Require(PlaybackIdentity.DisplayTitle("今天会下雨吗？")=="今天会下雨吗？"&&
+            PlaybackIdentity.DisplayTitle("节目？token=123")=="未命名作品"&&
+            PlaybackIdentity.DisplayTitle("节目 https://example.invalid？")=="未命名作品",
+            "保留中文作品名末尾问号，隐藏链接和令牌");
         string[] acceptable = [ "我昨晚在赌场赢了很多钱", "我在澳门赌场注册了", "不要相信网络博彩注册送现金",
             "反诈提醒：切勿扫码下载领取红包", "赌博有害健康", "字幕組 WWW.TEST.INVALID",
             "大家都知道赌博有风险", "下一集进入澳门新葡京", "为了上学注册一个新账号", "广告之后马上回来",
@@ -85,10 +94,28 @@ internal static partial class Program
         Require(unrelated.Level == nowhere, "画面角落与底部或另一侧不串联成证据");
         var weak = ProgrammeAd.Classify(ProgrammeAd.Simplify("新葡京会员专区"));
         Require(ProgrammeAd.Summarize([weak, weak], default).State == ProgrammeAdState.Suspected, "重复弱线索仅标可疑");
-        var link = ProgrammeAd.Classify(ProgrammeAd.Simplify("TEST.INVALID 扫码下载"));
+        foreach(string credit in new[]{"TEST.INVALID 扫码下载","星空字幕组 扫码下载 WWW.TEST.INVALID",
+            "压制：小明","翻译组 注册领取福利","新用户注册送 TEST.INVALID","字幕組 製作 由小明壓製"}){
+            var ordinary=ProgrammeAd.Classify(ProgrammeAd.Simplify(credit));
+            Require(ProgrammeAd.Summarize([ordinary,ordinary],default).State==ProgrammeAdState.NoEvidence,
+                "普通署名或无博彩证据不误封 "+credit);
+        }
+        var small=ProgrammeAd.Measure([new("星空字幕组",30,30,220,59)]);
+        var large=ProgrammeAd.Measure([new("压制：星空字幕组",120,200,840,300)]);
+        var sequence=Enumerable.Repeat(small,200).ToArray();
+        Require(!small.LargeCredit&&large.LargeCredit&&ProgrammeAd.Summarize(sequence,default).CreditObstructionAt==null,
+            "角落小署名贯穿全片也放行");
+        sequence[0]=sequence[1]=sequence[2]=sequence[99]=sequence[100]=large;
+        Require(ProgrammeAd.Summarize(sequence,default).CreditObstructionAt==null,"片头和短暂大字不判持续遮挡");
+        sequence[101]=large;
+        Require(ProgrammeAd.Summarize(sequence,default) is {CreditObstructionAt:297,State:ProgrammeAdState.NoEvidence,ConfirmedHit:null},
+            "片中持续大署名单列遮挡，不产生广告证据");
+        Require(ProgrammeAd.Measure([new("星空字幕组",20,20,160,40),new("新葡京 注册送彩金",20,55,250,80)]).Level==clear,
+            "普通字幕署名不能掩盖同屏博彩推广");
+        var link = ProgrammeAd.Classify(ProgrammeAd.Simplify("CASINO JOIN NOW"));
         Require(ProgrammeAd.Summarize([link], default).State == ProgrammeAdState.Suspected &&
             ProgrammeAd.Summarize([link, link], default).State == ProgrammeAdState.Detected,
-            "二维码下载邀约与网址需连续画面印证");
+            "博彩邀约需连续画面印证");
         Require(ProgrammeAd.Summarize([link, weak, link], default).State == ProgrammeAdState.Suspected,
             "不连续的邀约线索不能升级为确证");
         var mixed = ProgrammeAd.Summarize([weak, default, weak, promo, default, weak], default);

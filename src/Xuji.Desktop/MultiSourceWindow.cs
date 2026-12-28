@@ -461,7 +461,7 @@ public sealed class SourceWorkspace:UserControl {
                 editor.ShowDialog();
                 if(editor.Saved){Reload(db,(order.SelectedItem as SourceProvider)?.Id,false);status.Text=PlaybackLineBlocklist.Notice;}
             },"EditPlaybackLines")),
-            Note("最低 1080p，简中或简繁优先，繁中候补。网络、验证或限频受限到期复核，确认广告才屏蔽对应线路。"),
+            Note("最低 1080p，简中或简繁优先，繁中候补。「线路检测」可查广告和字幕。网络受限到期复查，确认广告只屏蔽对应线路。"),
             Line(Act("只调整顺序，番薯优先",db=>{
                 var changed=db.ApplyPreferredSourceOrder();
                 Reload(db,"FSDM");

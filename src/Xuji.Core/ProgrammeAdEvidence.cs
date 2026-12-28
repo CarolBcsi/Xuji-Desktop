@@ -6,7 +6,7 @@ namespace Xuji.Core;
 internal static partial class ProgrammeAd
 {
     internal enum Confidence { None, Possible, Likely, Clear }
-    internal readonly record struct Feature(Confidence Level, string Reason, int Zone = 0);
+    internal readonly record struct Feature(Confidence Level, string Reason, int Zone = 0, bool LargeCredit=false);
 
     // Marketing words, websites, a mention of gambling, or a fansub tag on their
     // own are not an advertisement. Require independent cues within a single
@@ -35,12 +35,13 @@ internal static partial class ProgrammeAd
     internal static Feature Classify(string t)
     {
         if (t.Length < 4 || Has(t, "反诈", "戒赌", "禁止赌博", "切勿", "远离赌博", "警惕", "谨防",
-            "不要相信", "不要点击", "请勿", "拒绝赌博", "防范诈骗", "骗局", "举报赌博", "字幕组", "字幕制作"))
+            "不要相信", "不要点击", "请勿", "拒绝赌博", "防范诈骗", "骗局", "举报赌博"))
             return default;
-        bool brand = Has(t, "新葡京", "澳门葡京", "威尼斯人", "金沙娱乐城", "开元棋牌", "真人荷官", "博彩平台", "在线赌场", "网络赌场",
+        bool brand = Has(t, "新葡京", "新葡萄京", "澳门新普京", "澳门葡京", "威尼斯人", "金沙娱乐城", "开元棋牌", "真人荷官", "博彩平台", "在线赌场", "网络赌场",
             "体育博彩", "体育投注", "百家乐", "彩票投注平台", "棋牌娱乐", "澳门赌场", "电子游艺", "真人娱乐", "澳门永利");
         bool wager = brand || Has(t, "博彩", "下注", "投注", "赌场", "六合彩", "赌球", "赌注", "娱乐城", "购彩",
-            "买球", "彩票", "棋牌", "CASINO", "SPORTSBET");
+            "买球", "彩票", "棋牌", "CASINO", "SPORTSBET", "FREEBET", "FREESPINS", "真人视讯", "赌城");
+        if(!wager)return default;
         bool offer = Has(t, "注册送", "注册即送", "首充", "首存", "首冲", "首储", "开户送", "充值送", "送彩金",
             "彩金", "返水", "投注返", "存款送", "充值返", "赠送体验金", "免费送", "新人红包", "新用户福利",
             "限时优惠", "注册领取", "免费领取", "领红包", "送现金", "独家优惠", "免费试玩") || NumberOffer.IsMatch(t);
@@ -48,18 +49,27 @@ internal static partial class ProgrammeAd
             "立即下载", "下载APP", "扫码领取", "扫码加", "扫码进入", "立即领取", "邀请码", "官方网址",
             "官方网站", "官方入口", "点击进入", "立即开户", "在线投注", "广告招商", "招募代理", "领取福利");
         bool site = Web.IsMatch(t);
+        // Require both a targeted promotion and a call to action, or a
+        // gambling term next to a specific sign-up incentive. Do not treat
+        // ordinary English lines or end credits as promotions.
+        if (Has(t,"DONOT","DON'T","NEVERCLICK","SCAM","FRAUD","WARNING","AVOIDGAMBLING",
+            "GAMBLINGHELP","RESPONSIBLEGAMBLING","STOPGAMBLING","GAMBLINGADDICTION")) return default;
+        bool incentive=Has(t,"DEPOSITBONUS","SIGNUPBONUS","WELCOMEBONUS","FREEBET","FREESPINS","BONUSCODE");
+        bool join=Has(t,"SIGNUPNOW","REGISTERNOW","BETNOW","CLAIMYOURBONUS","PLAYNOW","JOINNOW");
+        if (incentive && (join || site))
+            return new(Confidence.Clear,"同一区域出现投注奖励和推广入口");
+        if (join || incentive)
+            return new(Confidence.Likely,"投注奖励或邀请与博彩字样或网址相邻");
         if (!site && Has(t, "我在", "我们去", "听说", "你说", "我说", "你知道", "被骗", "上当", "不要去", "你去过", "怎么会"))
             return default;
-        if (wager && (offer || site || invite) || brand && Has(t, "官网", "注册即", "二维码"))
+        if (offer || invite || site && !IsCredit(t) || brand && Has(t, "官网", "注册即", "二维码"))
             return new(Confidence.Clear, "同一区域出现博彩推广和网址、邀约或奖励");
-        if (offer && (site || invite))
-            return new(Confidence.Clear, "同一区域出现奖励信息和推广入口");
-        if (site && invite)
-            return new(Confidence.Likely, "推广网址与注册、下载或招揽提示相邻");
         if (brand && Has(t, "会员专区", "线上游戏", "迎新活动", "在线代理", "娱乐热线", "专属福利"))
             return new(Confidence.Possible, "画面疑似娱乐场推广，缺少明确邀请或奖励信息");
         return default;
     }
+
+    static bool IsCredit(string t)=>Has(t,"字幕组","字幕制作","压制组","压制发布","压制制作","压制人员","压制：","压制:","翻译组","ENCODEDBY","FANSUB");
 
     static int Zone(ProgrammeAdLine line) =>
         Math.Clamp((int)((line.Left + line.Right) * 1.5 / Width), 0, 2)
@@ -81,12 +91,16 @@ internal static partial class ProgrammeAd
         {
             var line = lines[i];
             var text = texts[i] = Simplify(line.Text);
+            if (best.Level==Confidence.None && IsCredit(text) && line.Left>=0 && line.Top>=0 &&
+                line.Right<=Width && line.Bottom<=Height && line.Top<Height*.7 && line.Bottom>Height*.3 &&
+                (line.Right-line.Left)*(line.Bottom-line.Top)>=.08*Width*Height)
+                best=new(Confidence.None,"大面积署名",Zone(line),true);
             var mark = Classify(text);
             if (mark.Level > best.Level) best = mark with { Zone = Zone(line) };
             if (best.Level == Confidence.Clear) return best;
             for (int j = Math.Max(0, i - 5); j < i; j++)
             {
-                if (!Adjacent(lines[j], line)) continue;
+                if (!Adjacent(lines[j], line)||IsCredit(text)||IsCredit(texts[j])) continue;
                 mark = Classify(texts[j] + text);
                 if (mark.Level > best.Level) best = mark with { Zone = Zone(line) };
                 if (best.Level == Confidence.Clear) return best;
@@ -98,18 +112,31 @@ internal static partial class ProgrammeAd
     // Never persist OCR text. Only distinct, changing, lower-centre subtitle rows
     // contribute to language choice. A fixed centre watermark repeated throughout
     // a programme, a corner logo or the text of an ad cannot vote each frame.
-    internal sealed class Captions
+    internal sealed class Captions(double duration = 0)
     {
         readonly List<(double Time, string Text)> candidates = [];
         readonly Dictionary<string, int> counts = new(StringComparer.Ordinal);
+        readonly ProgrammeSubtitleEvidence evidence = new(duration);
 
         internal void Read(double seconds, ProgrammeAdLine[] lines)
         {
             foreach (var line in lines)
             {
-                if (line.Top < Height * .68 || line.Bottom > Height * .998 ||
-                    line.Bottom - line.Top > Height * .14 ||
-                    Math.Abs((line.Left + line.Right) / 2 - Width / 2) > Width * .15) continue;
+                if (!float.IsFinite(line.Top) || !float.IsFinite(line.Bottom) ||
+                    !float.IsFinite(line.Left) || !float.IsFinite(line.Right) ||
+                    line.Left < 0 || line.Right > Width || line.Top < 0 || line.Bottom > Height ||
+                    line.Bottom <= line.Top || line.Right <= line.Left || string.IsNullOrWhiteSpace(line.Text)) continue;
+                bool centred = Math.Abs((line.Left + line.Right) / 2 - Width / 2) <= Width * .15;
+                bool subtitleRow = centred && line.Top >= Height * .68 && line.Bottom <= Height * .998 &&
+                    line.Bottom - line.Top <= Height * .14;
+                // An OCR engine may split a bilingual cue into asymmetric
+                // rows. Chinese text outside the voting area can veto a
+                // foreign-only verdict without establishing a script variant.
+                if (centred || line.Top >= Height * .55)
+                    evidence.ObserveForeign(seconds, line.Text, subtitleRow &&
+                        line.Bottom - line.Top >= 10 && line.Right - line.Left >= 85 &&
+                        !Web.IsMatch(Simplify(line.Text)));
+                if (!subtitleRow) continue;
                 string text = string.Concat(line.Text.Where(c => !char.IsWhiteSpace(c)));
                 if (text.Length is < 2 or > 90 || text.Count(c => c is >= '\u3400' and <= '\u9fff') < 2 ||
                     Web.IsMatch(text.ToUpperInvariant()) || Has(text, "字幕组", "字幕組", "制作组", "製作組", "官方", "翻译组", "翻譯組")) continue;
@@ -120,6 +147,12 @@ internal static partial class ProgrammeAd
                     candidates.Add((seconds, text));
                 }
             }
+        }
+
+        internal string Complete()
+        {
+            Emit(evidence.ObserveChinese);
+            return evidence.Language;
         }
 
         internal void Emit(Action<double, string> observe)

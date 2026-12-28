@@ -27,7 +27,8 @@ public sealed partial class Store {
             return verified.Reason=="实片字幕"||tag.Language=="未知"?verified:tag;
         }
         if(tag.Language!="冲突"&&ProgrammeAdGuard.ScreenCaption(sourceDigest) is {} actual)
-            return new(actual,false,"实片字幕");
+            return ProgrammeAdGuard.NoSubtitles(actual)?new("冲突",false,ProgrammeAdGuard.SubtitleProblem(actual)):
+                new(actual,false,"实片字幕");
         if(tag.Language!="未知")return tag;
         string path=raw.Path+".download.json";
         try{

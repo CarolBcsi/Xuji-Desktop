@@ -163,8 +163,11 @@ public sealed partial class Store {
             !NativeReviews(row.Uid).Contains(row)||!NativePosts(row.Uid).Any(p=>p.Aid==row.Aid&&p.Episode==row.Episode&&p.Collection==row.Collection)||
             row.Input?.Digest!=sourceHash||row.Input.File!=file.Source||
             row.SeriesRound!=null&&!AuthorizedSeriesRevision(row))throw new InvalidDataException("分 P 原片或回执有变化。");
+        var caption=ProgrammeAdGuard.ScreenCaption(sourceHash);
+        if(ProgrammeAdGuard.NoSubtitles(caption))
+            throw new InvalidDataException("明确没有中文字幕的原片不能关联分 P。");
         var saved=row with{Output=file.Output,Digest=file.Sha256,PartList=JsonSerializer.Serialize(parts),
-            SplitCaption=ProgrammeAdGuard.ScreenCaption(sourceHash),
+            SplitCaption=caption,
             Input=new(file.Source!,file.SourceWidth,file.SourceHeight,sourceHash)};
         _=ReviewParts(saved);
         string destination=Path.GetDirectoryName(saved.Output)!;

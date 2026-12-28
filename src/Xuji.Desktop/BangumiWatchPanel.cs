@@ -97,7 +97,12 @@ public sealed partial class BangumiWatchPanel:UserControl {
         count.ToolTip="统计全库开关。只想暂停请关闭下载。关闭追踪会关闭投稿，并清理已核实的自动下载素材。";
         header.Children.Add(filters);
         header.Children.Add(operations);
-        header.Children.Add(Tip("投稿列可选普通或分 P。分 P 每集一稿，稿内分段。自动选源优先简中或简繁，繁中候补。"));
+        var inspections=new Button{Name="WatchInspections",Content="广告与字幕检查…",ToolTip=PlaybackInspectionWindow.Guide,
+            Padding=new Thickness(9,4,9,4),Margin=new(3,1,3,1)};
+        inspections.Click+=(_,_)=>PlaybackInspectionWindow.ShowLatest(Window.GetWindow(this));
+        DockPanel.SetDock(inspections,Dock.Right);
+        header.Children.Add(new DockPanel{Children={inspections,
+            Tip("投稿列可选普通或分 P，每集一稿。选源优先简中或简繁，繁中候补。")}});
         filters.Children.Add(SourceUi.Search(query,"番名或 Bangumi ID"));
         System.Windows.Automation.AutomationProperties.SetName(scope,"筛选追踪、下载、投稿和关联状态");
         filters.Children.Add(scope);scope.Margin=new Thickness(0,0,5,0);

@@ -108,10 +108,16 @@ internal static partial class Program
             var tail = await Scan(motion);
             Require(tail.State == ProgrammeAdState.Detected && tail.Hits.Single().Seconds >= 35,
                 "动态画面末尾 7 秒繁体叠字");
+            ForeignCaptionChecks();
             await GuardChecks(dir, watermarks);
             await VerifyGate(dir, clear, watermarks);
+            await VerifyDialogueOcr(dir);
             Console.WriteLine($"ProgrammeAdCheck PASS {total}");
         }
-        finally { RuntimePaths.TestDirectory = null; Directory.Delete(dir, true); }
+        finally {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            RuntimePaths.TestDirectory = null;
+            Directory.Delete(dir, true);
+        }
     }
 }

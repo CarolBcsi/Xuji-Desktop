@@ -91,6 +91,18 @@ internal static partial class ProgrammeAd
         };
         // The first hit is used for the blacklist and inspection log. A weak
         // earlier overlay must never be reported as the confirmed timestamp.
-        return new(state, reason, frames.Count, confirmed.Concat(suspected).Take(16).ToArray(), elapsed);
+        // A credit is never a gambling hit. Flag only persistent, large text
+        // over the central picture outside opening and ending titles.
+        double? obstruction=null;
+        int margin=(int)Math.Ceiling(Math.Max(120d/Step,frames.Count*.1));
+        for(int i=margin;i+2<frames.Count-margin&&state==ProgrammeAdState.NoEvidence;i++){
+            if(frames[i].LargeCredit&&frames[i+1].LargeCredit&&frames[i+2].LargeCredit&&
+                frames[i].Zone==frames[i+1].Zone&&frames[i].Zone==frames[i+2].Zone){
+                obstruction=i*Step;break;
+            }
+        }
+        return new(state, reason, frames.Count, confirmed.Concat(suspected).Take(16).ToArray(), elapsed){
+            CreditObstructionAt=obstruction
+        };
     }
 }

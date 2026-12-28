@@ -8,6 +8,7 @@ public sealed record ProgrammeAdReport(ProgrammeAdState State, string Reason, in
     ProgrammeAdHit[] Hits, TimeSpan Elapsed, bool Cached = false)
 {
     public string Caption { get; init; } = "未知";
+    public double? CreditObstructionAt { get; init; }
     // Reports can contain both confirmed and suspected intervals. Neither a
     // weak interval nor a timestamp beyond the sampled range can ban a line.
     internal ProgrammeAdHit? ConfirmedHit => State==ProgrammeAdState.Detected&&Samples>0
@@ -88,7 +89,7 @@ internal static partial class ProgrammeAd
             stop.ThrowIfCancellationRequested();
             phase = "画面抽取";
             int expected = (int)Math.Ceiling(media.Duration / Step);
-            var captions = new Captions();
+            var captions = new Captions(media.Duration);
             var hardware = media.Duration >= 120 && media.Width >= 1280 && media.PixelFormat == "yuv420p" &&
                 media.VideoCodec is "h264" or "hevc" or "av1" or "vp9";
             bool Decode(bool gpu)
@@ -156,15 +157,13 @@ internal static partial class ProgrammeAd
                 stop.ThrowIfCancellationRequested();
                 if (!hardware) return Unknown("原片未能完整解码，未完成全片采样");
                 readings.Clear();
-                captions = new Captions();
+                captions = new Captions(media.Duration);
                 if (!Decode(false)) return Unknown("原片未能完整解码，未完成全片采样");
             }
             source.Refresh();
             if (!source.Exists || key.Size != source.Length || key.Modified != source.LastWriteTimeUtc.Ticks)
                 return Unknown("识别期间原片已变化，需要重新检查");
-            var language = new ProgrammeSubtitleEvidence();
-            captions.Emit(language.Observe);
-            var result = Summarize(readings, timer.Elapsed) with { Caption = language.Language };
+            var result = Summarize(readings, timer.Elapsed) with { Caption = captions.Complete() };
             stop.ThrowIfCancellationRequested();
             if (cacheable)
             {

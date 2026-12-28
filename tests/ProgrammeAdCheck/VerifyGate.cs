@@ -51,14 +51,15 @@ internal static partial class Program
         var prev = ProgrammeAdCache.For(new string('D',64),12345,clean.Info);
         var v1 = prev with { Fingerprint = prev.Previous };
         v1.Put(repaired);
-        Require(prev.Get(clean.Info) is { State: ProgrammeAdState.NoEvidence, Cached: true },
-            "旧缓存中无命中时间的干净记录继续复用");
+        Require(prev.Get(clean.Info) == null,"旧版未判断外文字幕，不能用旧阴性报告放行");
         v1.Put(repaired with { State=ProgrammeAdState.Detected, Hits=[new(0,"疑似","旧记录")] });
         Require(prev.Get(clean.Info) == null, "旧版阳性报告不能直接用于新版黑名单时间");
         prev.Put(repaired with { State=ProgrammeAdState.Detected, Hits=[new(0,"疑似推广","弱线索")] });
         Require(prev.Get(clean.Info) == null, "校验和正确但没有任何确证时间的阳性缓存仍须重查");
         prev.Put(repaired with { Samples=1 });
         Require(prev.Get(clean.Info) == null, "未覆盖整段的阴性结果不得复用");
+        prev.Put(repaired with { Caption="非中文" });
+        Require(prev.Get(clean.Info) is {Caption:"非中文",Cached:true},"外文证据可复用，不能按线路中文标签改写");
         prev.Put(repaired with { Caption="繁中" });
         Require(prev.Get(clean.Info) is { Caption:"繁中", Cached:true } &&
             ProgrammeAdCache.For(new string('D',64),12346,clean.Info).Get(clean.Info) == null,
