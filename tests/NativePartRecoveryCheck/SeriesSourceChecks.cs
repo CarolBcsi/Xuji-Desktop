@@ -249,6 +249,36 @@ internal static class SeriesSourceChecks {
                 // Reuse the isolated 12-part render, with all normal save checks.
                 isolated.SavePartRevision(revision,rendered,digest,managed.Parts!);
                 var queued=isolated.ManagedRevision(uid,scope,directory)??throw new Exception(label+" 未进入分 P 队列");
+                var fork=Path.Combine(root,label+"明确不能编辑.db");
+                using(var from=new SqliteConnection("Data Source="+path))
+                using(var to=new SqliteConnection("Data Source="+fork)){
+                    from.Open();to.Open();from.BackupDatabase(to);
+                }
+                using(var copy=new Store(fork)){
+                    var fallback=NativeAutoSlot.Arm(copy,uid,null,true,DateTimeOffset.UtcNow,true);
+                    try{
+                        var pending=copy.ManagedRevision(uid,fallback,directory)!;
+                        var changed=pending.Revision!;
+                        void Take()=>fallback.Take(copy,uid,pending,new(1,"动画","动画"),DateTimeOffset.UtcNow);
+                        await Refuse(()=>{Take();return Task.CompletedTask;},label+" · 未核编辑权不得另投");
+                        fallback.ConfirmEditUnavailable(pending);
+                        Take();
+                        var origin=copy.ReplacementOrigin(changed,copy.Shows().Single(s=>s.Id=="90312"),100,fallback);
+                        var claimNew=new NativePost(uid,72,2,pending.Title,changed.Digest,0,"","传输中",DateTimeOffset.UtcNow);
+                        var outgoing=pending with{ContinuousReview=(fallback,[])};
+                        copy.ClaimPost(claimNew,changed,fallback,outgoing);
+                        check(fallback.IsEditUnavailable(changed)&&fallback.OwnsClaim(outgoing)&&origin?.EditUnavailable==true&&
+                            copy.PreviousForCleanup(uid).Contains(post),label+" · 明确不能编辑后只领取一份换片稿，保留原回执");
+                        copy.RecordPartCids(claimNew,pending.Parts!,old.Select(id=>id+30000).ToArray());
+                        var unknown=copy.AdvancePost(claimNew,"提交待核");
+                        check(copy.ManagedRevisions(uid,fallback,directory).Length==0,label+" · 提交待核不得再领取");
+                        var accepted=copy.AdvancePost(unknown,"已受理",323,"BV0000000323",changed,origin);
+                        fallback.Complete(copy,accepted);
+                        check(copy.NativeReviews(uid).Single(x=>x.Aid==accepted.Aid) is {SeriesRound:{} nextRound}&&
+                            nextRound.SourceHash==digest&&nextRound.Level==0&&nextRound.Base==single&&
+                            copy.NativePosts(uid).Single()==accepted,label+" · 模拟受理后保留换片版本、分段与原档位");
+                    }finally{fallback.Cancel();}
+                }
                 var owner=directory.Videos.Single(v=>v.Aid==post.Aid) with{
                     Reason=locked?lockReason:"退回仅自见 · 涉色情"};
                 await SeriesReeditChecks.Run(isolated,directory,post,queued,
