@@ -130,9 +130,17 @@ public sealed partial class Store {
                 if(row.PendingEdit!=null||!NativeReviews(row.Uid).Contains(row)||
                    !NativePosts(row.Uid).Any(p=>p.Aid==row.Aid&&p.Bvid==row.Bvid&&p.Collection==row.Collection&&
                        p.Title==row.Title&&p.Episode==row.Episode))return false;
+                var stopped=row with{Action=NativeReview.SexualHold,Reason=NativeReview.OwnerSexualHold};
+                // Drop only the unsubmitted revision. The last accepted round
+                // and its original part IDs remain the sole edit target.
+                if(row.SeriesRound is {} round&&row.SingleSplit==null&&row.Edit==null&&
+                   NativePosts(row.Uid).SingleOrDefault(p=>p.Aid==row.Aid) is {} post&&PriorSeriesParts(post,row)!=null)
+                    stopped=stopped with{Attempt=round.Level,Passed=false,PreviouslyPublic=row.HadPublicReceipt,
+                        Output="",Digest="",Input=null,PartList=null,OutputCaption=null,SplitCaption=null,
+                        RestartAid=0,BeforeRestart=null,Split=null,SeriesChoice=false,SeriesToken=null,ManualSource=null};
                 WriteReview(code=="rights_complaint"?row with{Reason="原稿详情已确认权利投诉"}:
                     code=="copyright_restricted"?row with{Reason=NativeReview.OriginalCopyrightRestriction}:
-                    row with{Action=NativeReview.SexualHold,Reason="原稿详情触发涉色情单集停投"});
+                    stopped);
                 return true;
             });
         }

@@ -672,6 +672,18 @@ public sealed partial class NativeCreator {
             }
             if(seriesGate&&item.ContinuousReview!=null)
                 await CheckSeriesBeforeCommit(db,uid,collection,item.Episode,ct);
+            if(item.Revision is {ManualSource:not null,SeriesRound:{} acceptedRound} correctedRow){
+                Guard();
+                if(item.ContinuousReview is not {} correctedRun||!correctedRun.Grant.IsEditUnavailable(correctedRow)||
+                   db.PreviousForCleanup(uid).SingleOrDefault(p=>p.Aid==correctedRow.Aid) is not {} originalPost||
+                   directory.Videos.SingleOrDefault(v=>v.Aid==correctedRow.Aid) is not {} oldVideo||
+                   System.Text.Json.JsonSerializer.Deserialize<long[]>(acceptedRound.Cids) is not {Length:>1} originalIds)
+                    throw new ArchiveRefreshRequiredException(context:"换片原稿或编辑权限待核");
+                progress.Report(new("再次确认原稿仍不能换源，核对全部分 P 编号"));
+                var data=await ReadForArchiveGuard(()=>Get(Member+"/x/vupre/web/archive/view?bvid="+Escape(originalPost.Bvid),ct));
+                if(ReadEditTarget(data,originalPost,correctedRow,oldVideo,out _,out _,seriesSource:originalIds)!=NativeEditOutcome.Unavailable)
+                    throw new ArchiveRefreshRequiredException(context:"原稿编辑权限、分段或审核说明有变化，不提交新稿");
+            }
             Guard();
             if(item.ContinuousReview is {} run&&(!run.Grant.OwnsClaim(item)||!run.Grant.SameScope(db,uid,DateTimeOffset.UtcNow)))
                 throw new InvalidDataException("自动投稿授权已变化，未提交。");

@@ -7,7 +7,7 @@ using Xuji.Core;
 internal static class SeriesReeditChecks {
     // Both HTTP clients terminate here. A new post, deletion or an unknown
     // endpoint is a test failure, even in a scenario that expects refusal.
-    sealed class Fixture(string mode,NativePost post,CreatorQueueItem item,long[] prior,long[] targets)
+    sealed class Fixture(string mode,NativePost post,CreatorQueueItem item,long[] prior,long[] targets,DirectoryVideo? owner)
         :HttpMessageHandler,IProgress<NativeProgress> {
         public int Reads,Nav,Tickets,Writes;
         public bool Registered;
@@ -17,10 +17,11 @@ internal static class SeriesReeditChecks {
         object Archive(){
             bool second=Reads>1;
             long[] ids=mode=="reverse"||mode=="changed"&&second?prior.Reverse().ToArray():prior;
-            string[] reason=item.Revision!.Reason.Split(" · ",2);
+            string[] reason=(owner?.Reason??item.Revision!.Reason).Split(" · ",2);
             return new{
-                archive=new{mid=post.Uid,aid=post.Aid,bvid=post.Bvid,title=post.Title,state=-2,
-                    state_desc=reason[0],reject_reason=mode=="new-restriction"&&second?"禁止重投":reason.ElementAtOrDefault(1)??"",
+                archive=new{mid=post.Uid,aid=post.Aid,bvid=post.Bvid,title=post.Title,state=owner?.State??-2,
+                    state_desc=reason[0],reject_reason=mode=="new-restriction"&&second?
+                        (owner==null?"禁止重投":"涉色情，禁止重投"):reason.ElementAtOrDefault(1)??"",
                     tid=27,tag="星港",copyright=1,cover="https://example.test/cover.jpg",
                     desc="整部原稿",can_edit=mode!="no-edit",season_id=post.Collection,is_auditing=0},
                 replace_check=mode=="missing"?(object)new{can_add_video=true}:
@@ -81,7 +82,7 @@ internal static class SeriesReeditChecks {
     }
 
     internal static async Task Run(Store db,CreatorDirectory directory,NativePost post,CreatorQueueItem item,
-        Func<bool> current,Action<bool,string> check,CancellationToken ct){
+        Func<bool> current,Action<bool,string> check,CancellationToken ct,DirectoryVideo? owner=null){
         var row=item.Revision!;
         var old=db.PriorSeriesParts(post,row)!.Select(p=>p.UploadedCid).ToArray();
         var ids=Enumerable.Range(1,old.Length*2).Select(i=>800000L+i).Except(old).Take(old.Length).ToArray();
@@ -97,12 +98,12 @@ internal static class SeriesReeditChecks {
         Rejected(old,[old[1],..ids.Skip(1)],"新 P1 复用旧 P2");
         Rejected(old,[..ids.SkipLast(1)],"缺失末 P");
         NativeReview? sent=null;
-        var modes=row.ManualSource!=null?
+        var modes=owner!=null?new[]{"missing","denied","reversed-denial","new-restriction","ok"}:row.ManualSource!=null?
             new[]{"reverse","foreign","missing","denied","no-edit","reversed-denial","new-restriction","ok"}:
             new[]{"preupload-406","reverse","foreign","missing","denied","no-edit","reversed-denial","changed",
                 "withdrawn","new-restriction","overlap","conflict","bad-reply","ok"};
         foreach(var mode in modes){
-            using var fixture=new Fixture(mode,post,item,old,ids);
+            using var fixture=new Fixture(mode,post,item,old,ids,owner);
             using var client=new NativeCreator(fixture,fixture){FixtureSchedule=VirtualPreuploadSchedule.Clock};
             typeof(NativeCreator).GetProperty("Account")!.SetValue(client,new NativeIdentity(post.Uid,"隔离测试"));
             typeof(NativeCreator).GetProperty("Directory")!.SetValue(client,directory);

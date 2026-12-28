@@ -122,9 +122,16 @@ public sealed partial class NativeCreator {
             guard();
             var detail=await ReadForArchiveGuard(()=>read(receipt)).ConfigureAwait(false);
             string reason=ArchiveReason(detail.Status,detail.Explanation);
+            // A list placeholder is insufficient proof. For a reviewed replacement
+            // the exact prior owner decision must still cover every original CID.
+            bool reviewed=item.Revision is {ManualSource:{} approval,BeforeRestart:{HeldSeriesSource:true} heldSource,
+                    SeriesRound:{} round} correctedRow&&correctedRow.Aid==old.Aid&&correctedRow.Bvid==old.Bvid&&
+                approval.Matches(correctedRow)&&run.Grant.IsEditUnavailable(correctedRow)&&
+                detail.OwnerConfirmed&&!detail.ReviewPending&&detail.PartCids==round.Cids&&
+                correctedRow.SameHeldReturn(old.State,old.Reason)&&heldSource.MatchesSourceDetail(detail.State,reason);
             if(detail.Uid!=uid||detail.State==0&&detail.Pending||
                old.Aid!=detail.Aid||old.Bvid!=detail.Bvid||old.Title!=detail.Title||old.State!=detail.State||
-               !EquivalentArchiveReason(detail.State,old.Reason,reason))
+               !reviewed&&!EquivalentArchiveReason(detail.State,old.Reason,reason))
                 throw new ArchiveRefreshRequiredException();
         }
         CheckClaim();

@@ -22,6 +22,9 @@ foreach($role in 'Desktop','Worker'){
     dotnet publish "$root/src/Xuji.$role/Xuji.$role.csproj" @flags $references -o $target
     if($LASTEXITCODE -ne 0){throw "$role publish failed"}
 }
+if([version]$Version -ge [version]'0.56.38'){
+    & "$PSScriptRoot/Publish-Mosaic.ps1" -Version $Version -Destination (Join-Path $dest 'tools/mosaic')
+}
 foreach($file in 'initial.db','creator-titles.json','tracking-report.json','LICENSE-QRCoder.txt'){
     Copy-Item -LiteralPath (Join-Path $src $file) -Destination $dest
 }

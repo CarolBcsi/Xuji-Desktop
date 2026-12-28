@@ -50,8 +50,9 @@ public sealed partial class NativeCreator {
            detail.State is not (-2 or -4)||detail.Copyright is not (1 or 2)||
            AmbiguousField(data,"can_edit")||AmbiguousField(data,"reject_reason"))return false;
         var arc=Field(data,"archive");
-        if(new[]{"state_desc","reason","reject_reason","is_edit","can_edit"}
-            .Any(key=>AmbiguousField(arc,key)))return false;
+        if(new[]{"state_desc","reason","reject_reason","audit","is_edit","can_edit"}
+            .Any(key=>AmbiguousField(arc,key))||AmbiguousField(Field(arc,"audit"),"reason")||
+            AmbiguousField(Field(arc,"audit"),"reject_reason"))return false;
         return Field(data,"videos").EnumerateArray().All(part=>
             !new[]{"title","filename","desc"}.Any(key=>AmbiguousField(part,key)));
     }
@@ -60,7 +61,9 @@ public sealed partial class NativeCreator {
             value.GetRawText():"";
         var a=Field(before,"archive");
         var b=Field(after,"archive");
-        return Flag(a,"can_edit")==Flag(b,"can_edit")&&Flag(a,"is_edit")==Flag(b,"is_edit")&&
+        return ArchiveReason(S(a,"state_desc"),ArchiveExplanation(a,before))==
+               ArchiveReason(S(b,"state_desc"),ArchiveExplanation(b,after))&&
+            Flag(a,"can_edit")==Flag(b,"can_edit")&&Flag(a,"is_edit")==Flag(b,"is_edit")&&
             Flag(before,"can_edit")==Flag(after,"can_edit")&&MediaPermission(before)==MediaPermission(after);
     }
     // A null decision means the exact existing media is eligible for an
@@ -78,8 +81,12 @@ public sealed partial class NativeCreator {
         try{detail=ParseOwnArchive(data,post.Uid,post);}
         catch(InvalidDataException){return hold;}
         var reason=ArchiveReason(detail.Status,detail.Explanation);
+        // The directory's generic status can schedule this owner read, but
+        // both reads must independently confirm the held decision and state.
         bool corrected=seriesSource!=null&&review.ManualSource is {} manual&&manual.Matches(review)&&
-            detail.State==-2&&reason==review.Reason&&review.SameHeldReturn(expected.State,expected.Reason);
+            detail.State==manual.HeldState&&review.SameHeldReturn(expected.State,expected.Reason)&&
+            (review.BeforeRestart is {HeldSeriesSource:true} held?held.MatchesSourceDetail(detail.State,reason):
+                detail.State==-2&&reason==review.Reason);
         reasonCode=NativeReview.RightsComplaint(reason)?"rights_complaint":
             NativeReview.SexualReason(reason,review.HadPublicReceipt)&&!corrected?"sexual_hold":
             review.ManualSource!=null&&!corrected?"reason_changed":
@@ -132,7 +139,7 @@ public sealed partial class NativeCreator {
         if(permission==false||ExplicitEditRefusal(detail.Explanation))
             return detail.Copyright==3?hold:NativeEditOutcome.Unavailable;
         // A lock without an explicit editing decision cannot authorize a new AID.
-        if(permission==null&&detail.State==-4)return hold;
+        if(permission==null&&(detail.State==-4||review.ManualSource!=null))return hold;
         reasonCode="metadata_incomplete";
         if(string.IsNullOrWhiteSpace(S(arc,"tag"))||string.IsNullOrWhiteSpace(S(arc,"cover"))||
            Field(arc,"desc").ValueKind!=JsonValueKind.String||

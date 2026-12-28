@@ -81,7 +81,8 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     // Legacy records can describe a fourth submission. They remain evidence,
     // but cannot be selected to create a new upload.
     public bool FinalSubmission=>Action==Final;
-    public bool CanEdit=>PendingEdit==null&&(Action==ReplacedAction?Attempt==-1&&!Passed&&Edit==null&&Aid>0&&RestartAid==Aid&&!PlatformHold(Reason):
+    public bool CanEdit=>PendingEdit==null&&(Action==ReplacedAction?Attempt==-1&&!Passed&&Edit==null&&Aid>0&&RestartAid==Aid&&
+        (!PlatformHold(Reason)||ManualSource is {HeldState:-4} approval&&approval.Matches(this)):
         Action is First or Second or Repair&&!(Restricted&&
         (Replaces?.Kind==NativeTrafficEdit.Linked||Edit is {Phase:not NativeTrafficEdit.Alternate})));
     public bool Restricted=>Passed&&Action is First or Second;
@@ -147,13 +148,34 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     }
     internal static bool NormalReturn(string? reason,bool previouslyPassed=false)=>
         !SexualReason(reason,previouslyPassed)&&!PlatformHold(reason);
-    // The list intentionally omits the owner's detailed rejection. Its exact
-    // placeholder can agree with a known hold, never grant an edit by itself.
-    internal bool SameHeldReturn(int state,string reason)=>state==-2&&
-        (reason==Reason||reason=="退回仅自见 · 稿件中发现问题。"&&
-            (Action==SexualHold||ManualSource!=null&&BeforeRestart?.Action==SexualHold)&&
-            NativeTrafficEdit.ReturnLabel(-2,Reason)&&SexualReason(Reason,HadPublicReceipt)&&
+    // Some older owner reads persisted only this local classification. It
+    // can identify the held episode, never the live reason or edit rights.
+    internal const string OwnerSexualHold="原稿详情触发涉色情单集停投";
+    internal bool HeldSeriesSource=>Action==SexualHold&&SeriesRound!=null;
+    internal bool MayCheckLockedSource=>HeldSeriesSource&&MatchesSourceDetail(-4,Reason);
+    internal bool MatchesSourceDetail(int state,string reason){
+        if(!HeldSeriesSource||!NativeTrafficEdit.ReturnLabel(state,reason)||
+           !SexualReason(reason,HadPublicReceipt)||NativeTrafficEdit.RestrictedReason(reason)||
+           NativeTrafficEdit.StillProcessing(reason)||new[]{"不予","不得","禁止","不可再次","不可重新",
+               "不允许","请勿","需授权","需要授权","提供授权","限制发布","投稿资格"}.Any(reason.Contains))return false;
+        return Reason==OwnerSexualHold||Reason==reason;
+    }
+    // Only a matching list placeholder may stand in for the detailed
+    // rejection during preparation. Editing still needs the owner's detail.
+    internal bool SameHeldReturn(int state,string reason){
+        if(ManualSource is {} grant&&grant.HeldState!=state)return false;
+        var prior=ManualSource==null?this:BeforeRestart;
+        if(prior is {HeldSeriesSource:true}){
+            if(prior.MatchesSourceDetail(state,reason))return true;
+            if(prior.Reason!=OwnerSexualHold&&!prior.MatchesSourceDetail(state,prior.Reason))return false;
+            return state==-2&&reason=="退回仅自见 · 稿件中发现问题。"||
+                   state==-4&&NativeTrafficEdit.ReturnLabel(state,reason)&&
+                   reason.Split(" · ",2,StringSplitOptions.TrimEntries) is [_] or [_,"稿件中发现问题。"];
+        }
+        return state==-2&&(reason==Reason||reason=="退回仅自见 · 稿件中发现问题。"&&
+            Action==SexualHold&&NativeTrafficEdit.ReturnLabel(-2,Reason)&&SexualReason(Reason,HadPublicReceipt)&&
             !PlatformHold(Reason)&&!NativeTrafficEdit.RestrictedReason(Reason));
+    }
     internal static bool NeedsFocusedRecheck(NativePost post,NativeReview? review,DirectoryVideo video)=>
         review is {Action:Final,Passed:false,Attempt:>=2}&&post.Aid==review.Aid&&post.Bvid==review.Bvid&&
         post.Title==review.Title&&post.Collection==review.Collection&&post.Episode==review.Episode&&

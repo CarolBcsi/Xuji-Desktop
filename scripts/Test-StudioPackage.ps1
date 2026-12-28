@@ -15,4 +15,34 @@ foreach($file in 'Xuji.Desktop.exe','Xuji.Desktop.dll','worker/Xuji.Worker.exe',
 foreach($file in 'creator-titles.json','tracking-report.json','LICENSE-QRCoder.txt','coreclr.dll','worker/coreclr.dll'){
     if(!(Test-Path -LiteralPath (Join-Path $folder $file) -PathType Leaf)){throw "Missing $file"}
 }
+# ProductVersion may include the SDK's source revision after the version.
+if([version](($version -split '[+-]',2)[0]) -ge [version]'0.56.38'){
+    $mosaic=Join-Path $folder 'tools/mosaic'
+    $required=@(
+        'Xuji.Mosaic.exe','Xuji.Mosaic.dll','Xuji.Mosaic.deps.json','Xuji.Mosaic.runtimeconfig.json',
+        'coreclr.dll','hostfxr.dll','hostpolicy.dll','DirectML.dll','onnxruntime.dll','Microsoft.ML.OnnxRuntime.dll',
+        'model.onnx','NOTICE.txt',
+        'licenses/Microsoft.AI.DirectML/LICENSE.txt','licenses/Microsoft.AI.DirectML/LICENSE-CODE.txt',
+        'licenses/Microsoft.AI.DirectML/ThirdPartyNotices.txt',
+        'licenses/Microsoft.ML.OnnxRuntime.DirectML/LICENSE','licenses/Microsoft.ML.OnnxRuntime.DirectML/ThirdPartyNotices.txt',
+        'licenses/Microsoft.ML.OnnxRuntime.Managed/LICENSE.txt','licenses/Microsoft.ML.OnnxRuntime.Managed/ThirdPartyNotices.txt',
+        'licenses/System.Numerics.Tensors/LICENSE.TXT','licenses/System.Numerics.Tensors/THIRD-PARTY-NOTICES.TXT'
+    )
+    foreach($file in $required){
+        $path=Join-Path $mosaic $file
+        if(!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0){
+            throw "Missing or empty tools/mosaic/$file"
+        }
+    }
+    foreach($file in 'Xuji.Mosaic.exe','Xuji.Mosaic.dll'){
+        if([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $mosaic $file)).ProductVersion -ne $version){
+            throw "Wrong version of tools/mosaic/$file"
+        }
+    }
+    $modelSha='2c2524824d7d320c5619a0a73702a2e2186f619067c823d211e94f7cfe489cba'
+    if((Get-FileHash -LiteralPath (Join-Path $mosaic 'model.onnx') -Algorithm SHA256).Hash -ne $modelSha){
+        throw 'Mosaic model digest mismatch'
+    }
+    "PASS Mosaic $version runtime, licenses and pinned model verified"
+}
 "PASS Studio seed verified, Desktop and Worker $version match, self-contained runtimes and resources present"

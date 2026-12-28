@@ -50,8 +50,15 @@ internal static class SeriesSourceChecks {
         db.RecordPartCids(claim,parts,old);
         var post=db.AdvancePost(db.AdvancePost(claim,"提交待核"),"已受理",22,"BV0000000022");
         first.Cancel();
-        CreatorDirectory DirectoryFor(string reason)=>start with{Captured=DateTimeOffset.UtcNow,
-            Videos=[..start.Videos,new(post.Aid,post.Bvid,post.Title,-2,reason)]};
+        CreatorDirectory DirectoryFor(string reason,int state=-2)=>start with{Captured=DateTimeOffset.UtcNow,
+            Videos=[..start.Videos,new(post.Aid,post.Bvid,post.Title,state,reason)]};
+        string Snapshot(string name){
+            var path=Path.Combine(root,name+".db");
+            using var copy=new SqliteConnection("Data Source="+path);
+            using var source=new SqliteConnection("Data Source="+RuntimePaths.Database);
+            source.Open();copy.Open();source.BackupDatabase(copy);
+            return path;
+        }
         NativeReview Current()=>db.NativeReviews(uid).Single();
         bool OldParts(NativeReview row)=>db.PriorSeriesParts(post,row)?.Select(p=>p.UploadedCid).SequenceEqual(old)==true;
         check(Current().SeriesRound is {Level:0} round&&round.SourceHash==oldHash&&OldParts(Current()),
@@ -65,6 +72,10 @@ internal static class SeriesSourceChecks {
         check(detail.OwnerConfirmed&&detail.PartCids==JsonSerializer.Serialize(old)&&specific.Contains("露点")&&
             generic!=specific,"本人详情与目录摘要分别取证");
         void ObserveOwner()=>db.ObserveReviews(uid,DirectoryFor(specific),checkedAids:new HashSet<long>{post.Aid});
+        // Fork before the first review. Let the production observation APIs
+        // create each historical state instead of patching serialized rows.
+        var legacyPath=Snapshot("存量详情退回");
+        var lockedPath=Snapshot("单稿锁定");
         ObserveOwner();
         var held=db.PostingHolds(uid).Single();
         check(held is {Episode:2,RequiresManualCheck:true,NeedsNewSource:true,CheckBlock:"",SeriesEnabled:true}&&
@@ -85,6 +96,33 @@ internal static class SeriesSourceChecks {
         Task Restore(string? version)=>db.ResumeVerifiedHoldAsync(uid,selected,DirectoryFor(generic),ct,single,version,null);
         await Refuse(()=>Restore(null),"只换片不等于核准恢复");
         var proof=await db.InspectPostingHoldAsync(uid,selected,DirectoryFor(generic),ct);
+        using(var background=new Store(Snapshot("后台换片"))){
+            var gate=NativeAutoSlot.Arm(background,uid,null,true,DateTimeOffset.UtcNow,true);
+            var previewFolder=Path.Combine(MediaLibraryPaths.MediaWorkRoot,"单集打码",Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(previewFolder);
+            var preview=Path.Combine(previewFolder,"打码预览.mp4");
+            File.Copy(raw,preview);
+            File.Copy(original,raw,true);
+            string backup="";
+            var copy=new AnimeMosaicResult(raw,oldHash,preview,digest,1,"合成片");
+            try{
+                var savedControl=background.Control();
+                check(gate.CoversMosaic(background,uid,selected)&&!gate.CoversMosaic(background,uid+1,selected),
+                    "换片仅限已有授权的同一账号和整部分 P");
+                await background.ResumeMosaicInFlow(uid,selected,DirectoryFor(generic),gate,copy,
+                    file=>backup=file,ct.ThrowIfCancellationRequested,ct);
+                var resumedCopy=background.NativeReviews(uid).Single();
+                check(MediaEngine.Hash(backup)==oldHash&&MediaEngine.Hash(raw)==digest&&
+                    background.AuthorizedSeriesRevision(resumedCopy)&&resumedCopy.Split==single&&
+                    resumedCopy.Aid==post.Aid&&background.Control()==savedControl&&
+                    gate.SameWorkflow(background,uid,DateTimeOffset.UtcNow),"已确认副本沿用本集原切点，保留备份和运行授权");
+                await Refuse(()=>background.ResumeMosaicInFlow(uid,selected,DirectoryFor(generic),gate,copy,
+                    _=>{},ct.ThrowIfCancellationRequested,ct),"重复换片不得再次恢复");
+            }finally{
+                gate.Cancel();
+                if(MediaEngine.Hash(raw)!=digest)File.Copy(preview,raw,true);
+            }
+        }
         check(proof.Changed&&proof.Version.Length==64&&digest!=oldHash&&db.PostingHolds(uid).Single()==selected,
             "以目录摘要核对新片，保留详情限制直至用户明确确认");
         File.Move(raw,replacement);
@@ -118,7 +156,7 @@ internal static class SeriesSourceChecks {
         var view=DirectoryFor(generic);
         check(db.ReviewCandidates(uid,db.ReviewScope(uid,permit,view,false)).SequenceEqual([resumed])&&
             db.SeriesSplitSettings(uid).Single().Recipe==series,"候选仅一份，整部默认保持六秒");
-        _=await NativeReviewMedia.RenderAsync(RuntimePaths.Database,resumed,view,resumed.Tail,null,ct,Active)
+        var rendered=await NativeReviewMedia.RenderAsync(RuntimePaths.Database,resumed,view,resumed.Tail,null,ct,Active)
             ??throw new Exception("核准后未按本集新素材出片");
         var ready=Current();
         Replay(ready,"出片后");
@@ -133,13 +171,7 @@ internal static class SeriesSourceChecks {
         using(var opened=await NativePartUpload.OpenAsync(managed,ready.Digest,db,[managed],ct.ThrowIfCancellationRequested,
             new Progress<NativeProgress>(),ct))check(true,"核准版本全量通过本地文件锁、画质与指纹检查");
         var next=old.Select(cid=>cid+10000).ToArray();
-        var path=Path.Combine(root,"停用上传.db");
-        using(var copy=new SqliteConnection("Data Source="+path)){
-            copy.Open();
-            using var source=new SqliteConnection("Data Source="+RuntimePaths.Database);
-            source.Open();source.BackupDatabase(copy);
-        }
-        using(var disabled=new Store(path)){
+        using(var disabled=new Store(Snapshot("停用上传"))){
             disabled.SetPermission("90312","upload",false);
             check(!disabled.CurrentRevisionMode(ready)&&!disabled.AuthorizedSeriesRevision(ready),
                 "投稿开关关闭使原有单集授权不可执行");
@@ -148,13 +180,7 @@ internal static class SeriesSourceChecks {
         }
         // Exercise the real edit preflight with the generic directory and the
         // matching, more specific owner-side rejection. All HTTP is isolated.
-        var editedPath=Path.Combine(root,"同稿回读.db");
-        using(var copy=new SqliteConnection("Data Source="+editedPath)){
-            copy.Open();
-            using var source=new SqliteConnection("Data Source="+RuntimePaths.Database);
-            source.Open();source.BackupDatabase(copy);
-        }
-        using(var edited=new Store(editedPath)){
+        using(var edited=new Store(Snapshot("同稿回读"))){
             await SeriesReeditChecks.Run(edited,DirectoryFor(generic),post,managed,Active,check,ct);
             var accepted=edited.NativeReviews(uid).Single();
             check(accepted is {Attempt:0,ManualSource:null,BeforeRestart:null,SeriesRound:{SelectedForEpisode:true,Level:0} approved}&&
@@ -178,5 +204,60 @@ internal static class SeriesSourceChecks {
                 "登记后中断，重开库只回读，不重复授权、不按未投重发");
         }
         permit.Cancel();
+
+        async Task CheckStoredHold(string path,bool locked){
+            const string legacy="原稿详情触发涉色情单集停投",lockReason="锁定 · 涉色情";
+            int state=locked?-4:-2;
+            string label=locked?"单稿锁定":"存量详情退回";
+            string summary=locked?lockReason:generic;
+            CreatorDirectory Read()=>DirectoryFor(summary,state);
+            using var isolated=new Store(path);
+            NativeReview Review()=>isolated.NativeReviews(uid).Single();
+            isolated.ObserveReviews(uid,Read());
+            if(!locked){
+                isolated.NoteOriginalDecision(Review(),"sexual_hold");
+                isolated.ObserveReviews(uid,Read());
+            }
+            var hold=isolated.PostingHolds(uid).Single();
+            check(hold is {RequiresManualCheck:true,NeedsNewSource:true,CheckBlock:""}&&hold.Receipt==post&&
+                hold.Review is {Action:NativeReview.SexualHold,CanEdit:false,SeriesRound:{Level:0}} prior&&
+                prior.Reason==(locked?lockReason:legacy),label+" · 保留原始原因，只允许核对新片");
+            foreach(string ban in new[]{"禁止重投","无权投稿","权限不足"}){
+                var rejected=DirectoryFor(summary+" · "+ban,state);
+                await Refuse(()=>isolated.InspectPostingHoldAsync(uid,hold,rejected,ct),label+" · 核对拦截"+ban);
+            }
+            await Refuse(()=>isolated.ResumeVerifiedHoldAsync(uid,hold,Read(),ct,single,null,null),
+                label+" · 已换片仍需手动核对");
+            var verified=await isolated.InspectPostingHoldAsync(uid,hold,Read(),ct);
+            check(verified.Changed&&isolated.PostingHolds(uid).Single()==hold,label+" · 核对不自动解禁");
+            await Refuse(()=>isolated.ResumeVerifiedHoldAsync(uid,hold,DirectoryFor(summary+" · 禁止重投",state),
+                ct,single,verified.Version,null),label+" · 核对后新增禁令仍须拦截");
+            await isolated.ResumeVerifiedHoldAsync(uid,hold,Read(),ct,single,verified.Version,null);
+            var revision=Review();
+            isolated.ObserveReviews(uid,Read());
+            check(Review()==revision&&revision is {CanSubmitRevision:true,Action:NativeReview.ReplacedAction,
+                Attempt:-1,ManualSource:not null,NextAttempt:0}&&revision.Split==single&&revision.Input?.Digest==digest&&
+                revision.RestartAid==post.Aid&&isolated.AuthorizedSeriesRevision(revision)&&
+                isolated.PriorSeriesParts(post,revision)?.Select(p=>p.UploadedCid).SequenceEqual(old)==true&&
+                isolated.PostingHolds(uid).Length==0,label+" · 新片恢复分 P，保留同稿原始编号与授权");
+            var scope=NativeAutoSlot.Arm(isolated,uid,null,true,DateTimeOffset.UtcNow,true);
+            try{
+                var directory=Read();
+                check(isolated.ReviewCandidates(uid,isolated.ReviewScope(uid,scope,directory,false)).SequenceEqual([revision]),
+                    label+" · 仅一份可执行的原稿修订");
+                // The input, digest and single-episode recipe are identical.
+                // Reuse the isolated 12-part render, with all normal save checks.
+                isolated.SavePartRevision(revision,rendered,digest,managed.Parts!);
+                var queued=isolated.ManagedRevision(uid,scope,directory)??throw new Exception(label+" 未进入分 P 队列");
+                var owner=directory.Videos.Single(v=>v.Aid==post.Aid) with{
+                    Reason=locked?lockReason:"退回仅自见 · 涉色情"};
+                await SeriesReeditChecks.Run(isolated,directory,post,queued,
+                    ()=>scope.SameScope(isolated,uid,DateTimeOffset.UtcNow),check,ct,owner);
+                check(isolated.NativePosts(uid).Single().Aid==post.Aid&&Review().SeriesRound?.SourceHash==digest,
+                    label+" · 本人详情双读确认后仅编辑同一 AID，全量回读新分段");
+            }finally{scope.Cancel();}
+        }
+        await CheckStoredHold(legacyPath,false);
+        await CheckStoredHold(lockedPath,true);
     }
 }

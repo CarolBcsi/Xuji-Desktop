@@ -1,0 +1,244 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+[assembly:System.Runtime.CompilerServices.InternalsVisibleTo("Xuji.MosaicCheck")]
+namespace Xuji.Core;
+
+internal sealed partial class NativeAutoSlot {
+    internal bool CoversMosaic(Store db,long user,PostingHold item){
+        if(!Continuous||!Active(db,user,DateTimeOffset.UtcNow)||Volatile.Read(ref scopeInvalidated)!=0||
+           !item.RequiresManualCheck||!item.SeriesEnabled||item.CheckBlock!=""||item.Policy==null||
+           item.Review is not {SeriesRound:{} round,PendingEdit:null} review||review.Uid!=user||
+           !TryOwner(item.ShowId,out var bound)||bound.Subject!=item.Subject||
+           bound.Collection!=item.Collection.ToString(CultureInfo.InvariantCulture)||
+           round.Show!=item.ShowId||round.Subject!=item.Subject||IsClaiming(item.Collection,item.Episode)||
+           db.ActiveSeriesSplit(user,item.ShowId,item.Subject,item.Collection)!=item.Policy)return false;
+        return !db.Pauses().Any(p=>p.Paused&&(p.Scope is "upload" or "preparation"||p.Scope=="show"&&p.Key==item.ShowId));
+    }
+}
+
+public sealed partial class Store {
+    internal (string File,string Ffmpeg) MosaicInput(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct){
+        if(!item.RequiresManualCheck||item.Episode<=0||item.Review is not {Action:NativeReview.SexualHold} review)
+            throw new InvalidDataException("仅适用于需要手动核对新素材的单集退回。");
+        RequirePostingHold(uid,item,directory);
+        var anchor=ResolveChangedSource(review,false,ct,out _);
+        string encoder=ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg 与 ffprobe。");
+        if(!EnvironmentCheck.Pair(encoder))throw new InvalidDataException("请检查视频工具目录。");
+        return (anchor.File,encoder);
+    }
+    // Only an existing series grant can accept the operator's reviewed copy
+    // during full flow. Never widen its scope or send to the platform here.
+    internal async Task ResumeMosaicInFlow(long uid,PostingHold item,CreatorDirectory directory,
+        NativeAutoSlot grant,AnimeMosaicResult copy,Action<string> saved,Action current,CancellationToken token){
+        void Check(){
+            token.ThrowIfCancellationRequested();
+            current();
+            var now=DateTimeOffset.UtcNow;
+            if(directory.Captured>now||now-directory.Captured>TimeSpan.FromMinutes(40)||
+               !grant.CoversMosaic(this,uid,item))
+                throw new InvalidDataException("请重新核对目录、授权和分 P 任务。");
+        }
+        Check();
+        var media=MosaicInput(uid,item,directory,token);
+        if(media.File!=copy.Source)throw new InvalidDataException("单集原片位置已变化。");
+        void CheckFile(){
+            Check();
+            if(MosaicInput(uid,item,directory,token)!=media)
+                throw new InvalidDataException("单集原片或视频工具已变化。");
+        }
+        var backup=await AnimeMosaic.ApplyAsync(copy,token,CheckFile).ConfigureAwait(false);
+        saved(backup);
+        using var pin=File.OpenRead(media.File);
+        if(Convert.ToHexString(await SHA256.HashDataAsync(pin,token).ConfigureAwait(false))!=copy.ResultHash)
+            throw new InvalidDataException("换源后文件校验不一致。");
+        CheckFile();
+        var proof=await InspectPostingHoldAsync(uid,item,directory,token).ConfigureAwait(false);
+        if(!proof.Changed)throw new InvalidDataException("原片未变化。");
+        await ResumeVerifiedHoldAsync(uid,item,directory,token,item.Review!.SeriesRound!.Base,proof.Version,Check)
+            .ConfigureAwait(false);
+    }
+    internal static void CheckMosaicFile(FileStream stream){
+        if(!SingleLocalMedia(stream))throw new InvalidDataException("请使用本机独立文件，不能使用链接或云占位文件。");
+    }
+}
+
+internal sealed record AnimeMosaicResult(string Source,string SourceHash,string File,string ResultHash,int Regions,string Summary);
+
+internal static class AnimeMosaic {
+    static readonly SemaphoreSlim Slot=new(1,1);
+    sealed record Report(int Regions,int Frames,int MaskedFrames,string Summary);
+    static string Root=>Path.Combine(MediaLibraryPaths.MediaWorkRoot,"单集打码");
+    static FileStream Pin(string path,bool allowRename=false){
+        MediaEngine.RejectLinks(path);
+        var stream=new FileStream(path,FileMode.Open,FileAccess.Read,allowRename?FileShare.Read|FileShare.Delete:FileShare.Read,
+            131072,FileOptions.Asynchronous|FileOptions.SequentialScan);
+        try{Store.CheckMosaicFile(stream);return stream;}
+        catch{stream.Dispose();throw;}
+    }
+    static async Task<string> Hash(FileStream file,CancellationToken token){
+        file.Position=0;
+        return Convert.ToHexString(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
+    }
+    static void CheckMedia(MediaInfo m){
+        if(!m.StandardTracks||!m.DisplayOk||!m.Audio||m.VideoLength<=0||m.AudioLength<=0||m.Width%2!=0||m.Height%2!=0||
+           !double.IsFinite(m.VideoLength)||!double.IsFinite(m.AudioLength))
+            throw new InvalidDataException("需使用单视频、单音轨、无旋转且时长可靠的 MP4。");
+    }
+    internal static async Task<AnimeMosaicResult> PrepareAsync(string source,string ffmpeg,PostingHold item,
+        bool redo,IProgress<string> progress,CancellationToken token){
+        if(!item.RequiresManualCheck||item.Review is not {} review||item.Receipt is not {} receipt||
+           review.Uid!=receipt.Uid||item.Aid!=review.Aid||item.Aid!=receipt.Aid)
+            throw new InvalidDataException("缺少对应的单集停投记录。");
+        var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
+            Version=1,review.Uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,
+            review.Bvid,review.Reason,receipt.Sha256,review.SeriesRound?.Cids})));
+        var cache=Path.Combine(MediaLibraryPaths.PrepareFolder(Path.Combine(Root,"记录")),key+".json");
+        MediaEngine.RejectLinks(cache);
+        if(!redo&&File.Exists(cache)&&new FileInfo(cache).Length is >0 and <16384){
+            try{
+                var saved=JsonSerializer.Deserialize<AnimeMosaicResult>(await File.ReadAllBytesAsync(cache,token).ConfigureAwait(false));
+                if(saved!=null&&saved.Source==source&&saved.Regions>=0){
+                    using var original=Pin(source);
+                    if(await Hash(original,token).ConfigureAwait(false)==saved.SourceHash){
+                        if(saved.Regions==0&&saved.File=="")return saved;
+                        if(saved.Regions>0&&PreviewPath(saved.File)&&File.Exists(saved.File)){
+                            using var preview=Pin(saved.File);
+                            if(await Hash(preview,token).ConfigureAwait(false)==saved.ResultHash)return saved;
+                        }
+                    }
+                }
+            }catch(JsonException){/* An interrupted preview index can be rebuilt from the original. */}
+        }
+        var copy=await RunAsync(source,ffmpeg,Path.GetDirectoryName(source)!,progress,token).ConfigureAwait(false);
+        var temp=cache+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            await File.WriteAllBytesAsync(temp,JsonSerializer.SerializeToUtf8Bytes(copy),token).ConfigureAwait(false);
+            File.Move(temp,cache,true);
+        }finally{TryDelete(temp);}
+        return copy;
+    }
+    static bool PreviewPath(string file)=>Path.GetDirectoryName(file) is {} dir&&Path.GetDirectoryName(dir)==Root&&
+        Guid.TryParseExact(Path.GetFileName(dir),"N",out _)&&Path.GetFileName(file)=="打码预览.mp4";
+    internal static async Task<AnimeMosaicResult> RunAsync(string source,string ffmpeg,string outputDirectory,
+        IProgress<string> progress,CancellationToken token){
+        if(!Path.IsPathFullyQualified(source)||Path.GetDirectoryName(source)!=outputDirectory||
+           !Path.GetExtension(source).Equals(".mp4",StringComparison.OrdinalIgnoreCase)||
+           !Path.IsPathFullyQualified(ffmpeg)||Path.GetPathRoot(source)?.Equals(@"C:\",StringComparison.OrdinalIgnoreCase)!=false)
+            throw new InvalidDataException("请核对本集原片及视频工具目录。");
+        await Slot.WaitAsync(token).ConfigureAwait(false);
+        string? partial=null;
+        try{
+            progress.Report("正在检查原片和本地模型…");
+            var helper=Path.Combine(AppContext.BaseDirectory,"tools","mosaic","Xuji.Mosaic.exe");
+            string probe=Path.Combine(Path.GetDirectoryName(ffmpeg)!,"ffprobe.exe");
+            foreach(string path in new[]{helper,Path.ChangeExtension(helper,"dll"),Path.Combine(Path.GetDirectoryName(helper)!,"model.onnx"),ffmpeg,probe}){
+                MediaEngine.RejectLinks(path);
+                if(!File.Exists(path))throw new InvalidDataException("缺少本地打码组件或视频工具，请检查安装。");
+            }
+            using var original=Pin(source);
+            var engine=new MediaEngine(ffmpeg,probe);
+            var before=await engine.Probe(source,token).ConfigureAwait(false);
+            CheckMedia(before);
+            var digest=await Hash(original,token).ConfigureAwait(false);
+            string folder=MediaLibraryPaths.PrepareFolder(Path.Combine(Root,Guid.NewGuid().ToString("N")));
+            partial=Path.Combine(folder,"处理中.mp4");
+            string result=Path.Combine(folder,"打码预览.mp4");
+            var info=new ProcessStartInfo(helper){CreateNoWindow=true,UseShellExecute=false,WorkingDirectory=folder,
+                RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+            foreach(var arg in new[]{ffmpeg,source,partial,before.Width.ToString(CultureInfo.InvariantCulture),
+                before.Height.ToString(CultureInfo.InvariantCulture),before.NominalFrameRate,before.VideoLength.ToString("R",CultureInfo.InvariantCulture)})
+                info.ArgumentList.Add(arg);
+            using var process=Process.Start(info)??throw new InvalidDataException("无法启动本地打码。");
+            void Stop(){
+                try{if(!process.HasExited)process.Kill(true);}catch(Exception ex)when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){}
+            }
+            using var cancel=token.Register(Stop);
+            Report? report=null;
+            try{
+                try{process.PriorityClass=ProcessPriorityClass.BelowNormal;}catch(System.ComponentModel.Win32Exception){}
+                var errors=process.StandardError.ReadToEndAsync();
+                while(await process.StandardOutput.ReadLineAsync(token).ConfigureAwait(false) is {} line){
+                    if(line.StartsWith("RESULT ",StringComparison.Ordinal))report=JsonSerializer.Deserialize<Report>(line[7..]);
+                    else progress.Report(line);
+                }
+                await process.WaitForExitAsync(token).ConfigureAwait(false);
+                string error=(await errors.ConfigureAwait(false)).Trim();
+                if(process.ExitCode!=0||report==null||report.Frames<=0||report.Regions<0||report.MaskedFrames<0||
+                    report.MaskedFrames>report.Frames||(report.MaskedFrames==0)!=(report.Regions==0))
+                    throw new InvalidDataException("未能完成打码。"+error[Math.Max(0,error.Length-300)..]);
+            }finally{
+                Stop();
+                if(!process.HasExited)process.WaitForExit(5000);
+            }
+            token.ThrowIfCancellationRequested();
+            if(report.Regions==0)return new(source,digest,"","",0,report.Summary);
+            progress.Report("正在核对画面尺寸、时长和音轨…");
+            string resultHash;
+            using(var pin=Pin(partial)){
+                var after=await engine.Probe(partial,token).ConfigureAwait(false);
+                CheckMedia(after);
+                if(after.Width!=before.Width||after.Height!=before.Height||Math.Abs(after.VideoLength-before.VideoLength)>.11||
+                   Math.Abs(after.AudioLength-before.AudioLength)>.05||after.AudioCodec!=before.AudioCodec||
+                   after.AudioRate!=before.AudioRate||after.Channels!=before.Channels||after.VideoCodec!="h264")
+                    throw new InvalidDataException("副本音视频核对失败，已保留原片。");
+                resultHash=await Hash(pin,token).ConfigureAwait(false);
+                if(resultHash==digest)throw new InvalidDataException("副本没有变化。");
+            }
+            token.ThrowIfCancellationRequested();
+            File.Move(partial,result,false);
+            partial=null;
+            return new(source,digest,result,resultHash,report.Regions,report.Summary);
+        }finally{
+            Slot.Release();
+            if(partial!=null)TryDelete(partial);
+        }
+    }
+
+    static void TryDelete(string path){
+        try{MediaEngine.RejectLinks(path);File.Delete(path);}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+    }
+    static async Task Copy(FileStream source,string target,string expected,CancellationToken token){
+        MediaEngine.RejectLinks(target);
+        source.Position=0;
+        using(var file=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true)){
+            await source.CopyToAsync(file,token).ConfigureAwait(false);
+            file.Flush(true);
+        }
+        using var read=Pin(target);
+        if(await Hash(read,token).ConfigureAwait(false)!=expected)throw new IOException("写入验证失败，未替换原片。");
+    }
+
+    // The backup lives outside the indexed media folders. Stage the replacement on
+    // the source volume so a different output drive never forces a copy-over.
+    internal static async Task<string> ApplyAsync(AnimeMosaicResult result,CancellationToken token,Action? beforeReplace=null){
+        var dir=Path.GetDirectoryName(result.File);
+        if(result.Regions<=0||result.SourceHash==result.ResultHash||dir==null||!PreviewPath(result.File)||
+           !Path.IsPathFullyQualified(result.Source)||!Path.GetExtension(result.Source).Equals(".mp4",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("当前副本不属于这次处理。");
+        string backup=Path.Combine(dir,"原片备份-"+Guid.NewGuid().ToString("N")+".mp4");
+        string temp=Path.Combine(Path.GetDirectoryName(result.Source)!,".xuji-"+Guid.NewGuid().ToString("N")+".tmp");
+        using var copy=Pin(result.File);
+        using(var original=Pin(result.Source)){
+            if(await Hash(original,token).ConfigureAwait(false)!=result.SourceHash||
+               await Hash(copy,token).ConfigureAwait(false)!=result.ResultHash)
+                throw new InvalidDataException("原片或副本已改变，未替换，请重新核对。");
+            await Copy(original,backup,result.SourceHash,token).ConfigureAwait(false);
+        }
+        try{
+            await Copy(copy,temp,result.ResultHash,token).ConfigureAwait(false);
+            using var pin=Pin(result.Source,true);
+            using var saved=Pin(backup);
+            if(await Hash(pin,token).ConfigureAwait(false)!=result.SourceHash)
+                throw new InvalidDataException("备份期间原片已改变，未替换。");
+            beforeReplace?.Invoke();
+            token.ThrowIfCancellationRequested();
+            File.Replace(temp,result.Source,null);
+            return backup;
+        }finally{TryDelete(temp);}
+    }
+}

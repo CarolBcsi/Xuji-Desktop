@@ -3,6 +3,8 @@ namespace Xuji.Core;
 // A manual restoration of a single episode never edits the saved series
 // recipe. Keep the last accepted round intact until all new CIDs are read.
 internal sealed record ManualSeriesSource(Guid PolicyToken,string File,string Hash,EpisodeSplit Recipe,string Inspection){
+    // Pre-existing approvals were issued exclusively for state -2.
+    public int HeldState {get;init;}=-2;
     internal bool Matches(NativeReview row){
         if(PolicyToken==Guid.Empty||!Store.ValidRevisionDigest(Inspection)||!Store.ValidRevisionDigest(Hash)||
            row is not {Attempt:-1,Action:NativeReview.ReplacedAction,Passed:false,SeriesRound:{} old,
@@ -14,7 +16,9 @@ internal sealed record ManualSeriesSource(Guid PolicyToken,string File,string Ha
            input.Digest!=Hash||input.File!=File||row.Replaces!=prior.Replaces||row.PreviouslyPublic!=prior.HadPublicReceipt||
            (row.Uid,row.Collection,row.Episode,row.Aid,row.Bvid,row.Title,row.Reason)!=
            (prior.Uid,prior.Collection,prior.Episode,prior.Aid,prior.Bvid,prior.Title,prior.Reason))return false;
-        return NativeTrafficEdit.ReturnLabel(-2,prior.Reason)&&!NativeReview.PlatformHold(prior.Reason)&&
+        if(prior.HeldSeriesSource)return HeldState is -2 or -4&&
+            (prior.Reason==NativeReview.OwnerSexualHold||prior.MatchesSourceDetail(HeldState,prior.Reason));
+        return HeldState==-2&&NativeTrafficEdit.ReturnLabel(-2,prior.Reason)&&!NativeReview.PlatformHold(prior.Reason)&&
             !NativeTrafficEdit.RestrictedReason(prior.Reason)&&!NativeTrafficEdit.StillProcessing(prior.Reason)&&
             (prior.Action==NativeReview.SexualHold)==NativeReview.SexualReason(prior.Reason,prior.HadPublicReceipt);
     }

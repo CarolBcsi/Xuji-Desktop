@@ -248,6 +248,7 @@ static partial class Program {
                         !message.Text.Contains("只试投一次")&&htable.ActualHeight>=72,"整部分 P 明确范围、优先级与片尾");
                     htable.SelectedIndex=1;
                     Check(check.IsEnabled&&resume.IsEnabled&&message.Text.Contains("沿用")&&message.Text.Contains("整部上传仍关闭"),"单集正常提示");
+                    Check(Read<Button>(panel,"mosaicHold").Visibility==Visibility.Collapsed,"普通退回不显示打码入口");
                     await Capture("holds-episode");
                     Check(recipe.IsVisible&&recipeMode.SelectedIndex==0&&seconds.Text=="0"&&jitter.Text=="0"&&
                         !yes.IsEnabled,"切至单集取消整部确认并恢复默认选项");
@@ -282,7 +283,9 @@ static partial class Program {
                     Check(!yes.IsEnabled&&message.Text.Contains("涉色情需先换片")&&recipeMode.SelectedIndex==0&&minutes.Text=="5",
                         "切换单集取消确认并重置分段设置");
                     await Capture("holds-replace");
-                    Click(resume);
+                    Check(Read<Button>(panel,"mosaicHold") is {IsVisible:true,IsEnabled:false,ActualWidth:>40},
+                        "须换片单集展示打码入口，原始回执缺失不能启动");
+                    Check(!resume.IsEnabled&&!yes.IsEnabled&&check.IsEnabled,"未确认新素材时只能核对原片，不允许直接恢复");
                     Set(panel,"controlling",true);Method("Controls");
                     Check(!yes.IsEnabled&&!check.IsEnabled&&!resume.IsEnabled,"运行状态禁止恢复");
                     Set(panel,"controlling",false);Method("Controls");

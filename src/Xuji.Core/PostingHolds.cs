@@ -54,7 +54,7 @@ public sealed partial class Store {
             var subject=subjects.GetValueOrDefault(id);
             string block=row.PendingEdit!=null?"原稿编辑待核，请先核对平台回执。":
                 manifest==""?"原分 P 稿涉及多集或清单不全，不能按单集恢复。":
-                NativeReview.PlatformHold(row.Reason)||NativeReview.SubmissionForbidden(row.Reason)?
+                NativeReview.PlatformHold(row.Reason)&&!row.MayCheckLockedSource||NativeReview.SubmissionForbidden(row.Reason)?
                     "原稿有平台限制，请先核对审核结果。":
                 policy!=null&&(policy.Show!=id||policy.Subject!=subject)?"整部分 P 名单与当前作品绑定不符，请重新核对。":
                 row.SeriesRound is {} round&&(round.Show!=id||round.Subject!=subject||PriorSeriesParts(post,row)==null)?
@@ -89,7 +89,8 @@ public sealed partial class Store {
         if(item.Series!=null)return null;
         if(item.CheckBlock.Length!=0)throw new InvalidDataException(item.CheckBlock);
         if(item.Review is not {} prior||prior.Uid!=uid||prior.Aid!=item.Aid||prior.Collection!=item.Collection||
-           prior.Episode!=item.Episode||prior.Episode<=0||NativeReview.PlatformHold(prior.Reason)||NativeReview.SubmissionForbidden(prior.Reason)||
+           prior.Episode!=item.Episode||prior.Episode<=0||NativeReview.PlatformHold(prior.Reason)&&!prior.MayCheckLockedSource||
+           NativeReview.SubmissionForbidden(prior.Reason)||
            NativePosts(uid).SingleOrDefault(p=>p.Aid==item.Aid) is not {} post||
            post.Updated>directory.Captured)throw new InvalidDataException("当前账号回执已变化，请同步稿件后再核对。");
         if(prior.RemovedOriginal){
@@ -112,21 +113,26 @@ public sealed partial class Store {
                 throw new InvalidDataException("合集、番名或集号不唯一，或已有同集在审或公开，未恢复投稿。");
             return new(show.Id,item.Subject,season,post.Sha256);
         }
-        if(directory.Videos.SingleOrDefault(v=>v.Aid==item.Aid) is not {State:-2} video||
-           video.Bvid!=prior.Bvid||video.Title!=prior.Title||!prior.SameHeldReturn(video.State,video.Reason)||
-           directory.Seasons.Any(s=>s.Members.Contains(prior.Aid)))
-            throw new InvalidDataException("当前回执未确认退回，或原稿仍在合集中。请同步后再核对。");
+        var owners=directory.Seasons.Where(s=>s.Members.Contains(prior.Aid)).ToArray();
+        if(directory.Videos.Where(v=>v.Aid==item.Aid||v.Bvid==prior.Bvid).ToArray() is not [var video]||
+           video.Aid!=item.Aid||video.Bvid!=prior.Bvid||video.Title!=prior.Title||!prior.SameHeldReturn(video.State,video.Reason)||
+           owners.Length!=0&&(!prior.HeldSeriesSource||owners is not [{Complete:true,State:0} own]||
+               own.Id!=prior.Collection||own.Count!=own.Members.Length||own.Members.Count(a=>a==prior.Aid)!=1))
+            throw new InvalidDataException("当前回执未确认退回或锁定，或原稿的合集归属不符。请同步后再核对。");
         var related=NativeReviews(uid).Where(x=>x.Collection==prior.Collection&&x.Episode==prior.Episode).ToArray();
-        if(directory.Videos.Any(v=>(v.Title==prior.Title||related.Any(x=>x.Aid==v.Aid||x.Bvid==v.Bvid))&&
+        var names=prior.HeldSeriesSource?new NativeAlias.Names(show.Site,NativeAlias.For(this,show.Season,directory)):null;
+        if(directory.Videos.Any(v=>v.Aid!=prior.Aid&&(v.Title==prior.Title||related.Any(x=>x.Aid==v.Aid||x.Bvid==v.Bvid)||
+            names!=null&&ExistingOrder.Episode(v.Title)==prior.Episode&&names.Exact(ExistingOrder.Stem(v.Title)))&&
             (v.State!=-2||NativeReview.PlatformHold(v.Reason)||NativeReview.SubmissionForbidden(v.Reason)||directory.Seasons.Any(s=>s.Members.Contains(v.Aid))||
              !related.Any(r=>r.Aid==v.Aid&&r.Bvid==v.Bvid&&r.Title==v.Title))))
             throw new InvalidDataException("同集另有公开、在审或无法确认的稿件，请先核对，避免重复投稿。");
         return null;
     }
 
-    static string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source)=>
+    static string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source,CreatorDirectory directory)=>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
             new{uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,item.SeriesEnabled,
+                heldState=item.Review?.HeldSeriesSource==true?directory.Videos.Single(v=>v.Aid==item.Aid).State:0,
                 item.Receipt,item.Review,item.Policy,token=item.Policy?.Token,source.File,source.Digest,source.Changed})));
     // Compatibility for callers that only receive a message from Check.
     // UI and MCP pass the inspection version explicitly across Store instances.
@@ -147,7 +153,7 @@ public sealed partial class Store {
         if(item.NeedsNewSource&&!source.Changed)throw new InvalidDataException("这集须先换掉旧原片，再重新核对。");
         RequirePostingHold(uid,item,directory);
         var message=(item.RemovedOriginal?"已核对替换原片，保留原投稿回执":source.Changed?"已识别新原片":"原片未变，可沿用")+" · 已通过 1080p 检查 · "+source.File;
-        return (message,SourceVersion(uid,item,source),source.Changed);
+        return (message,SourceVersion(uid,item,source,directory),source.Changed);
     }
 
     public Task<string> ResumePostingHoldAsync(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct,EpisodeSplit? split=null)=>
@@ -191,7 +197,7 @@ public sealed partial class Store {
             sourceVersion??=inspected??throw new InvalidDataException("请先自行替换本集原片并点击“核对原片”，再确认恢复。");
         }
         var source=await ChangedEpisodeSourceAsync(row,ct).ConfigureAwait(false);
-        if(sourceVersion!=null&&SourceVersion(uid,item,source)!=sourceVersion)
+        if(sourceVersion!=null&&SourceVersion(uid,item,source,directory)!=sourceVersion)
             throw new InvalidDataException("所选原片已变化，请重新核对后再确认。");
         if(item.NeedsNewSource&&!source.Changed)throw new InvalidDataException("请先替换这集的原片。");
         ManualSeriesSource? manual=null;
@@ -200,7 +206,8 @@ public sealed partial class Store {
                !item.SeriesEnabled||!source.Changed||source.File!=submitted.Source||item.Receipt==null||
                PriorSeriesParts(item.Receipt,row)==null)
                 throw new InvalidDataException("该分 P 稿须先换片并核对原稿编号，选择本集分 P 后再恢复。");
-            manual=new(policy.Token,source.File,source.Digest,split,SourceVersion(uid,item,source));
+            manual=new(policy.Token,source.File,source.Digest,split,SourceVersion(uid,item,source,directory)){
+                HeldState=directory.Videos.Single(v=>v.Aid==row.Aid).State};
         }
         var restored=RestartPosting(row,directory,source,split,removed,manual);
         Atomic(()=>{

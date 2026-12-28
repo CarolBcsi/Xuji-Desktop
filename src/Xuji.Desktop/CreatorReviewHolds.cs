@@ -23,6 +23,7 @@ public sealed partial class CreatorWorkspace {
     readonly Button seriesSettings=HoldAction("ManageSeriesSplit","分 P 名单…");
     readonly Button stopForHolds=HoldAction("StopForHoldChanges","停后调整…");
     readonly Button checkHold=HoldAction("CheckPostingHold","核对原片");
+    readonly Button mosaicHold=HoldAction("MosaicPostingHold","一键打码");
     readonly Button chooseSingleHold=HoldAction("ChooseSinglePostingHold","只投指定集");
     readonly Button resumeHold=HoldAction("ResumePostingHold","恢复本集");
     readonly Button confirmHold=HoldAction("ConfirmResumePostingHold","确认解除");
@@ -58,14 +59,14 @@ public sealed partial class CreatorWorkspace {
         var page=new DockPanel{Visibility=Visibility.Collapsed};
         var heading=new DockPanel{Margin=new(0,0,0,5)};
         heading.Children.Add(holdFilter);
-        var commands=new WrapPanel{Children={checkHold,chooseSingleHold,resumeHold,cancelHold,confirmHold}};
+        var commands=new WrapPanel{Children={mosaicHold,checkHold,chooseSingleHold,resumeHold,cancelHold,confirmHold}};
         DockPanel.SetDock(commands,Dock.Right);
         heading.Children.Add(commands);
         heading.Children.Add(CreatorVisual.Search(holdSearch,"搜索作品、合集编号、稿件 AID…"));
         checkHold.ToolTip="仅核对所选单集。普通停投可沿用已核实原片。已移除稿件可另行确认替换原片。不会启动投稿。";
         resumeHold.ToolTip="先核对范围，再确认解除。不会自动启动全流程。";
         chooseSingleHold.ToolTip="选择一集本地原片或已退回的单集。"+EpisodeSplitEditor.TrialRule+"其他集仍停投。";
-        foreach(var button in new[]{checkHold,chooseSingleHold,resumeHold})ToolTipService.SetShowOnDisabled(button,true);
+        foreach(var button in new[]{mosaicHold,checkHold,chooseSingleHold,resumeHold})ToolTipService.SetShowOnDisabled(button,true);
         CreatorVisual.SetAction(confirmHold,true);
         holdMessage.Name="PostingHoldMessage";
         holdMessage.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=holdMessage});
@@ -74,6 +75,9 @@ public sealed partial class CreatorWorkspace {
         notice.Margin=new(0,5,0,0);
         DockPanel.SetDock(heading,Dock.Top);DockPanel.SetDock(notice,Dock.Bottom);
         page.Children.Add(heading);page.Children.Add(notice);
+        var mosaicPanel=MosaicPanel();
+        DockPanel.SetDock(mosaicPanel,Dock.Top);
+        page.Children.Add(mosaicPanel);
         var splitTitle=new TextBlock{Text="恢复方式 · 整部方案适用于当前可投集及未来新集",
             FontWeight=FontWeights.SemiBold,Margin=new(0,0,0,2)};
         var splitBox=CreatorVisual.Card(new StackPanel{Children={splitTitle,holdSplit}},7,CreatorVisual.Surface);
@@ -174,7 +178,7 @@ public sealed partial class CreatorWorkspace {
         resumeHold.Click+=(_,_)=>{
             if(HoldBlock().Length>0||holdTable.SelectedItem is not PostingHold item){UpdatePostingHoldControls();return;}
             if(item.CheckBlock.Length>0||item.RequiresManualCheck&&MatchingInspection(item)==null){
-                holdResult="请先自行替换本集原片并点击“核对原片”。";UpdatePostingHoldControls();return;
+                holdResult="请先使用“一键打码”或手动换片，再核对本集原片。";UpdatePostingHoldControls();return;
             }
             if(!holdSplit.TryRead(out var split,out string error)){holdResult=error;UpdatePostingHoldControls();return;}
             pendingHold=item;pendingSplit=split;holdResult="";UpdatePostingHoldControls();cancelHold.Focus();
@@ -205,7 +209,10 @@ public sealed partial class CreatorWorkspace {
         holdUid=uid;holdRows=rows;
         if(changed){holdSearch.Clear();holdFilter.SelectedIndex=0;}
         showHolds.Content=rows.Length==0?"停投与恢复":$"停投与恢复  {rows.Length}";
+        var retained=!changed&&mosaicStop!=null?holdTable.SelectedItem as PostingHold:null;
         FilterPostingHolds();
+        if(retained!=null&&holdTable.Items.Contains(retained))holdTable.SelectedItem=retained;
+        ScheduleMosaic();
     }
     void FilterPostingHolds(){
         pendingHold=null;pendingSplit=null;inspectedHold=null;holdResult="";
@@ -257,6 +264,7 @@ public sealed partial class CreatorWorkspace {
         resumeHold.Content=series?"恢复整部":item?.NeedsNewSource==true?"换源恢复":"恢复本集";
         confirmHold.Content=series?"确认恢复整部":item?.NeedsNewSource==true?"确认换源恢复":"确认恢复本集";
         checkHold.Visibility=asking||series?Visibility.Collapsed:Visibility.Visible;
+        UpdateMosaicControls(item,asking);
         chooseSingleHold.Visibility=series&&!asking?Visibility.Visible:Visibility.Collapsed;
         chooseSingleHold.IsEnabled=!holdBusy&&block.Length==0&&item is {Episode:0,Series:not null};
         resumeHold.Visibility=asking?Visibility.Collapsed:Visibility.Visible;
@@ -268,7 +276,12 @@ public sealed partial class CreatorWorkspace {
         holdMessage.Foreground=holdResult.Length==0&&item is {Episode:>0,NeedsNewSource:true}?CreatorVisual.Danger:
             asking?CreatorVisual.Ink:CreatorVisual.Muted;
         if(holdBusy)return;
-        holdMessage.Text=block.Length>0?block:holdResult.Length>0?holdResult:
+        bool mayRejoin=ContinuousRunning&&!VerificationPending&&!CreatorProfile.Paused&&
+            item is {RequiresManualCheck:true,SeriesEnabled:true,CheckBlock:"",Policy:not null,Review.SeriesRound:not null}&&
+            slot!.HasCollection(item.Collection);
+        holdMessage.Text=mayRejoin?"后台检查整集，其他稿件照常上传。复核副本后可按本集原分段方案换片并恢复分 P。":
+            block.Length>0?(mosaicHold.IsVisible&&mosaicHold.IsEnabled?"打码和预览可独立进行。替换或恢复前，"+block:block):
+            holdResult.Length>0?holdResult:
             item!=null&&!splitValid?"分 P 设置无效："+splitError:
             item==null?"从未通过审核的集用尽两档后停投。累计 3 个不同集才暂停整部上传，保留追踪和下载。曾经公开的集不计入。请选择一集或整部恢复。":
             (asking?"确认恢复 ":"")+HoldName(item)+$" · 合集 {item.Collection}"+(item.Aid>0?$" · av{item.Aid}":"")+"\n"+
@@ -278,7 +291,7 @@ public sealed partial class CreatorWorkspace {
                 "普通模式仅开启整部上传，单集保持停投，已公开、在审的稿件不重投。只投一集请点“只投指定集”。":
                 (item.RemovedOriginal?"原稿已移除。核对替换原片后单独记录新文件指纹，保留旧回执。":
                     item.RequiresManualCheck?$"{item.Receipt?.Bvid} · {item.AffectedVersion} · {item.ReviewResult}。"+
-                        (needsInspection?"请自行替换本集素材，点击“核对原片”后再确认恢复。":"仅使用刚核对的新原片。"):
+                        (needsInspection?"涉色情需先换片。可用“一键打码”预览并确认替换，或自行换片后点击“核对原片”。":"仅使用刚核对的新原片。"):
                     "可沿用已核实原片或换片。")+
                 (selectedSplit is {} episodeSplit?EpisodeSplitEditor.Describe(episodeSplit)+EpisodeSplitEditor.TrialRule:"")+
                 (item.SeriesEnabled?"仅恢复本集。":selectedSplit!=null&&!item.RemovedOriginal?"整部上传仍关闭，仅本集按分 P 投稿，其余集继续停投。":"整部上传仍关闭，需单独恢复整部。"))+
