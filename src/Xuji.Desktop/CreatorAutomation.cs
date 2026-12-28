@@ -106,6 +106,7 @@ public sealed partial class CreatorWorkspace {
         localScan.Start();
     }
     void AddAutomation(StackPanel panel){
+        IdentityChanged+=_=>observedPostingLimits=null;
         queue.PrepareLocal.Click+=async(_,_)=>{
             if(closed||running!=null||slot!=null||controlling||client?.Account is not {} user||queue.NextLocal is not {} task)return;
             await Run(ct=>PrepareLibraryItem(task,null,user,ct));
@@ -202,6 +203,7 @@ public sealed partial class CreatorWorkspace {
         nextAfterReceipt=null;retryDirectoryAt=null;directoryFailures=transferFailures=deferredTransferEpisode=0;
         nextRemovalBatch=nextRemovalSnapshot=nextPartSnapshot=null;
         postingFrequencyUntil=preuploadUntil=null;
+        observedPostingLimits=null;
         ClearRecoveryGrant();
         ReleaseFlow();
         automaticHint.Text=message;
@@ -210,6 +212,7 @@ public sealed partial class CreatorWorkspace {
     bool uploadScopePaused;
     const string UploadOnlyPause="已暂停新投稿。下载、出片、回查和合集整理继续。";
     internal bool ChangePostingScope(bool pause){
+        observedPostingLimits=null;
         uploadScopePaused=pause;
         if(pause)RevokeInterruptedFlow();
         if(slot is not {Continuous:true}||closed)return false;
@@ -267,6 +270,11 @@ public sealed partial class CreatorWorkspace {
             var now=DateTimeOffset.UtcNow;
             using var holdDb=new Store(RuntimePaths.Database);
             postingHeld=holdDb.PostingHoldActive(holdOwner.Uid,now);
+            // A preparation pass may see a new durable limit before the
+            // submission branch runs. Discard only the monitoring snapshot.
+            if(observedPostingLimits is {} view&&
+               (view.Quota>now||view.Frequency>now||view.Preupload>now||view.UploadPaused)!=postingHeld)
+                observedPostingLimits=null;
             // An expired gate needs a fresh account and membership snapshot
             // before the posting lane may use a cached queue again.
             if(!postingHeld&&(preuploadUntil<=now||postingFrequencyUntil<=now||quotaOwner==holdOwner.Uid&&quotaUntil<=now)){

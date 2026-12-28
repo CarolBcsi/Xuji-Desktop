@@ -12,6 +12,76 @@ using Xuji.Core;
 using Xuji.Desktop;
 
 static partial class Program {
+    static (AnimeMosaicResult Copy,MosaicTimeIndex Index) CheckMosaicMarkers(string work){
+        var root=Directory.CreateDirectory(Path.Combine(work,"单集打码",Guid.NewGuid().ToString("N"))).FullName;
+        var csv=Path.Combine(root,"区域记录.csv");
+        const int frames=8000;
+        const double secondsPerFrame=1001d/24000;
+        const double seconds=frames*secondsPerFrame;
+        var copy=new AnimeMosaicResult("","",Path.Combine(root,"打码预览.mp4"),"",133,
+            "已检查 8000 帧，遮挡 132 帧，共 132 段。精确判定 · 原始 137（主 133、辅 4、分块 0），保留 133，弱证据 4，补帧区域 0。\n前 12 段  00:00:04.1–00:00:04.3。"){
+            Style="马赛克 · 双模型 · 减少误遮"};
+        var raw=new List<string>{"stage,frame,scene,model,score,x,y,right,bottom,width,height"};
+        var masks=new List<string>();
+        for(int i=0;i<132;i++){
+            int frame=100+50*i;
+            raw.Add($"0,{frame},0,0,0.90000,10,20,30,40,640,360");
+            masks.Add($"1,{frame},0,0,0.90000,8,18,32,42,640,360");
+            if(i==0){
+                raw.Add("0,100,0,0,0.90000,34,20,54,40,640,360");
+                masks.Add("1,100,0,0,0.90000,32,18,56,42,640,360");
+                // This weak detection is covered by the union of two masks.
+                raw.Add("0,100,0,1,0.30000,10,20,54,40,640,360");
+            }
+            if(i==1){
+                raw.Add("0,150,0,1,0.30000,180,120,220,160,640,360");
+                raw.Add("0,151,0,1,0.30000,180,120,220,160,640,360");
+            }
+            if(i==2)raw.Add("0,203,0,1,0.30000,180,120,220,160,640,360");
+        }
+        var valid=string.Join("\r\n",raw.Concat(masks))+"\r\n";
+        MosaicTimeIndex? Read()=>MosaicTimeIndex.Read(copy,seconds,CancellationToken.None);
+        Check(Read()==null,"缺少定位记录只保留原摘要");
+        File.WriteAllText(csv,valid);
+        var index=Read()??throw new InvalidOperationException("模拟区域记录应当可读");
+        Check(index.Masked.Length==132&&Math.Abs(index.Masked[^1].Start-6650*secondsPerFrame)<1e-6,
+            "132 个片段不截断，使用实际时长和总帧数推算非整数帧率");
+        Check(index.PossibleMisses.Length==2&&Math.Abs(index.PossibleMisses[0].Start-150*secondsPerFrame)<1e-6&&
+            Math.Abs(index.PossibleMisses[0].End-152*secondsPerFrame)<1e-6,
+            "排除多个遮挡共同覆盖的区域，保留同帧其他位置的线索，连续帧合并");
+        Check(MosaicTimeIndex.Read(copy with{Style="马赛克 · 动漫检测"},seconds,default)==null&&
+            MosaicTimeIndex.Read(copy with{Summary="旧版摘要"},seconds,default)==null&&
+            MosaicTimeIndex.Read(copy,double.NaN,default)==null&&MosaicTimeIndex.Read(copy,1,default)==null,
+            "旧版或无可靠时长时忽略附加记录");
+        foreach(string invalid in new[]{valid.Replace("stage,","bad,"),valid.Replace("0.30000","NaN"),
+            valid.Replace("0,203,","0,8000,"),valid.Replace("220,160","700,160"),valid.Replace("1,100,","1,99,"),
+            valid.Replace("0,151,","0,149,"),valid+"0,1\n",valid[..valid.LastIndexOf("1,6650,",StringComparison.Ordinal)]}){
+            File.WriteAllText(csv,invalid);
+            Check(Read()==null,"记录格式、帧序、几何或数量异常时整份忽略");
+        }
+        var bridge=copy with{Regions=2,Summary="已检查 100 帧，遮挡 3 帧，共 1 段。精确判定 · 原始 2（主 2、辅 0、分块 0），保留 2，弱证据 0，补帧区域 1。"};
+        File.WriteAllLines(csv,[raw[0],"0,10,0,0,0.80000,10,20,30,40,640,360","0,12,0,0,0.85000,10,20,30,40,640,360",
+            "1,10,0,0,0.80000,8,18,32,42,640,360","1,11,0,3,0.00000,8,18,32,42,640,360","1,12,0,0,0.85000,8,18,32,42,640,360"]);
+        Check(MosaicTimeIndex.Read(bridge,4.2,default) is {Masked.Length:1,PossibleMisses.Length:0},
+            "同镜头插入的遮挡帧归入同一段，零线索不虚报");
+        using(var large=File.OpenWrite(csv))large.SetLength(MosaicTimeIndex.MaxBytes+1L);
+        Check(Read()==null,"超大定位表不载入");
+        File.Delete(csv);
+        var target=Path.Combine(root,"模拟区域记录.txt");
+        File.WriteAllText(target,valid);
+        bool linked=false;
+        try{File.CreateSymbolicLink(csv,target);linked=true;}
+        catch(Exception error)when(error is UnauthorizedAccessException or IOException){
+            Console.WriteLine("SKIP 当前环境不支持模拟符号链接");
+        }
+        if(linked){
+            Check(Read()==null,"忽略符号链接指向的定位表");
+            File.Delete(csv);
+        }
+        File.Delete(target);
+        return (copy,index);
+    }
+
     // Keep the app, SQLite, settings and synthetic files under one fresh root.
     // Production media validation requires a local fixed drive other than C:.
     static void NavigationCheck(){
@@ -253,12 +323,35 @@ static partial class Program {
             Check(Named<CheckBox>(review,"MosaicPrecision").IsChecked==true&&Option(review,"马赛克").SelectedIndex==1&&
                 Option(review,"动漫检测").SelectedIndex==0&&ActiveOptions() is {Precision:true,Tiled:false,Secondary:false}&&
                 File.ReadAllText(file)==legacy,"旧设置缺少减少误遮时默认勾选，保留模型和贴纸且不主动改写原设置");
+            // Exercise seek controls with a capture callback and no media player.
+            var (sample,indexData)=CheckMosaicMarkers(work);
+            var positions=new List<double>();
+            var markers=new MosaicSegmentList(indexData,positions.Add);
+            var markerWindow=new Window{Owner=review,Width=270,Height=380,Opacity=0,ShowActivated=false,ShowInTaskbar=false,Content=markers};
+            markerWindow.Show();Settle();markerWindow.UpdateLayout();
+            var times=Named<ComboBox>(markers,"MosaicSegmentPicker");
+            Check(times.Items.Count==132&&positions.Count==0&&!Named<Button>(markers,"MosaicPreviousSegment").IsEnabled,
+                "载入完整定位表不播放、不跳转，首段不可再往前");
+            Click(markers,"MosaicNextSegment");
+            Check(positions.Count==1&&Math.Abs(positions[0]-indexData.Masked[1].Start+1)<1e-6,"下一段从目标前一秒播放");
+            times.SelectedIndex=131;Settle();
+            Check(!Named<Button>(markers,"MosaicNextSegment").IsEnabled&&positions.Count==2,"可以直达最后一段，不能越界");
+            Click(markers,"MosaicPossibleMisses");
+            Check(times.Items.Count==2&&times.SelectedIndex==0&&positions.Count==2&&
+                Named<TextBlock>(markers,"MosaicSegmentGuide").Text.Contains("线索"),"切换疑似漏遮只展示线索，不自动播放");
+            Click(markers,"MosaicPlaySegment");Click(markers,"MosaicNextSegment");Click(markers,"MosaicPreviousSegment");
+            Check(positions.Count==5&&Math.Abs(positions[^1]-indexData.PossibleMisses[0].Start+1)<1e-6,"漏遮线索可回放与前后跳转");
+            Click(markers,"MosaicMasked");
+            Check(times.SelectedIndex==131&&positions.Count==5,"两份清单分别保留选段位置");
+            markerWindow.Close();Settle();
             // No media is opened. Check the previous-copy player before playback.
-            var compare=MosaicPlayer.CompareAsync(review,"模拟单集","",new AnimeMosaicResult("","",
-                Path.Combine(work,"模拟副本.mp4"),"",1,"仅测试窗口"),CancellationToken.None);
+            var compare=MosaicPlayer.CompareAsync(review,"模拟单集","原片 00:00:06.0–00:00:09.5",sample,CancellationToken.None);
             Settle();
             var player=review.OwnedWindows.OfType<Window>().Single(w=>AutomationProperties.GetAutomationId(w)=="MosaicComparisonWindow");
             player.Opacity=0;player.ShowInTaskbar=false;player.UpdateLayout();
+            Check(Named<Button>(player,"MosaicFeedback0").Content.ToString()!.Contains("00:00:06.0")&&
+                Named<Button>(player,"MosaicRange0").Content.ToString()!.Contains("00:00:04.1")&&
+                Named<TextBlock>(player,"MosaicIndexHint").Text.Contains("播放后"),"打开前保留平台定位及摘要，不假定固定帧率");
             Check(!Children<Button>(player).Any(b=>b.Name=="ApplyMosaic")&&!Children<CheckBox>(player).Any(b=>b.Name=="ReviewedMosaic")&&
                 Named<Button>(player,"KeepMosaicHold").Content is "关闭对照","上次副本仅供对照，不显示确认和替换入口");
             Click(player,"KeepMosaicHold");

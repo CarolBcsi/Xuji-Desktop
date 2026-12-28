@@ -92,6 +92,82 @@ static partial class Program {
             gate.GetProperty("frequencyUntil").ValueKind==JsonValueKind.Null,"到期门控不继续呈现为有效限制");
         Check(fixture.Writes==0&&!pane.ContinuousRunning,"整个观测回归没有平台写入，也没有开启自动投稿");
         MembershipWriteActivityChecks(pane,Snapshot);
+        PersistedPostingGateChecks(pane,creator,Snapshot,Project);
+        Check(fixture.Writes==0&&!pane.ContinuousRunning,"启动期限观测没有平台写入，隔离授权已移除");
+    }
+
+    static void PersistedPostingGateChecks(CreatorWorkspace pane,NativeCreator creator,
+        Func<JsonElement> snapshot,Func<JsonElement,JsonElement> project){
+        var previous=RuntimePaths.TestDirectory??throw new InvalidOperationException("仅使用隔离库");
+        var account=typeof(NativeCreator).GetProperty(nameof(NativeCreator.Account))!;
+        var original=creator.Account;
+        RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(previous,"gate-observation")).FullName;
+        try{
+            using var db=new Store(RuntimePaths.Database);
+            db.UpsertLibraryShow("local","星港","星港",[],"72");
+            db.SaveBangumiCalendar([new(901,"星港","星港",1,2026)]);
+            db.BindBangumi("local",901);
+            foreach(var key in new[]{"tracking","download","upload"})db.SetPermission("local",key,true);
+            db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+            db.StartDrill();
+            var now=DateTimeOffset.UtcNow;
+            var permit=NativeAutoSlot.Arm(db,99,new NativeCategory(1,"动画","动画综合"),true,now,true);
+            var frequency=db.StartSubmissionFrequencyHold(99,now);
+            var quota=db.StartUploadQuota(100,now);
+            db.HoldPreupload(101,now,now.AddMinutes(7));
+            db.StartSubmissionFrequencyHold(102,now.AddHours(-25));
+            db.StartSubmissionFrequencyHold(103,now);
+            using(var conn=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
+                DataSource=RuntimePaths.Database,Pooling=false}.ToString())){
+                conn.Open();
+                using var command=conn.CreateCommand();
+                command.CommandText="UPDATE native_submission_frequency SET until_utc=9223372036854775807 WHERE uid=103";
+                command.ExecuteNonQuery();
+            }
+            Set(pane,"quotaUntil",null);
+            Set(pane,"postingFrequencyUntil",null);
+            Set(pane,"preuploadUntil",null);
+            Set(pane,"startRequested",true);
+            var starting=pane.CaptureWorkflowRuntime().Gate;
+            Check(starting is {State:"starting",Armed:false,SubmissionBlocked:true}&&starting.FrequencyUntil==frequency,
+                "启动目录尚未就绪也能观察账号限频，不更改未授权状态");
+            Set(pane,"startRequested",false);
+            Set(pane,"slot",permit);
+            var gate=project(snapshot()).GetProperty("gate");
+            Check(gate.GetProperty("state").GetString()=="frequencyWait"&&gate.GetProperty("submissionBlocked").GetBoolean()&&
+                gate.GetProperty("frequencyUntil").GetDateTimeOffset()==frequency&&gate.GetProperty("quotaUntil").ValueKind==JsonValueKind.Null,
+                "首次完成布防即向 MCP 报告已落库的限频，无需等首次自动投稿检查");
+            var memo=Read<object>(pane,"observedPostingLimits");
+            for(int i=0;i<8;i++)pane.CaptureWorkflowRuntime();
+            Check(memo!=null&&ReferenceEquals(memo,Read<object>(pane,"observedPostingLimits"))&&
+                ReferenceEquals(permit,Read<object>(pane,"slot"))&&
+                new[]{"quotaUntil","postingFrequencyUntil","preuploadUntil","nextAfterReceipt"}.All(k=>Member(pane,k).GetValue(pane)==null)&&
+                db.SubmissionFrequencyUntil(99,now)==frequency,"高频查询复用只读快照，不改变授权、调度、下次轮询及库内期限");
+            CreatorWorkflowGateSnapshot Switch(long uid){
+                account.SetValue(creator,new NativeIdentity(uid,"offline"));
+                return pane.CaptureWorkflowRuntime().Gate;
+            }
+            var other=Switch(100);
+            Check(other is {State:"quotaWait",FrequencyUntil:null}&&other.QuotaUntil==quota,
+                "切换账号立即重读日额度，不显示上一账号限频");
+            Check(Switch(101) is {State:"preuploadWait",SubmissionBlocked:true,QuotaUntil:null,FrequencyUntil:null},
+                "预上传等待独立于日额度和投稿限频");
+            Check(Switch(102) is {State:"open",SubmissionBlocked:false,FrequencyUntil:null},
+                "已到期的库内限制不能延长");
+            Check(Switch(103) is {State:"limitCheck",SubmissionBlocked:true,FrequencyUntil:null},
+                "越界期限不显示为开放，也不捏造截止时间");
+            db.SetScopePaused("upload","",true);
+            Check(Switch(99) is {State:"uploadPaused",SubmissionBlocked:true},"本机已暂停投稿时保留手动暂停优先级");
+            RuntimePaths.TestDirectory=Path.Combine(previous,"gate-missing");
+            Check(pane.CaptureWorkflowRuntime().Gate is {State:"limitCheck",SubmissionBlocked:true}&&
+                !File.Exists(RuntimePaths.Database),"观察期间库不可用应报告待核，不初始化新库");
+        }finally{
+            Set(pane,"slot",null);
+            Set(pane,"startRequested",false);
+            Set(pane,"observedPostingLimits",null);
+            account.SetValue(creator,original);
+            RuntimePaths.TestDirectory=previous;
+        }
     }
 
     static void WorkflowIssueProjectionChecks(CreatorWorkspace pane,Func<JsonElement> snapshot,Func<JsonElement,JsonElement> project){

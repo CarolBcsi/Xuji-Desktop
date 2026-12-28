@@ -1,3 +1,5 @@
+using System.IO;
+using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -5,6 +7,70 @@ namespace Xuji.Desktop;
 public sealed partial class CreatorWorkspace {
     CreatorWorkflowIssueSnapshot? lastWorkflowIssue;
     WorkerRenderActivity? workerRender;
+    // Submission fields drive scheduling and may be deliberately unset while
+    // the first directory sync is in flight. Never hydrate them from a poll.
+    sealed record ObservedPostingLimits(long Uid,NativeAutoSlot? Grant,string File,DateTimeOffset ReadAt,
+        DateTimeOffset? QuotaHint,DateTimeOffset? FrequencyHint,DateTimeOffset? PreuploadHint,
+        DateTimeOffset? Quota,DateTimeOffset? Frequency,DateTimeOffset? Preupload,bool UploadPaused,bool Valid);
+    ObservedPostingLimits? observedPostingLimits;
+    ObservedPostingLimits? ObservePostingLimits(DateTimeOffset now){
+        long uid=CurrentUid;
+        if(closed||uid<=0||slot==null&&!WorkflowStartRequested)return observedPostingLimits=null;
+        string path=RuntimePaths.Database;
+        var prior=observedPostingLimits;
+        if(prior!=null&&prior.Uid==uid&&prior.Grant==slot&&prior.File==path&&
+           prior.QuotaHint==CurrentQuota&&prior.FrequencyHint==postingFrequencyUntil&&prior.PreuploadHint==preuploadUntil&&
+           now>=prior.ReadAt&&now-prior.ReadAt<TimeSpan.FromSeconds(prior.Valid?15:2)&&
+           !(prior.Quota<=now||prior.Frequency<=now||prior.Preupload<=now))return prior;
+        DateTimeOffset? quota=null,frequency=null,preupload=null;
+        bool valid=false,uploadPaused=false;
+        try{
+            // A normal Store open can initialize storage. Observation must
+            // never create a database, migrate schema or acquire a write lock.
+            MediaEngine.RejectLinks(path);
+            using var db=new SqliteConnection(new SqliteConnectionStringBuilder{
+                DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false,DefaultTimeout=1
+            }.ToString());
+            db.Open();
+            using var read=db.BeginTransaction(deferred:true);
+            using var cmd=db.CreateCommand();
+            cmd.Transaction=read;
+            cmd.CommandText="""
+                SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('control','scope_pauses','native_upload_quota','native_submission_frequency','native_preupload_backoff')
+                """;
+            var tables=new HashSet<string>();
+            using(var schema=cmd.ExecuteReader())while(schema.Read())tables.Add(schema.GetString(0));
+            valid=tables.Contains("control");
+            if(tables.Contains("scope_pauses")){
+                cmd.CommandText="SELECT paused FROM scope_pauses WHERE scope='upload' AND scope_key=''";
+                var scope=cmd.ExecuteScalar();
+                uploadPaused=scope is 1L;
+                if(scope is not (null or 0L or 1L))valid=false;
+            }
+            cmd.Parameters.AddWithValue("$uid",uid);
+            DateTimeOffset? Until(string table,string column){
+                if(!tables.Contains(table))return null;
+                cmd.CommandText=$"SELECT {column} FROM {table} WHERE uid=$uid";
+                var value=cmd.ExecuteScalar();
+                if(value==null)return null;
+                if(value is not long ticks||ticks<=0||ticks>DateTimeOffset.MaxValue.UtcTicks){
+                    valid=false;
+                    return null;
+                }
+                return ticks>now.UtcTicks?new DateTimeOffset(ticks,TimeSpan.Zero):null;
+            }
+            quota=Until("native_upload_quota","until_utc");
+            frequency=Until("native_submission_frequency","until_utc");
+            preupload=Until("native_preupload_backoff","due");
+            read.Commit();
+        }catch(Exception ex)when(ex is SqliteException or InvalidOperationException or IOException or
+            InvalidDataException or UnauthorizedAccessException or ArgumentException or FormatException or OverflowException){
+            valid=false;
+        }
+        return observedPostingLimits=new(uid,slot,path,now,CurrentQuota,postingFrequencyUntil,preuploadUntil,
+            quota,frequency,preupload,uploadPaused,valid);
+    }
     internal void ObserveWorkerRender(WorkerRenderActivity? current){
         var prior=workerRender;
         workerRender=current;
@@ -21,20 +87,26 @@ public sealed partial class CreatorWorkspace {
             ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
     }
     internal CreatorWorkflowRuntimeSnapshot CaptureWorkflowRuntime(){
-        // This method only copies dispatcher-owned fields. No network, credentials,
-        // permission grants, database writes, or queue reconstruction occurs here.
+        // No network, credentials, permission grants, database writes or queue
+        // reconstruction. A local gate snapshot is separate from the scheduler.
         var now=DateTimeOffset.UtcNow;
         bool loggedIn=client?.Account!=null,armed=slot!=null,paused=CreatorProfile.Paused;
-        var quota=CurrentQuota;
-        var frequency=postingFrequencyUntil>now?postingFrequencyUntil:null;
+        var observed=ObservePostingLimits(now);
+        var quota=observed?.Quota??CurrentQuota;
+        var frequency=observed?.Frequency;
+        if(observed==null&&loggedIn&&CurrentUid==quotaOwner&&postingFrequencyUntil>now)frequency=postingFrequencyUntil;
+        var preupload=observed?.Preupload;
         string gateState=closed?"closed":paused?"paused":VerificationPending?"verificationWait":!loggedIn?"loginRequired":
-            startRequested&&!armed?"starting":autoState is "held" or "cancelled"?"held":
-            !armed?"unarmed":uploadScopePaused?"uploadPaused":quota!=null?"quotaWait":frequency!=null?"frequencyWait":preuploadUntil>now?"preuploadWait":"open";
+            WorkflowStartRequested&&!armed?"starting":autoState is "held" or "cancelled"?"held":
+            !armed?"unarmed":uploadScopePaused||observed?.UploadPaused==true?"uploadPaused":
+            quota!=null?"quotaWait":frequency!=null?"frequencyWait":
+            preupload!=null?"preuploadWait":observed is not {Valid:true}?"limitCheck":"open";
         var gate=new CreatorWorkflowGateSnapshot(gateState,gateState!="open",armed,loggedIn,paused,
             gateState switch{
                 "closed"=>"工作台已关闭。","loginRequired"=>"当前未登录。","paused"=>"自动操作已暂停。",
                 "unarmed"=>"未开启自动投稿授权。","uploadPaused"=>UploadOnlyPause,"quotaWait"=>QuotaLabel(quota!.Value),
-                "preuploadWait"=>PreuploadLabel(preuploadUntil!.Value),
+                "preuploadWait"=>PreuploadLabel(preupload!.Value),
+                "limitCheck"=>"暂时无法核实本机投稿期限，等待重新读取。",
                 "verificationWait"=>VerificationLabel,"starting"=>"已保留启动请求，正在核对启动条件。",
                 "frequencyWait"=>FrequencyHoldLabel(frequency!.Value),"held"=>automaticHint.Text,_=>""
             },quota,frequency,gateState=="verificationWait"?armed?NextReadAt??verification.Until:verification.Until:reconnectAt??NextReadAt);

@@ -78,6 +78,9 @@ internal static class MosaicPlayer {
         var apply=ButtonFor("ApplyMosaic",rejoin?"备份换片并恢复分 P":"备份并替换原片");
         var keep=ButtonFor("KeepMosaicHold",comparison?"关闭对照":"保留副本，暂不替换");
         var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var indexLife=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var indexToken=indexLife.Token;
+        Action<double>? loadSegments=null;
         var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(150)};
         bool opening=false,opened=false,playing=false,ended=false,updating=false,previewed=false,confirmed=false,closed=false;
         double pending=0,lastPosition=0;
@@ -170,6 +173,8 @@ internal static class MosaicPlayer {
             opening=false;
             opened=true;
             timeline.Maximum=player.NaturalDuration.TimeSpan.TotalSeconds;
+            loadSegments?.Invoke(timeline.Maximum);
+            loadSegments=null;
             Play(pending);
         });
         player.MediaFailed+=(_,_)=>{if(opening||opened)Failed();};
@@ -225,27 +230,53 @@ internal static class MosaicPlayer {
         folder.Click+=(_,_)=>OpenExternal(false);
 
         var markers=new StackPanel();
-        void AddJump(string name,(string Label,double Seconds) point,bool priority){
+        void AddJump(StackPanel target,string name,(string Label,double Seconds) point,bool priority){
             var jump=ButtonFor(name,"▶  "+point.Label);
             jump.Margin=new(0,3,0,3);
             jump.ToolTip="从 "+Clock(point.Seconds)+" 开始播放";
             if(priority)CreatorVisual.SetAction(jump,true);
             jump.Click+=(_,_)=>Guard(()=>Play(point.Seconds));
-            markers.Children.Add(jump);
+            target.Children.Add(jump);
         }
         var feedback=Ranges(reviewReason,true).Take(12).ToArray();
         markers.Children.Add(CreatorVisual.Heading("\uE823",feedback.Length>0?"平台反馈时间":"平台反馈"));
-        for(int i=0;i<feedback.Length;i++)AddJump("MosaicFeedback"+i,feedback[i],true);
+        for(int i=0;i<feedback.Length;i++)AddJump(markers,"MosaicFeedback"+i,feedback[i],true);
         var reason=CreatorVisual.Text(reviewReason.Length>0?reviewReason:"平台未提供具体时间，请检查整集。",CreatorVisual.Ink);
         reason.Margin=new(0,4,0,16);
         markers.Children.Add(reason);
-        markers.Children.Add(CreatorVisual.Heading("\uE8B2","自动识别片段"));
+        markers.Children.Add(CreatorVisual.Heading("\uE8B2","逐段检查"));
+        var summary=new StackPanel();
+        var segmentHost=new ContentControl{Content=summary,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        markers.Children.Add(segmentHost);
         var ranges=Ranges(copy.Summary,false).Take(12).ToArray();
+        var hint=CreatorVisual.Text("此副本仅显示摘要时间，仍需检查整集。");
+        hint.Name="MosaicIndexHint";
+        summary.Children.Add(hint);
+        if(MosaicTimeIndex.Supported(copy)){
+            hint.Text="在本窗口播放后加载全部遮挡段和疑似漏遮线索。";
+            async Task LoadSegments(double duration){
+                // Playback duration is unavailable before MediaOpened. Geometry
+                // records have frame numbers but contain no frame rate.
+                hint.Text="正在读取本机片段记录…";
+                try{
+                    var data=await Task.Run(()=>MosaicTimeIndex.Read(copy,duration,indexToken));
+                    if(closed||indexToken.IsCancellationRequested)return;
+                    if(data!=null){
+                        segmentHost.Content=new MosaicSegmentList(data,seconds=>Guard(()=>Play(seconds)));
+                        return;
+                    }
+                }catch(Exception error)when(error is not OutOfMemoryException){
+                    Trace.TraceWarning("片段定位不可用 {0}",error.GetType().Name);
+                }
+                if(!closed)hint.Text="未取得完整定位记录，仅显示摘要时间。";
+            }
+            loadSegments=duration=>_ = LoadSegments(duration);
+        }
         if(ranges.Length>0&&copy.Summary.IndexOf('\n') is int end&&end>0)
-            markers.Children.Add(CreatorVisual.Text(copy.Summary[..end].Trim()));
-        markers.Children.Add(CreatorVisual.Text(ranges.Length==0?copy.Summary:
-            $"共 {copy.Regions} 个区域，显示前 {ranges.Length} 段。点击时间播放。"));
-        for(int i=0;i<ranges.Length;i++)AddJump("MosaicRange"+i,ranges[i],false);
+            summary.Children.Add(CreatorVisual.Text(copy.Summary[..end].Trim()));
+        summary.Children.Add(CreatorVisual.Text(ranges.Length==0?copy.Summary:
+            $"摘要含 {ranges.Length} 段。点击时间播放。"));
+        for(int i=0;i<ranges.Length;i++)AddJump(summary,"MosaicRange"+i,ranges[i],false);
         var side=CreatorVisual.Card(new ScrollViewer{Content=markers,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},12);
         side.Width=262;
@@ -282,6 +313,7 @@ internal static class MosaicPlayer {
         window.PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;window.Close();}};
         window.Closed+=(_,_)=>{
             closed=true;
+            indexLife.Cancel();
             try{Release();}
             finally{result.TrySetResult(!comparison&&confirmed&&!ct.IsCancellationRequested);}
         };
