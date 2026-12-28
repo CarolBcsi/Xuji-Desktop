@@ -323,7 +323,7 @@ static partial class Program {
             Check(Plan().Contains("2 个")&&Plan().Contains("人脸"),"双模型标明基础检测和复核模型的区别");
             var inventory=Named<TextBlock>(review,"MosaicModelInventory");
             var independent=AnimeMosaic.IndependentFile;
-            Check(Plan()=="下次重做 · "+CreatorWorkspace.MosaicDetectionPlan(1,true,AnimeMosaic.HighResolutionFile!=null,independent!=null)&&
+            Check(Plan()=="下次重做 · 仅显卡推理 · "+CreatorWorkspace.MosaicDetectionPlan(1,true,AnimeMosaic.HighResolutionFile!=null,independent!=null)&&
                 (independent==null?!inventory.Text.Contains("独立抽查"):
                  inventory.Text.Contains("独立抽查")&&inventory.Text.Contains("MiB")&&
                  inventory.ToolTip is string locations&&locations.Contains(independent)),
@@ -369,6 +369,70 @@ static partial class Program {
                 File.ReadAllText(file)==legacy,"旧设置缺少减少误遮时默认勾选，保留模型和贴纸且不主动改写原设置");
             // Exercise seek controls with a capture callback and no media player.
             var (sample,indexData)=CheckMosaicMarkers(work);
+            Check(!MosaicGpuSafety.Blocked,"隔离工作区初始不拦截打码");
+            using(var active=MosaicGpuSafety.Begin()){
+                Check(MosaicGpuSafety.Blocked&&!MosaicGpuSafety.Acknowledge(),"活动中的显卡保护不可手动移除");
+                active.Completed();
+            }
+            Check(!MosaicGpuSafety.Blocked,"正常退出清除本次保护");
+            using(MosaicGpuSafety.Begin()){}
+            Check(MosaicGpuSafety.Blocked,"异常退出后再次启动不会自动重跑打码");
+            void RefreshProtection(){
+                typeof(CreatorWorkspace).GetMethod("RefreshMosaicList",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(creator,null);
+                Settle();
+            }
+            RefreshProtection();
+            Check(Named<Button>(review,"ReviewMosaicGpuProtection").IsVisible&&
+                  !Named<Button>(review,"RedoAllMosaicPreviews").IsEnabled&&
+                  Named<TextBlock>(review,"MosaicRedoProgress").Text.Contains("显卡保护"),
+                "打码审阅明确显示保护原因，锁定重做入口");
+            bool denied=false;
+            try{using var nested=MosaicGpuSafety.Begin();}catch(IOException){denied=true;}
+            Check(denied&&MosaicGpuSafety.Acknowledge()&&!MosaicGpuSafety.Blocked,"仅显式确认可清除中断标记");
+            RefreshProtection();
+            Check(!Named<Button>(review,"ReviewMosaicGpuProtection").IsVisible,"解除后隐藏保护按钮");
+            var resume=new MosaicRedoCheckpoint(123456);
+            var options=ActiveOptions();
+            var sampleRound=new NativeSeriesRound(Guid.NewGuid(),"show",3,1,"原片",new string('D',64),
+                EpisodeSplit.DefaultSeries,0,new string('A',64),"10,20");
+            var held=new PostingHold("show","测试作品",200,5,1234,"仅此集"){
+                Subject=3,SeriesEnabled=true,Policy=new("show",3,200,EpisodeSplit.DefaultSeries),
+                Review=new NativeReview(123456,200,5,1234,"BV-example","原稿",1,false,NativeReview.SexualHold,"退回"){
+                    SeriesRound=sampleRound
+                },
+                Receipt=new NativePost(123456,200,5,"原稿","abc",1234,"BV-example","退回",DateTimeOffset.UtcNow)
+            };
+            string Stamp(PostingHold h,AnimeMosaicResult c,MosaicOptions o)=>MosaicRedoCheckpoint.Stamp(h,c,o);
+            var initialStamp=Stamp(held,sample,options);
+            var later=Stamp(held with{Episode=8},sample,options);
+            resume.Save([initialStamp,later]);
+            var afterCrash=new MosaicRedoCheckpoint(123456);
+            var checkpointPath=Directory.GetFiles(Path.Combine(work,"单集打码"),"待重做-*.json").Single();
+            var savedText=File.ReadAllText(checkpointPath);
+            Check(savedText.Length<160&&!savedText.Contains("BV-example")&&
+                Stamp(held with{Policy=held.Policy! with{Token=Guid.NewGuid()}},sample,options)!=initialStamp&&
+                Stamp(held with{Review=held.Review! with{SeriesRound=sampleRound with{Token=Guid.NewGuid()}}},sample,options)!=initialStamp,
+                "只存摘要，回执文字不落盘，原分 P 轮次变化不接续");
+            File.WriteAllText(checkpointPath,"[\"broken\"]");
+            bool broken=false;
+            try{afterCrash.Load();}catch(InvalidDataException){broken=true;}
+            Check(broken,"损坏的中断记录不会用于接续");
+            resume.Save([initialStamp,later]);
+            Check(afterCrash.Load().SequenceEqual([initialStamp,later])&&new MosaicRedoCheckpoint(123457).Load().Length==0,
+                "异常退出可按原顺序找回本账号的两集，其他账号不可见");
+            Check(Stamp(held with{Receipt=held.Receipt! with{Aid=555}},sample,options)!=initialStamp&&
+                Stamp(held,sample with{File="新副本"},options)!=initialStamp&&
+                Stamp(held,sample with{SourceHash="新原片"},options)!=initialStamp&&
+                Stamp(held,sample,options with{Precision=!options.Precision})!=initialStamp&&
+                Stamp(held,sample,options with{Sticker=[42]})!=initialStamp,
+                "换稿、已完成、换原片、改精度或更换贴纸不继承旧重做请求");
+            Check(MosaicRedoCheckpoint.Match(afterCrash.Load(),new[]{(later,8),("changed",5)}).SequenceEqual([8])&&
+                MosaicRedoCheckpoint.Match(afterCrash.Load(),new[]{(later,8),(later,9)}).Length==0,
+                "逐集核对，只续做未变的唯一目标，回执冲突时跳过");
+            afterCrash.FinishOne(initialStamp);
+            Check(resume.Load().SequenceEqual([later]),"完成或取消单集后不因意外退出再次重做");
+            afterCrash.Clear();
+            Check(resume.Load().Length==0,"手动取消整批后不再接续");
             var positions=new List<double>();
             var markers=new MosaicSegmentList(indexData with{FaceContacts=[indexData.Masked[2]]},positions.Add);
             var markerWindow=new Window{Owner=review,Width=270,Height=380,Opacity=0,ShowActivated=false,ShowInTaskbar=false,Content=markers};

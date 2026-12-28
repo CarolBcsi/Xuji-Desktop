@@ -5,22 +5,25 @@ namespace Xuji.Mosaic;
 // Extra evidence for local review. These two heads never change the
 // categories or thresholds of either existing detector.
 internal sealed class CrossDetector : IDisposable {
-    readonly AnimeDetector candidate,face;
-    internal string Device=>candidate.Device==face.Device?candidate.Device:
-        $"复核 {candidate.Device} · 人脸 {face.Device}";
+    readonly OnDemand<AnimeDetector> candidate,face;
+    readonly FileStream reviewFile,faceFile;
+    internal string Device=>candidate.Value.Device;
 
-    internal CrossDetector(string directory,bool gpu){
+    internal CrossDetector(string directory,bool gpu,ModelPool? pool=null){
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         string root=Path.GetFullPath(directory);
         // Pin both files against writes/replacement through graph loading
         // and warm-up. A sidecar next to a model cannot authorize new bytes.
-        using var reviewFile=Pin(Path.Combine(root,"review_v010s.onnx"),44586353,
+        reviewFile=Pin(Path.Combine(root,"review_v010s.onnx"),44586353,
             "E9ACFBFE4DD888D64D1B2B35A7ACDDBC0A84EDE9800CAE48AC7DFB1758943E7A");
-        using var faceFile=Pin(Path.Combine(root,"face_v14s.onnx"),44583229,
-            "403B5BC93B6FF789B7D183418DF4A1364049BAC00C24ACD927604A7FF6891483");
-        candidate=new AnimeDetector(reviewFile.Name,gpu);
-        try{face=new AnimeDetector(faceFile.Name,gpu,AnimeDetector.Head.Face);}
-        catch{candidate.Dispose();throw;}
+        try{
+            faceFile=Pin(Path.Combine(root,"face_v14s.onnx"),44583229,
+                "403B5BC93B6FF789B7D183418DF4A1364049BAC00C24ACD927604A7FF6891483");
+            MosaicGpu.RequireGpu(gpu);
+            pool??=new ModelPool(MosaicGpu.FreeMiB,Console.WriteLine,Thread.Sleep);
+            candidate=new(pool,320,()=>new AnimeDetector(reviewFile.Name,true));
+            face=new(pool,320,()=>new AnimeDetector(faceFile.Name,true,AnimeDetector.Head.Face));
+        }catch{reviewFile.Dispose();faceFile?.Dispose();throw;}
     }
 
     static FileStream Pin(string path,long size,string digest){
@@ -36,11 +39,12 @@ internal sealed class CrossDetector : IDisposable {
         }catch{pin.Dispose();throw;}
     }
 
-    internal List<(int X,int Y,int W,int H,float Score)> DetectCandidate(byte[] rgb)=>candidate.Detect(rgb,640,640);
-    internal List<(int X,int Y,int W,int H,float Score)> DetectFace(byte[] rgb)=>face.Detect(rgb,640,640);
+    internal List<(int X,int Y,int W,int H,float Score)> DetectCandidate(byte[] rgb)=>candidate.Value.Detect(rgb,640,640);
+    internal List<(int X,int Y,int W,int H,float Score)> DetectFace(byte[] rgb)=>face.Value.Detect(rgb,640,640);
 
+    internal void ReleaseCandidate()=>candidate.Dispose();
     public void Dispose(){
         try{face.Dispose();}
-        finally{candidate.Dispose();}
+        finally{candidate.Dispose();reviewFile.Dispose();faceFile.Dispose();}
     }
 }

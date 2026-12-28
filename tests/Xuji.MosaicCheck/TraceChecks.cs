@@ -38,7 +38,7 @@ internal static class TraceChecks {
         var csv=Path.Combine(dir,"区域记录.csv");
         var clip=Path.Combine(dir,"test.mp4");
         ff(["-f","lavfi","-i","color=black:size=320x180:rate=24","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
-            "-t","0.5","-c:v","libx264","-threads","2","-preset","ultrafast","-c:a","aac","-n",clip]);
+            "-t","0.5","-c:v","h264_nvenc","-preset","p4","-c:a","aac","-n",clip]);
         int offsetFrames=0;
         ScanReport Offset(bool veto)=>new MosaicVideo(encoder,clip,Path.Combine(dir,Guid.NewGuid()+".mp4"),
             320,180,"24/1",.5).ProcessVideo(_=>[],_=>{},secondary:_=>[],precision:true,opinion:_=>[],

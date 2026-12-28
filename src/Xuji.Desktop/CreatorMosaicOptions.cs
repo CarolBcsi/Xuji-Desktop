@@ -105,7 +105,7 @@ public sealed partial class CreatorWorkspace {
         modelCount.Name="MosaicModelPlan";
         AutomationProperties.SetAutomationId(modelCount,modelCount.Name);
         void Preview(){
-            modelCount.Text="下次重做 · "+MosaicDetectionPlan(model.SelectedIndex,precision.IsChecked==true,
+            modelCount.Text="下次重做 · 仅显卡推理 · "+MosaicDetectionPlan(model.SelectedIndex,precision.IsChecked==true,
                 AnimeMosaic.HighResolutionFile!=null,AnimeMosaic.IndependentFile!=null);
             var data=style.SelectedIndex switch{1=>ComposeSticker(null),2=>custom,_=>null};
             sample.Source=data==null?null:BitmapSource.Create(256,256,96,96,PixelFormats.Bgra32,null,data,1024);

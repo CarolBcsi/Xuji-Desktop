@@ -19,18 +19,16 @@ try{
     if(secondaryPin!=null&&Convert.ToHexString(SHA256.HashData(secondaryPin))!=
         "04FE3D77980780C1F8297DC6D7F942FD5B3ABE6942A188F742A85241E4F634EB")
         throw new InvalidDataException("辅助检测模型校验失败，请修复安装。");
-    Console.WriteLine("正在准备本机动漫检测模型…");
-    using var detector=new AnimeDetector(model,true);
-    using var secondary=options.Secondary==null?null:new AnimeDetector(options.Secondary,true,true);
-    using var review=secondary!=null&&options.Precision?new CrossDetector(AppContext.BaseDirectory,true):null;
-    using var high=options.Detail==null?null:new HighResolutionDetector(options.Detail,true);
+    var pool=new ModelPool(MosaicGpu.FreeMiB,Console.WriteLine,Thread.Sleep);
+    pool.Prepare(null,224);
+    using var detector=new OnDemand<AnimeDetector>(pool,320,()=>new AnimeDetector(model,true));
+    using var secondary=options.Secondary==null?null:new OnDemand<AnimeDetector>(pool,512,()=>new AnimeDetector(options.Secondary,true,true));
+    using var review=secondary!=null&&options.Precision?new CrossDetector(AppContext.BaseDirectory,true,pool):null;
+    using var high=options.Detail==null?null:new OnDemand<HighResolutionDetector>(pool,960,()=>new HighResolutionDetector(options.Detail,true));
     bool wide=int.Parse(width)*9L==int.Parse(height)*16L;
-    using var independent=options.Independent!=null&&wide?new IndependentDetector(options.Independent,true):null;
-    if(independent!=null)Console.WriteLine("本地独立抽查 · "+independent.Device);
-    if(high!=null)Console.WriteLine("本地高清复核 · "+high.Device);
-    if(review!=null)Console.WriteLine("对分数临界的区域追加动漫与人脸复核…");
-    Console.WriteLine("逐帧检查 · "+detector.Device+(options.Enhanced?" · 分块放大":"")+
-        (secondary==null?"":" · 辅助模型 "+secondary.Device)+(options.Sticker==null?"":" · 贴纸遮挡"));
+    using var independent=options.Independent!=null&&wide?new OnDemand<IndependentDetector>(pool,352,()=>new IndependentDetector(options.Independent,true)):null;
+    Console.WriteLine("逐帧检查 · DirectML"+(options.Enhanced?" · 分块放大":"")+
+        (secondary==null?"":" · 辅助模型")+(options.Sticker==null?"":" · 贴纸遮挡"));
     var work=new MosaicVideo(encoder,source,target,int.Parse(width),int.Parse(height),rate,double.Parse(length));
     // Diagnostics contain geometry and scores only. No frames, titles or
     // account identifiers. Never read these back as an approval signal.
@@ -50,18 +48,27 @@ try{
         Rows(1,masks);
         Rows(2,clues);
     }
-    var report=work.ProcessVideo(frame=>detector.Detect(frame,640,640),Console.WriteLine,
-        options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Detect(frame,640,640),
+    var report=work.ProcessVideo(frame=>detector.Value.Detect(frame,640,640),Console.WriteLine,
+        options.Sticker,options.Enhanced,secondary==null?null:frame=>secondary.Value.Detect(frame,640,640),
         precision:options.Precision,reuseIdentical:true,audit:Audit,trace:options.Trace,
         opinion:review==null?null:review.DetectCandidate,face:review==null?null:review.DetectFace,
-        highResolution:high==null?null:high.Detect,recordClues:rows=>clues=rows,savedDigest:options.SavedDigest,
-        independent:independent==null?null:independent.DetectLabelled,
-        preciseDetail:high==null?null:high.DetectLabelled);
+        highResolution:high==null?null:rgb=>high.Value.Detect(rgb),recordClues:rows=>clues=rows,savedDigest:options.SavedDigest,
+        independent:independent==null?null:rgb=>independent.Value.DetectLabelled(rgb),
+        preciseDetail:high==null?null:rgb=>high.Value.DetectLabelled(rgb),
+        afterScan:()=>{detector.Dispose();secondary?.Dispose();review?.ReleaseCandidate();},
+        beforeEncode:()=>{review?.Dispose();high?.Dispose();independent?.Dispose();pool.Prepare(null,384);});
     var version=typeof(MosaicVideo).Assembly.GetName().Version?.ToString(3);
-    report=report with{DetectorNote=$"{version} · {report.DetectorNote}"+
+    report=report with{DetectorNote=$"{version} · 仅显卡推理 · {report.DetectorNote}"+
         (options.Independent!=null&&!wide?" · 非 16:9，未独立抽查":"")};
     Console.WriteLine("RESULT "+JsonSerializer.Serialize(report));
     return 0;
+}catch(MosaicGpuException ex){
+    Console.Error.WriteLine(ex.Message);
+    return 78;
+}catch(Exception ex)when(ex is Microsoft.ML.OnnxRuntime.OnnxRuntimeException or System.Runtime.InteropServices.COMException
+    or DllNotFoundException or EntryPointNotFoundException){
+    Console.Error.WriteLine("显卡推理或监测组件发生异常，已停止本次打码，未回退 CPU。");
+    return 78;
 }catch(Exception ex){
     Console.Error.WriteLine(ex is InvalidDataException ? ex.Message : "本地处理失败，请检查模型、磁盘、显卡驱动和 FFmpeg。"+ex.GetType().Name);
     return 1;

@@ -125,6 +125,7 @@ internal sealed partial class MosaicVideo {
         Pipe(false,["-map","0:v:0","-an","-vf",filter,"-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
             var rgb=new byte[1280*1280*3];
             while(true){
+                MosaicGpu.Thermal.Check();
                 int got=input.ReadAtLeast(rgb,rgb.Length,false);
                 if(got==0)break;
                 if(got!=rgb.Length||sparse&&cursor==wanted.Length)throw new InvalidDataException("高清复查帧序不完整。");

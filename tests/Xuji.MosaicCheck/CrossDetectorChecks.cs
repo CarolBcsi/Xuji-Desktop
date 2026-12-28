@@ -60,12 +60,12 @@ internal static class CrossDetectorChecks {
 
         var root=Path.Combine(AppContext.BaseDirectory,"tools","mosaic");
         var frame=new byte[640*640*3];
-        using var detector=new CrossDetector(root,false);
+        using var detector=new CrossDetector(root,true);
         Reject(()=>detector.DetectCandidate(new byte[frame.Length-1]),"review requires a complete RGB24 frame");
         Reject(()=>detector.DetectFace(new byte[frame.Length+1]),"face detection rejects extra input bytes");
         var found=detector.DetectCandidate(frame);
         var portraits=detector.DetectFace(frame);
-        check(detector.Device=="CPU"&&found.All(x=>x.Score>=.20f)&&portraits.All(x=>x.Score>=.60f)&&
+        check(detector.Device=="DirectML"&&found.All(x=>x.Score>=.20f)&&portraits.All(x=>x.Score>=.60f)&&
             found.Concat(portraits).All(x=>x.X>=0&&x.Y>=0&&x.W>0&&x.H>0&&x.X+x.W<=640&&x.Y+x.H<=640)&&
             frame.All(b=>b==0),"both packaged ONNX heads run locally without altering the input");
         detector.Dispose();

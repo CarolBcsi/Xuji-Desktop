@@ -207,6 +207,8 @@ public sealed partial class CreatorWorkspace {
         var items=holdRows.Where(h=>h.RequiresManualCheck&&h.Episode>0).OrderBy(HoldTitle).ThenBy(h=>h.Episode).ToArray();
         int ready=items.Count(h=>SavedKey(h) is {} key&&mosaicCopies.ContainsKey(key));
         reviewHome.Content=reviewShortcut.Content=ready>0?$"打码审阅 · {ready} 集待审":items.Length>0?$"打码审阅 · {items.Length} 集待处理":"打码审阅";
+        bool gpuHold=mosaicStop==null&&MosaicGpuSafety.Blocked;
+        if(gpuHold)reviewHome.Content=reviewShortcut.Content="打码审阅 · 显卡保护";
         if(reviewWindow==null)return;
         reviewRows.Children.Clear();
         progressLabel=null;progressKey=null;
@@ -266,13 +268,13 @@ public sealed partial class CreatorWorkspace {
             }
             var generate=HoldAction("PreparePreview",busy?"取消打码":copy==null?"开始打码":"按当前设置重做");
             IdentifyMosaic(generate,(busy?"CancelPreview_":"PreparePreview_")+episodeKey,title+" · "+generate.Content);
-            generate.ToolTip=busy?"仅取消这一集，保留停投状态。":!MosaicSettingsReady?"请先完成上方设置。":
+            generate.ToolTip=gpuHold?MosaicGpuSafety.Notice:busy?"仅取消这一集，保留停投状态。":!MosaicSettingsReady?"请先完成上方设置。":
                 "用当前已保存的遮挡方式和检测设置生成审阅副本，不会自动替换原片或恢复投稿。";
             ToolTipService.SetShowOnDisabled(generate,true);
-            generate.IsEnabled=busy||!MosaicRedoBusy&&MosaicSettingsReady&&mosaicStop==null&&reviewStop==null&&
+            generate.IsEnabled=busy||!gpuHold&&!MosaicRedoBusy&&MosaicSettingsReady&&mosaicStop==null&&reviewStop==null&&
                 CurrentMosaic(item)!=null&&!holdBusy&&pendingHold==null;
             generate.Click+=async(_,_)=>{
-                if(busy){if(lastMosaic==saved)mosaicStop?.Cancel();return;}
+                if(busy){if(lastMosaic==saved)CancelCurrentPreview();return;}
                 if(!MosaicRedoBusy&&MosaicSettingsReady&&holdRows.Contains(item))await MosaicPostingHold(true,item);
             };
             actions.Children.Add(generate);

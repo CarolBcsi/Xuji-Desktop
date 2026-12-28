@@ -21,7 +21,8 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         Detector? secondary=null,bool precision=false,bool reuseIdentical=false,
         Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null,
         Detector? opinion=null,Detector? face=null,Detector? highResolution=null,Action<List<Hit>>? recordClues=null,
-        string? savedDigest=null,LabelledDetector? independent=null,LabelledDetector? preciseDetail=null){
+        string? savedDigest=null,LabelledDetector? independent=null,LabelledDetector? preciseDetail=null,
+        Action? afterScan=null,Action? beforeEncode=null){
         if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
@@ -83,6 +84,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             Pipe(false,["-map","0:v:0","-an","-vf",full.Filter,"-pix_fmt","rgb24","-f","rawvideo","pipe:1"],input=>{
                 var pixels=new byte[Size*Size*3];
                 while(true){
+                    MosaicGpu.Thermal.Check();
                     int got=input.ReadAtLeast(pixels,pixels.Length,false);
                     if(got==0)break;
                     if(got!=pixels.Length)throw new InvalidDataException("镜头核对解码不完整。");
@@ -123,6 +125,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                 int frameStart=hits.Count;
                 for(int i=0;i<views.Length;i++){
                     var rgb=i==0?whole:tile;
+                    MosaicGpu.Thermal.Check();
                     int read=input.ReadAtLeast(rgb,rgb.Length,false);
                     if(read==0&&i==0)return;
                     if(read!=rgb.Length)throw new InvalidDataException("视频帧或放大分块不完整，处理已中止。");
@@ -148,6 +151,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         });
         if(frames<1||Math.Abs(frames-length*fps)>Math.Max(2,.1*fps))
             throw new InvalidDataException("解码帧数与原片时长不符，未生成副本。");
+        afterScan?.Invoke();
         var extra=crossCheck?ConfirmCandidates(hits.Where(x=>x.Source==Origin.Primary).ToList(),opinions,faces,fps)
             .Select(x=>(x.Frame,x.Scene,x.Area)).ToHashSet():null;
         var plan=precision?Refine(hits,w,h,fps,confirmed:extra):null;
@@ -192,6 +196,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         if(hits.Count==0)return new(0,frames,0,plan==null?$"已检查 {frames} 帧，模型未定位到区域，仍可能有漏检。":
             $"已检查 {frames} 帧。"+plan.Summary+"没有达到遮挡条件的区域，请核查原片，仍可能有漏检。"){DetectorNote=note};
 
+        beforeEncode?.Invoke();
         int guard=precision?0:(int)Math.Ceiling(fps*.16),masked=0,ranges=0,begin=-1;
         var stamps=new List<string>();
         string Stamp(int index,bool end=false)=>TimeSpan.FromSeconds(precision&&end?
@@ -205,8 +210,8 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
             $"[1:v]scale={width}:{height}:flags=neighbor,format=gray[mask];"+
             "[p][mask]alphamerge=shortest=1[fg];[bg][fg]overlay=shortest=1:format=yuv420[v]";
         Pipe(true,["-f","rawvideo","-pix_fmt",sticker==null?"gray":"bgra","-s",$"{w}x{h}","-r",rate,"-i","pipe:0",
-            "-filter_complex",graph,"-map","[v]","-map","0:a:0","-c:v","libx264","-threads","3",
-            "-crf","17","-preset","veryfast","-c:a","copy","-map_metadata","-1","-map_chapters","-1",
+            "-filter_complex",graph,"-map","[v]","-map","0:a:0",..MosaicGpu.Encode,
+            "-c:a","copy","-map_metadata","-1","-map_chapters","-1",
             "-movflags","+faststart","-n",target],output=>{
             var mask=new byte[w*h*(sticker==null?1:4)];
             var regions=new List<Box>();
@@ -230,6 +235,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
                     if(stamps.Count<12)stamps.Add(Stamp(begin)+"–"+Stamp(visible?index+1:index,true));
                     begin=-1;
                 }
+                MosaicGpu.Thermal.Check();
                 output.Write(mask);
                 Progress("生成打码副本",index+1,frames);
             }
@@ -240,10 +246,12 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
     }
 
     void Pipe(bool write,string[] args,Action<Stream> work){
+        MosaicGpu.Thermal.Check(true);
         var start=new ProcessStartInfo(encoder){UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardError=true,RedirectStandardInput=write,RedirectStandardOutput=!write};
-        foreach(string arg in new[]{"-nostdin","-hide_banner","-v","error","-xerror","-threads","2",
-            "-filter_threads","2","-filter_complex_threads","2","-protocol_whitelist","file","-i",source}.Concat(args))
+        string[] input=["-nostdin","-hide_banner","-v","error","-xerror","-threads","2",
+            "-filter_threads","2","-filter_complex_threads","2","-protocol_whitelist","file",..MosaicGpu.Decode,"-i",source];
+        foreach(string arg in input.Concat(args))
             start.ArgumentList.Add(arg);
         using var process=Process.Start(start)??throw new IOException("无法启动 FFmpeg。");
         var errors=process.StandardError.ReadToEndAsync();

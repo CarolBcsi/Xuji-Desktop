@@ -278,6 +278,8 @@ internal static class AnimeMosaic {
                 await File.WriteAllBytesAsync(sticker,pixels,token).ConfigureAwait(false);
                 info.ArgumentList.Add("--sticker");info.ArgumentList.Add(sticker);
             }
+            if(MosaicGpuSafety.Blocked)throw new InvalidDataException(MosaicGpuSafety.Notice);
+            using var protection=MosaicGpuSafety.Begin();
             using var process=Process.Start(info)??throw new InvalidDataException("无法启动本地打码。");
             void Stop(){
                 try{if(!process.HasExited)process.Kill(true);}catch(Exception ex)when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){}
@@ -293,12 +295,15 @@ internal static class AnimeMosaic {
                 }
                 await process.WaitForExitAsync(token).ConfigureAwait(false);
                 string error=(await errors.ConfigureAwait(false)).Trim();
+                if(process.ExitCode is 0 or 1)protection.Completed();
+                if(process.ExitCode==78)throw new InvalidDataException(error[Math.Max(0,error.Length-240)..]+" "+MosaicGpuSafety.Notice);
                 if(process.ExitCode!=0||report==null||report.Frames<=0||report.Regions<0||report.MaskedFrames<0||
                     report.MaskedFrames>report.Frames||(report.MaskedFrames==0)!=(report.Regions==0))
                     throw new InvalidDataException("未能完成打码。"+error[Math.Max(0,error.Length-300)..]);
             }finally{
                 Stop();
                 if(!process.HasExited)process.WaitForExit(5000);
+                if(token.IsCancellationRequested&&process.HasExited&&process.ExitCode!=78)protection.Completed();
             }
             token.ThrowIfCancellationRequested();
             if(report.Regions==0)return new(source,digest,"","",0,report.Summary){DetectorNote=report.DetectorNote};

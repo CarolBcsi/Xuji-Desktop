@@ -92,7 +92,7 @@ internal static class PrecisionChecks {
 
         string source=Path.Combine(folder,"精确模式原片.mp4"),target=Path.Combine(folder,"精确模式副本.mp4");
         ff(["-f","lavfi","-i","color=black:size=640x360:rate=20","-f","lavfi","-i","sine=frequency=524:sample_rate=48000",
-            "-t","0.8","-c:v","libx264","-threads","2","-c:a","aac","-n",source]);
+            "-t","0.8","-c:v","h264_nvenc","-preset","p4","-c:a","aac","-n",source]);
         int main=0,aux=0;
         var report=new MosaicVideo(encoder,source,target,640,360,"20/1",.8).ProcessVideo(
             _=>++main==1?[(120,230,40,40,.43f)]:[],_=>{},null,true,_=>{aux++;return [];},true,true);

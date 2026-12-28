@@ -51,7 +51,7 @@ internal static class StickerChecks {
 
         string source=Path.Combine(folder,"贴纸合成原片.mp4"),target=Path.Combine(folder,"贴纸合成副本.mp4");
         ff(["-f","lavfi","-i","color=black:size=640x360:rate=10","-f","lavfi","-i","sine=frequency=773:sample_rate=48000",
-            "-t","1.6","-c:v","libx264","-threads","2","-c:a","aac","-n",source]);
+            "-t","1.6","-c:v","h264_nvenc","-preset","p4","-c:a","aac","-n",source]);
         int primary=0,secondary=0;
         var report=new MosaicVideo(encoder,source,target,640,360,"10/1",1.6).ProcessVideo(
             _=>primary++==5*3+2?[(416,192,64,64,.9f)]:[],_=>{},sticker,true,

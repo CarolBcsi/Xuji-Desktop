@@ -84,13 +84,10 @@ internal static class IndependentChecks {
 
         if(Environment.GetEnvironmentVariable("XUJI_TEST_INDEPENDENT_MODEL") is {Length:>0} model){
             var blank=new byte[1024*576*3];
-            foreach(bool gpu in new[]{false,true}){
-                using var detector=new IndependentDetector(model,gpu);
-                Reject(()=>detector.Detect(new byte[blank.Length-1]),"Nevermore rejects incomplete input");
-                check((gpu?detector.Device is "CPU" or "DirectML":detector.Device=="CPU")&&
-                    detector.Detect(blank).Count==0&&detector.Detect(blank).Count==0,
-                    $"Nevermore real blank-frame inference and session reuse via {detector.Device} (GPU requested {gpu})");
-            }
+            using var detector=new IndependentDetector(model,true);
+            Reject(()=>detector.Detect(new byte[blank.Length-1]),"Nevermore rejects incomplete input");
+            check(detector.Device=="DirectML"&&detector.Detect(blank).Count==0&&detector.Detect(blank).Count==0,
+                $"Nevermore real blank-frame inference and session reuse via {detector.Device}");
         }
     }
 }

@@ -82,27 +82,14 @@ internal abstract class LocalReviewDetector : IDisposable {
             options=new RunOptions();
             inputs[0]=OrtValue.CreateTensorValueFromMemory(input,[1,3,spec.Height,spec.Width]);
             outputs[0]=OrtValue.CreateTensorValueFromMemory(output,[1,spec.Channels,spec.Anchors]);
-            if(gpu){
-                try{
-                    session=Open(path,true);
-                    Device="DirectML";
-                    return;
-                }catch(Exception ex)when(ex is OnnxRuntimeException or DllNotFoundException or
-                    EntryPointNotFoundException or NotSupportedException or COMException){
-                    // CPU fallback is only for provider initialization.
-                }
-            }
-            session=Open(path,false);
-            Device="CPU";
+            MosaicGpu.RequireGpu(gpu);
+            session=Open(path);
+            Device="DirectML";
         }catch{Dispose();throw;}
     }
 
-    InferenceSession Open(string path,bool gpu){
-        using var settings=new SessionOptions{
-            ExecutionMode=ExecutionMode.ORT_SEQUENTIAL,EnableMemoryPattern=!gpu,
-            IntraOpNumThreads=Math.Clamp(Environment.ProcessorCount/2,1,4)
-        };
-        if(gpu)settings.AppendExecutionProvider_DML(0);
+    InferenceSession Open(string path){
+        using var settings=MosaicGpu.CreateOptions(spec.Width,spec.Height);
         var model=new InferenceSession(path,settings);
         try{
             static bool Valid(NodeMetadata node,int[] shape)=>node.IsTensor&&node.ElementType==typeof(float)&&
@@ -135,7 +122,7 @@ internal abstract class LocalReviewDetector : IDisposable {
 
     List<(int X,int Y,int W,int H,float Score,int Label)> Run(InferenceSession model){
         // Request only the detection output, never the prototype mask.
-        model.Run(options,Inputs,inputs,Outputs,outputs);
+        MosaicGpu.Thermal.Infer(true,()=>model.Run(options,Inputs,inputs,Outputs,outputs));
         for(int i=0;i<spec.Anchors;i++)
             if(output[i]>1&&output[spec.Anchors+i]>1)return DecodeLabelled(output,spec);
         throw new InvalidDataException(spec.Name+"模型未返回像素坐标。");

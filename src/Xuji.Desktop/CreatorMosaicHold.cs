@@ -22,6 +22,8 @@ public sealed partial class CreatorWorkspace {
             mosaicScheduled=false;
             if(closed||MosaicRedoBusy||mosaicStop!=null||holdBusy||pendingHold!=null||slot is not {Continuous:true} permit||
                 CreatorProfile.Paused||VerificationPending)return;
+            if(MosaicGpuSafety.Blocked){RefreshMosaicRedoControls();return;}
+            if(RecoverInterruptedRedos())return;
             foreach(var item in holdRows){
                 if(item is not {SeriesEnabled:true,Policy:not null,Review.SeriesRound:not null}||
                    CurrentMosaic(item) is not {} key||mosaicCopies.ContainsKey(key)||
@@ -46,7 +48,7 @@ public sealed partial class CreatorWorkspace {
     FrameworkElement MosaicPanel(){
         mosaicHold.Click+=async(_,_)=>await MosaicPostingHold(false);
         redoMosaic.Click+=async(_,_)=>await MosaicPostingHold(true);
-        cancelMosaic.Click+=(_,_)=>{mosaicStop?.Cancel();cancelMosaic.IsEnabled=false;};
+        cancelMosaic.Click+=(_,_)=>{CancelCurrentPreview();cancelMosaic.IsEnabled=false;};
         IdentityChanged+=owner=>{
             if(owner?.Uid!=redoUid||closed){
                 CancelMosaicRedos();
@@ -58,7 +60,7 @@ public sealed partial class CreatorWorkspace {
                 reviewWindow?.Close();
             }
             if(owner?.Uid==lastMosaic?.Uid&&!closed)return;
-            mosaicStop?.Cancel();
+            CancelCurrentPreview();
             mosaicStatus.Text=mosaicMessage="";
         };
         mosaicStatus.Name="MosaicStatus";
@@ -109,6 +111,12 @@ public sealed partial class CreatorWorkspace {
         if(holdBusy||pendingHold!=null||mosaicStop!=null||(automatic??holdTable.SelectedItem) is not PostingHold item||
            CurrentMosaic(item) is not {} key||client?.ObservedDirectory is not {} directory)return;
         var redo=currentRedo;
+        if(MosaicGpuSafety.Blocked){
+            reviewNotice.Text=MosaicGpuSafety.Notice;
+            mosaicStatus.Text=MosaicGpuSafety.Notice;
+            RefreshMosaicRedoControls();
+            return;
+        }
         if(regenerate&&redo==null&&reviewStop!=null)return;
         if(MosaicRedoBusy&&(!regenerate||automatic==null||redo==null||redo.Key!=key||redo.Hold!=item||
             redoStop is not {IsCancellationRequested:false}))return;
@@ -133,6 +141,10 @@ public sealed partial class CreatorWorkspace {
         try{
             if(!mosaicCopies.TryGetValue(key,out var copy)||regenerate){
                 var options=redo?.Options??ActiveMosaicOptions();
+                if(regenerate&&redo==null&&copy is {Regions:>0}){
+                    currentRedoStamp=MosaicRedoCheckpoint.Stamp(item,copy,options);
+                    SaveRedoQueue(key.Uid,[currentRedoStamp]);
+                }
                 Report("核对本集原片与退回回执…");
                 var progress=new Progress<string>(message=>{
                     if(ReferenceEquals(mosaicStop,stop)&&!token.IsCancellationRequested)Report(message);
@@ -142,7 +154,8 @@ public sealed partial class CreatorWorkspace {
                 copy=await Task.Run(async ()=>{
                     (string File,string Ffmpeg) input;
                     using(var db=new Store(RuntimePaths.Database)){
-                        if(automatic!=null&&!regenerate&&(permit==null||permit!=slot||!permit.CoversMosaic(db,key.Uid,item)))
+                        if(automatic!=null&&(!regenerate||redo?.Recovered==true)&&
+                            (permit==null||permit!=slot||!permit.CoversMosaic(db,key.Uid,item)))
                             throw new InvalidDataException("本集暂未获得当前流程授权。");
                         input=db.MosaicInput(key.Uid,item,directory,token);
                     }
@@ -176,6 +189,7 @@ public sealed partial class CreatorWorkspace {
         }catch(OperationCanceledException){mosaicAttempts[key]=DateTimeOffset.MaxValue;Report("打码已取消。本集仍停投。");}
         catch(Exception ex)when(ex is not OutOfMemoryException){Report(ex.Message+" 本集仍停投。");}
         finally{
+            if(redo==null&&regenerate)FinishOrProtect(true,token.IsCancellationRequested);
             mosaicStop=null;
             cancelMosaic.Content="取消打码";
             RefreshMosaicList();

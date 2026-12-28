@@ -3,6 +3,22 @@ using System.Security.Cryptography;
 using Xuji.Core;
 using Xuji.Mosaic;
 
+if(args is ["--gpu-policy-check"]){
+    // No model load, media decode, GPU dispatch, or user data in this test.
+    GpuPolicyChecks.Run();
+    return;
+}
+if(args is ["--gpu-probe",var probe,var models]){
+    GpuPolicyChecks.Probe(probe,models);
+    return;
+}
+if(args is ["--gpu-codec",var tool,var sample,var samplePreview]){
+    var movie=new MosaicVideo(tool,sample,samplePreview,640,360,"24/1",2);
+    var codecReport=movie.ProcessVideo(_=>[(160,220,40,40,.95f)],_=>{});
+    if(codecReport.Frames!=48||codecReport.MaskedFrames!=48||!File.Exists(samplePreview))throw new Exception("preview failed");
+    Console.WriteLine("PASS 48 frames CUDA decode, synthetic masks, NVENC preview");
+    return;
+}
 if(args is not [var encoder,var scratch]||!Path.IsPathFullyQualified(scratch)||
    Path.GetPathRoot(scratch)!.Equals(@"C:\",StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException("Supply absolute FFmpeg path and a non-system temporary directory.");
@@ -20,7 +36,10 @@ async Task Reject(Func<Task> action,string label){
 }
 byte[] FF(params string[] options){
     var info=new ProcessStartInfo(encoder){CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true};
-    foreach(string arg in new[]{"-v","error","-nostdin","-threads","2"}.Concat(options))info.ArgumentList.Add(arg);
+    foreach(string arg in new[]{"-v","error","-nostdin","-threads","2"})info.ArgumentList.Add(arg);
+    if(options is ["-i",_,..]&&!options.Contains("0:a:0"))
+        foreach(var arg in MosaicGpu.Decode)info.ArgumentList.Add(arg);
+    foreach(string arg in options)info.ArgumentList.Add(arg);
     using var p=Process.Start(info)!;
     using var copy=new MemoryStream();
     p.StandardOutput.BaseStream.CopyTo(copy);
@@ -56,7 +75,7 @@ if(Environment.GetEnvironmentVariable("XUJI_TEST_DETAIL_MODEL") is {} xlFile){
 TraceChecks.Run(folder,Check);
 TraceChecks.Replay(folder,encoder,FF,Check);
 FF("-f","lavfi","-i","testsrc2=size=1920x1080:rate=24000/1001","-f","lavfi","-i","anullsrc=r=48000:cl=stereo",
-    "-t","20","-c:v","libx264","-threads","3","-preset","ultrafast","-c:a","aac","-n",input);
+    "-t","20","-c:v","h264_nvenc","-preset","p4","-c:a","aac","-n",input);
 string original=Hash(input);
 var timer=Stopwatch.StartNew();
 var empty=await AnimeMosaic.RunAsync(input,encoder,folder,new Progress<string>(),default);

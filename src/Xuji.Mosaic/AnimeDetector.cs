@@ -36,32 +36,17 @@ internal sealed class AnimeDetector : IDisposable {
             // Prebinding enforces the output shape even for a dynamic ONNX
             // graph. An incompatible orientation fails in Run before parsing.
             outputTensors[0]=OrtValue.CreateTensorValueFromMemory(output,[1,output.Length/Anchors,Anchors]);
-            if(useGpu){
-                try{
-                    session=Open(modelPath,true);
-                    Device="DirectML";
-                    return;
-                }catch(Exception error)when(error is OnnxRuntimeException or DllNotFoundException or
-                    EntryPointNotFoundException or NotSupportedException or System.Runtime.InteropServices.COMException){
-                    // Some systems expose DML but fail to initialize the adapter
-                    // or compile its graph. Retry only during initialization.
-                }
-            }
-            session=Open(modelPath,false);
-            Device="CPU";
+            MosaicGpu.RequireGpu(useGpu);
+            session=Open(modelPath);
+            Device="DirectML";
         }catch{
             Dispose();
             throw;
         }
     }
 
-    InferenceSession Open(string path,bool gpu){
-        using var settings=new SessionOptions{
-            ExecutionMode=ExecutionMode.ORT_SEQUENTIAL,
-            EnableMemoryPattern=!gpu,
-            IntraOpNumThreads=Math.Clamp(Environment.ProcessorCount/2,1,4)
-        };
-        if(gpu)settings.AppendExecutionProvider_DML(0);
+    InferenceSession Open(string path){
+        using var settings=MosaicGpu.CreateOptions(Side,Side);
         var candidate=new InferenceSession(path,settings);
         try{
             Validate(candidate.InputMetadata,Inputs[0],[1,3,Side,Side]);
@@ -100,7 +85,7 @@ internal sealed class AnimeDetector : IDisposable {
     }
 
     List<(int X,int Y,int W,int H,float Score)> Run(InferenceSession model){
-        model.Run(options,Inputs,inputTensors,Outputs,outputTensors);
+        MosaicGpu.Thermal.Infer(false,()=>model.Run(options,Inputs,inputTensors,Outputs,outputTensors));
         // A raw YOLO head predicts pixel centers across the entire grid even
         // for an empty frame. A zeroed result or a normalized-coordinate model
         // would otherwise silently mask only the upper-left pixel, if any.

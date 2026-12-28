@@ -312,6 +312,9 @@ public sealed partial class CreatorWorkspace {
             follow.IsChecked=true;
             automaticHint.Text=$"全流程运行中 · {ScopeLabel(permit)} · 正在核对账号、回执与本次合集。";
             localScan.Start();
+            // The first account sync can precede authorization of this flow.
+            // Revisit preview work even if the next receipt refresh is far away.
+            ScheduleMosaic();
         }catch(Exception ex){
             if(!waitingForFlow&&autoState=="cancelled"){ReleaseFlow();return;}
             Disarm("held",ex is InvalidOperationException or InvalidDataException?ex.Message:"未能启动全流程，请核对资料库、账号及后台。");
