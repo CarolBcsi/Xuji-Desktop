@@ -42,7 +42,7 @@ internal readonly record struct ProgrammeAdCache(string Folder, string Fingerpri
     {
         string material = FormattableString.Invariant($"{digest}/{bytes}/{media.Width}/{media.Height}/{media.Duration:0.000}");
         string Key(string version) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(version + "/" + material)));
-        return new(RuntimePaths.Data, Key("ad-v3"), Key("ad-v2"));
+        return new(RuntimePaths.Data, Key("ad-v4"), Key("ad-v3"));
     }
 
     static string Checksum(string key, string result) =>
@@ -78,8 +78,8 @@ internal readonly record struct ProgrammeAdCache(string Folder, string Fingerpri
                 || report.Hits.Any(h => h == null || h.Seconds < 0 || h.Seconds > media.Duration || string.IsNullOrWhiteSpace(h.Kind)
                     || string.IsNullOrWhiteSpace(h.Reason)) || string.IsNullOrWhiteSpace(report.Reason)
                 || report.Caption is not ("简中" or "繁中" or "简繁" or "非中文" or "无字幕" or "未知")) return null;
-            // v2 did not distinguish foreign dialogue from missing evidence.
-            // Its negative reports cannot qualify an original for a new use.
+            // Earlier reports may miss foreign dialogue or non-gambling
+            // download and registration promotions. Recheck current bytes.
             return report with { Cached = true, Elapsed = TimeSpan.Zero };
         }
         catch (Exception ex) when (CacheFailure(ex)) { return null; }

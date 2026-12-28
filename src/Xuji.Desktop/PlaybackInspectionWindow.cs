@@ -47,8 +47,8 @@ internal sealed class PlaybackInspectionWindow:Window {
         var count=new TextBlock{Name="InspectionCount",VerticalAlignment=VerticalAlignment.Center,Foreground=SourceUi.Secondary};
         Add(SourceUi.Heading("\uE9D9","广告与字幕检查",count));
         var hint=new TextBlock{Name="InspectionGuide",Text=
-            $"本机每 {ProgrammeAd.Step} 秒抽一帧查画面博彩推广，可能漏检或误判。普通字幕组和压制署名保留，不查语音。\n"+
-            "确认博彩广告才屏蔽对应线路。疑似、检查未完或片中署名持续大面积遮挡时换源，不封线。\n"+
+            $"本机每 {ProgrammeAd.Step} 秒抽帧查博彩、扫码下载和注册福利，可能漏检或误判。保留正常署名，不查语音。\n"+
+            "确认推广即屏蔽对应线路。疑似、检查未完或片中署名持续大面积遮挡时换源，不封线。\n"+
             "简繁未知不等于无字幕。非中文或明确无字幕时，自动下载只跳过当前候选，继续尝试其他源。",
             TextWrapping=TextWrapping.Wrap,Foreground=SourceUi.Secondary,Margin=new Thickness(0,0,0,7)};
         Add(hint);

@@ -64,6 +64,12 @@ internal static partial class Program
             }
             const string overlay = "澳门新葡京  注册送彩金";
             CueChecks();
+            foreach(var (name,text) in new[]{("scan","字幕组  扫码下载"),("reward","压制  注册福利"),("ordinary","星空字幕组  压制  小明")}){
+                var sample=await Make(dir,name,18,Draw(text,"22:y=22",34));
+                var ad=await Scan(sample);
+                Require(name=="ordinary"?ad.State==ProgrammeAdState.NoEvidence:
+                    ad.State==ProgrammeAdState.Detected&&ad.ConfirmedHit!=null,"本机 OCR 区分署名和推广 "+text);
+            }
             var boundaries = await Make(dir, "head-middle-tail", 48,
                 Draw(overlay) + ":enable='lt(t,7)+between(t,19,26)+gte(t,41)'");
             var timeline = await Scan(boundaries);

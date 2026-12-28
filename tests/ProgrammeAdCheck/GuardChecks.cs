@@ -94,12 +94,24 @@ internal static partial class Program
         Require(unrelated.Level == nowhere, "画面角落与底部或另一侧不串联成证据");
         var weak = ProgrammeAd.Classify(ProgrammeAd.Simplify("新葡京会员专区"));
         Require(ProgrammeAd.Summarize([weak, weak], default).State == ProgrammeAdState.Suspected, "重复弱线索仅标可疑");
-        foreach(string credit in new[]{"TEST.INVALID 扫码下载","星空字幕组 扫码下载 WWW.TEST.INVALID",
-            "压制：小明","翻译组 注册领取福利","新用户注册送 TEST.INVALID","字幕組 製作 由小明壓製"}){
+        foreach(string credit in new[]{"星空字幕组 WWW.TEST.INVALID","压制：小明","翻译组 校对：小蓝",
+            "字幕組 製作 由小明壓製","谨防扫码下载诈骗","不要扫描二维码领取福利","今天要注册一个账号"}){
             var ordinary=ProgrammeAd.Classify(ProgrammeAd.Simplify(credit));
             Require(ProgrammeAd.Summarize([ordinary,ordinary],default).State==ProgrammeAdState.NoEvidence,
-                "普通署名或无博彩证据不误封 "+credit);
+                "普通署名、对白及防骗提醒不误封 "+credit);
         }
+        foreach(string promotion in new[]{"扫码下载","注册福利","TEST.INVALID 扫码下载",
+            "星空字幕组 扫码下载 WWW.TEST.INVALID","压制：小明 扫码领红包","翻译组 注册领取福利",
+            "新用户注册送 TEST.INVALID","掃碼下載","註冊即送大禮包","立即扫描下方二维码免费下载",
+            "扫码 · 下载","首充送大礼","SCAN TO DOWNLOAD","SIGN UP BONUS"}){
+            var call=ProgrammeAd.Classify(ProgrammeAd.Simplify(promotion));
+            Require(ProgrammeAd.Summarize([call],default) is {State:ProgrammeAdState.Detected,ConfirmedHit:not null},
+                "消费引流独立拦截 "+promotion);
+        }
+        Require(ProgrammeAd.Measure([new("星空字幕组 扫码",110,100,330,135),new("下载",130,140,245,165)]).Level==clear,
+            "同一署名区内拆行扫码下载仍拦截");
+        Require(ProgrammeAd.Measure([new("扫码",10,10,105,30),new("下载",600,440,700,466)]).Level==nowhere,
+            "不同区域不拼凑下载邀请");
         var small=ProgrammeAd.Measure([new("星空字幕组",30,30,220,59)]);
         var large=ProgrammeAd.Measure([new("压制：星空字幕组",120,200,840,300)]);
         var sequence=Enumerable.Repeat(small,200).ToArray();

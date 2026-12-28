@@ -34,14 +34,16 @@ internal static partial class ProgrammeAd
 
     internal static Feature Classify(string t)
     {
+        if(t is "新葡京" or "澳门新葡京" or "新葡萄京" or "澳门新葡萄京")
+            return new(Confidence.Likely,"独立出现博彩品牌标识");
         if (t.Length < 4 || Has(t, "反诈", "戒赌", "禁止赌博", "切勿", "远离赌博", "警惕", "谨防",
-            "不要相信", "不要点击", "请勿", "拒绝赌博", "防范诈骗", "骗局", "举报赌博"))
+            "不要相信", "不要点击", "请勿", "拒绝赌博", "防范诈骗", "骗局", "举报赌博",
+            "不要扫码","不要扫描","不要注册","不要下载","勿扫码","禁止扫码","别扫码","别下载","拒绝扫码","被骗","上当"))
             return default;
         bool brand = Has(t, "新葡京", "新葡萄京", "澳门新普京", "澳门葡京", "威尼斯人", "金沙娱乐城", "开元棋牌", "真人荷官", "博彩平台", "在线赌场", "网络赌场",
             "体育博彩", "体育投注", "百家乐", "彩票投注平台", "棋牌娱乐", "澳门赌场", "电子游艺", "真人娱乐", "澳门永利");
         bool wager = brand || Has(t, "博彩", "下注", "投注", "赌场", "六合彩", "赌球", "赌注", "娱乐城", "购彩",
             "买球", "彩票", "棋牌", "CASINO", "SPORTSBET", "FREEBET", "FREESPINS", "真人视讯", "赌城");
-        if(!wager)return default;
         bool offer = Has(t, "注册送", "注册即送", "首充", "首存", "首冲", "首储", "开户送", "充值送", "送彩金",
             "彩金", "返水", "投注返", "存款送", "充值返", "赠送体验金", "免费送", "新人红包", "新用户福利",
             "限时优惠", "注册领取", "免费领取", "领红包", "送现金", "独家优惠", "免费试玩") || NumberOffer.IsMatch(t);
@@ -54,21 +56,38 @@ internal static partial class ProgrammeAd
         // ordinary English lines or end credits as promotions.
         if (Has(t,"DONOT","DON'T","NEVERCLICK","SCAM","FRAUD","WARNING","AVOIDGAMBLING",
             "GAMBLINGHELP","RESPONSIBLEGAMBLING","STOPGAMBLING","GAMBLINGADDICTION")) return default;
+        // A credit is not an exemption for a marketing call to action. The
+        // words must occur in one overlay, never across distant text boxes.
+        if(DirectPromotion(t))return new(Confidence.Clear,"画面引导扫码下载、注册领福利或充值消费");
         bool incentive=Has(t,"DEPOSITBONUS","SIGNUPBONUS","WELCOMEBONUS","FREEBET","FREESPINS","BONUSCODE");
         bool join=Has(t,"SIGNUPNOW","REGISTERNOW","BETNOW","CLAIMYOURBONUS","PLAYNOW","JOINNOW");
         if (incentive && (join || site))
             return new(Confidence.Clear,"同一区域出现投注奖励和推广入口");
-        if (join || incentive)
+        if (wager && (join || incentive))
             return new(Confidence.Likely,"投注奖励或邀请与博彩字样或网址相邻");
         if (!site && Has(t, "我在", "我们去", "听说", "你说", "我说", "你知道", "被骗", "上当", "不要去", "你去过", "怎么会"))
             return default;
-        if (offer || invite || site && !IsCredit(t) || brand && Has(t, "官网", "注册即", "二维码"))
+        if (wager && (offer || invite || site && !IsCredit(t)) || brand && Has(t, "官网", "注册即", "二维码"))
             return new(Confidence.Clear, "同一区域出现博彩推广和网址、邀约或奖励");
+        if(offer&&(site||invite))return new(Confidence.Clear,"奖励信息和推广入口同时出现");
+        if(site&&invite)return new(Confidence.Likely,"网址与推广邀请相邻");
         if (brand && Has(t, "会员专区", "线上游戏", "迎新活动", "在线代理", "娱乐热线", "专属福利"))
             return new(Confidence.Possible, "画面疑似娱乐场推广，缺少明确邀请或奖励信息");
         return default;
     }
 
+    static bool DirectPromotion(string text){
+        string t=string.Concat(text.Where(char.IsLetterOrDigit));
+        return Has(t,"扫码下载","扫码立即下载","扫码安装","扫码注册","扫码领取","扫码领福利","扫码领红包",
+            "扫码领礼包","扫码充值","扫码有礼","扫码即可下载","扫码免费下载","扫描下载","扫码获取APP",
+            "注册福利","注册享福利","注册有礼","注册即送","注册送","注册领","注册就送","注册即领",
+            "注册送彩金","充值返现","首充送","首存送","开户送","首充福利","点击下载APP","立即下载APP",
+            "SCANTODOWNLOAD","SCANQRCODETODOWNLOAD","SCANANDDOWNLOAD","SIGNUPBONUS","REGISTERFORBONUS")||
+            Has(t,"扫码","扫描二维码","扫一扫","扫二维码","长按识别","识别二维码","扫描下方二维码")&&
+                Has(t,"下载","注册","安装","福利","红包","礼包","领券","领取","充值","优惠","购买","入群")||
+            Has(t,"注册","新用户","开通会员","下载APP")&&Has(t,"福利","首充","奖励","礼包","红包","优惠","返现","彩金","领券","赠送","免费领","送现金","赢现金")||
+            Has(t,"注册","首充","首存","开户","充值")&&NumberOffer.IsMatch(t);
+    }
     static bool IsCredit(string t)=>Has(t,"字幕组","字幕制作","压制组","压制发布","压制制作","压制人员","压制：","压制:","翻译组","ENCODEDBY","FANSUB");
 
     static int Zone(ProgrammeAdLine line) =>
@@ -100,7 +119,8 @@ internal static partial class ProgrammeAd
             if (best.Level == Confidence.Clear) return best;
             for (int j = Math.Max(0, i - 5); j < i; j++)
             {
-                if (!Adjacent(lines[j], line)||IsCredit(text)||IsCredit(texts[j])) continue;
+                if (!Adjacent(lines[j], line)) continue;
+                if((IsCredit(text)||IsCredit(texts[j]))&&!DirectPromotion(texts[j]+text))continue;
                 mark = Classify(texts[j] + text);
                 if (mark.Level > best.Level) best = mark with { Zone = Zone(line) };
                 if (best.Level == Confidence.Clear) return best;
