@@ -72,7 +72,10 @@ internal sealed record AnimeMosaicResult(string Source,string SourceHash,string 
     public string? DetectorNote {get;init;}
     public int? HintRows {get;init;}
 }
+internal enum MosaicReviewMode { Balanced,Light,Full }
 internal sealed record MosaicOptions(string Style,byte[]? Sticker,bool Tiled,bool Secondary,bool Precision=true){
+    internal MosaicReviewMode ReviewMode {get;init;}=MosaicReviewMode.Balanced;
+    internal bool UseIndependent=>Secondary&&Precision&&ReviewMode!=MosaicReviewMode.Light;
     internal string? ExpectedTraceHash {get;init;}
 }
 
@@ -265,9 +268,10 @@ internal static class AnimeMosaic {
                 if(options.Precision&&HighResolutionFile is {} detail){
                     MediaEngine.RejectLinks(detail);
                     info.ArgumentList.Add("--detail");info.ArgumentList.Add(detail);
-                    if(IndependentFile is {} independent){
+                    if(options.UseIndependent&&IndependentFile is {} independent){
                         MediaEngine.RejectLinks(independent);
                         info.ArgumentList.Add("--independent");info.ArgumentList.Add(independent);
+                        if(options.ReviewMode==MosaicReviewMode.Full)info.ArgumentList.Add("--full-review");
                     }
                 }
             }

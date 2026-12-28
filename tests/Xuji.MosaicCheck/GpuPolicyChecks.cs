@@ -71,5 +71,11 @@ static class GpuPolicyChecks {
         adjusted.Prepare(()=>released++,320);
         adjusted.Prepare(()=>{},320);
         Verify(released==1&&memory.Count==0,"free a cold model and proceed immediately if the next one fits");
+        OffsetChecks.Run(Verify);
+        var defaultReview=MosaicOptions.Parse([]);
+        Verify(!defaultReview.FullReview,"balanced review by default");
+        Verify(MosaicThermalGuard.Gap(10,true,66,4)>MosaicThermalGuard.Gap(10,true,66,0)
+            &&MosaicThermalGuard.Gap(10,true,68)>MosaicThermalGuard.Gap(10,true,62),
+            "slow down before reaching temperature limits or during a fast rise");
     }
 }

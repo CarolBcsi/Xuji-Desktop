@@ -5,16 +5,18 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
     internal string? SavedDigest {get;init;}
     internal string? Detail {get;init;}
     internal string? Independent {get;init;}
+    internal bool FullReview {get;init;}
     internal const int StickerSize=256;
     internal const int StickerBytes=StickerSize*StickerSize*4;
 
     internal static MosaicOptions Parse(string[] arguments){
-        bool enhanced=false,precision=false;
+        bool enhanced=false,precision=false,fullReview=false;
         string? secondary=null,trace=null,detail=null,digest=null,independent=null;
         byte[]? sticker=null;
         for(int index=0;index<arguments.Length;index++){
             var name=arguments[index];
             if(name=="--precision"&&!precision){precision=true;continue;}
+            if(name=="--full-review"&&!fullReview){fullReview=true;continue;}
             if(name=="--enhanced"&&!enhanced){enhanced=true;continue;}
             if(name=="--saved-digest"){
                 if(digest!=null||++index>=arguments.Length||arguments[index].Length!=64||!arguments[index].All(char.IsAsciiHexDigit))
@@ -54,6 +56,7 @@ internal sealed record MosaicOptions(bool Enhanced,byte[]? Sticker,string? Secon
         if(detail!=null&&(!precision||secondary==null))throw new InvalidDataException("高清复核需要双模型和减少误遮。");
         if(digest!=null&&trace==null)throw new InvalidDataException("缺少检测记录。");
         if(independent!=null&&detail==null)throw new InvalidDataException("独立抽查需要高清模型共同复核。");
-        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail,SavedDigest=digest,Independent=independent};
+        if(fullReview&&independent==null)throw new InvalidDataException("深度复核需要独立抽查模型。");
+        return new(enhanced,sticker,secondary,precision){Trace=trace,Detail=detail,SavedDigest=digest,Independent=independent,FullReview=fullReview};
     }
 }

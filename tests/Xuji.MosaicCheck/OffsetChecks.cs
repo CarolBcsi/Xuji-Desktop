@@ -10,6 +10,23 @@ internal static class OffsetChecks {
         check(ShortHoles([left,right with{Scene=2}]).Count==0&&ShortHoles([left,right with{Frame=22}]).Count==0,
             "never infer a hole across cuts or extend an open track");
         var rows=new[]{spot,spot with{Frame=19},spot with{Frame=20}}.ToList();
+        var samples=new[]{spot with{Frame=6},spot with{Frame=18},spot with{Frame=30}};
+        var span=Enumerable.Range(0,37).ToList();
+        var shots=span.Select(i=>i<22?1:2).ToList();
+        var seed=MosaicVideo.ReviewSeeds(span,[6,18,30],[9,10,11]);
+        check(seed.SequenceEqual([6,9,10,11,18,30]),"balanced mode checks every anchor and every short hole");
+        var nearby=MosaicVideo.ReviewNeighbours(span,seed,shots,12,samples,
+            [spot,spot with{Frame=6,Area=new(10,10,30,30)}]);
+        check(nearby.Contains(17)&&nearby.Contains(19)&&!nearby.Contains(22)&&!nearby.Contains(30)&&
+            !nearby.Contains(18)&&!nearby.Contains(0),"expand local evidence only, excluding cuts and measured frames");
+        check(MosaicVideo.ReviewNeighbours(span,seed,shots,12,samples,[]).Length==0,
+            "no second XL sweep without overlapping independent evidence");
+        check(MosaicVideo.ReviewSeeds([2,3,4],[],[]).SequenceEqual([2,3,4]),
+            "always check small windows in full");
+        var tail=Enumerable.Range(0,60).ToList();
+        var nearbyTail=ReviewNeighbours(tail,[18],tail.Select(n=>n<40?1:2).ToList(),23,[spot],[spot]);
+        check(nearbyTail.Contains(3)&&nearbyTail.Contains(39)&&!nearbyTail.Contains(40),
+            "extend over a second sampling interval in both directions but stop at the cut");
         check(OffsetAgreement(rows,rows,[]).SequenceEqual(rows),"an independent and XL match on all three neighboring frames");
         check(OffsetAgreement(rows,[spot,rows[2]],[]).Count==0&&OffsetAgreement(rows,[spot,rows[1] with{Scene=2}],[]).Count==0,
             "a single XL match or a scene change never triggers a new mask");

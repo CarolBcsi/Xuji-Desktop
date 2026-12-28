@@ -14,7 +14,7 @@ internal sealed class MosaicRedoCheckpoint(long uid) {
     internal static string Stamp(PostingHold hold,AnimeMosaicResult copy,MosaicOptions options)=>Fingerprint(new{
         hold.ShowId,hold.Subject,hold.Collection,hold.Episode,hold.Aid,hold.Receipt,hold.Review,
         hold.SeriesEnabled,hold.Policy,policyToken=hold.Policy?.Token,copy.Source,copy.SourceHash,copy.File,copy.ResultHash,copy.TraceHash,
-        options.Style,options.Tiled,options.Secondary,options.Precision,
+        options.Style,options.Tiled,options.Secondary,options.Precision,options.ReviewMode,
         sticker=options.Sticker==null?null:Convert.ToHexString(SHA256.HashData(options.Sticker))
     });
     internal static T[] Match<T>(string[] requested,IEnumerable<(string Stamp,T Value)> available){

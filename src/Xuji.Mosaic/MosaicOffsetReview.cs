@@ -76,14 +76,37 @@ internal sealed partial class MosaicVideo {
         return keep.OrderBy(x=>x.Frame).ThenByDescending(x=>x.Score).ToList();
     }
 
+    // Short gaps are checked in full. The first pass over other candidate
+    // windows measures the grid points, without inventing any new votes.
+    internal static int[] ReviewSeeds(IReadOnlyList<int> wanted,HashSet<int> probes,HashSet<int> holes){
+        if(wanted.Count<=12)return wanted.ToArray();
+        var seeds=wanted.Where(n=>probes.Contains(n)||holes.Contains(n)).ToArray();
+        return seeds.Length==0?wanted.ToArray():seeds;
+    }
+    internal static int[] ReviewNeighbours(IReadOnlyList<int> wanted,int[] seeds,IReadOnlyList<int> scenes,
+        int radius,IEnumerable<Hit> measured,IEnumerable<Hit> details){
+        var locations=measured.ToLookup(h=>h.Frame);
+        var checkedFrames=seeds.ToHashSet();
+        var expand=new HashSet<int>();
+        foreach(var d in details){
+            if(!checkedFrames.Contains(d.Frame)||!locations[d.Frame].Any(h=>h.Scene==d.Scene&&
+                Shared(h.Area,d.Area)*5>=Math.Min(AreaOf(h.Area),AreaOf(d.Area))))continue;
+            for(int k=Math.Max(0,d.Frame-radius);k<=Math.Min(scenes.Count-1,d.Frame+radius);k++)
+                if(scenes[k]==d.Scene&&!checkedFrames.Contains(k))expand.Add(k);
+        }
+        return wanted.Where(expand.Contains).ToArray();
+    }
+
     // Sample halfway between the existing probes. Use a separate original
     // decode at native detector resolution. Probe both sides of a new hit,
     // and check short internal gaps even when neither base detector fired.
     (List<Hit> Rows,List<Hit> Accepted,string Note) OffsetReview(List<int> scenes,List<Hit> masks,
-        double fps,string timing,LabelledDetector independent,LabelledDetector high,Detector face,List<Hit> faceChecks,Action<string> status){
+        double fps,string timing,LabelledDetector independent,LabelledDetector high,Detector face,List<Hit> faceChecks,Action<string> status,
+        bool fullReview,Action? afterIndependent){
         int step=Math.Max(1,(int)Math.Round(fps/2)),offset=step/2;
         var covered=masks.ToLookup(m=>m.Frame);
-        var extra=ShortHoles(masks);
+        var holes=ShortHoles(masks);
+        var extra=new HashSet<int>(holes);
         var candidates=new List<Hit>();
         var broadLabels=new Dictionary<Hit,int>();
         var detailLabels=new Dictionary<Hit,int>();
@@ -111,6 +134,7 @@ internal sealed partial class MosaicVideo {
         }
         var follow=extra.Where(n=>n%step!=offset).Order().ToArray();
         SelectedSource(timing,follow,false,Inspect);
+        afterIndependent?.Invoke();
         var byFrame=candidates.ToLookup(h=>h.Frame);
         var supported=candidates.Where(h=>byFrame[h.Frame-1].Concat(byFrame[h.Frame+1]).Any(o=>
             o.Scene==h.Scene&&Overlap(o.Area,h.Area)>=.45)).OrderBy(h=>h.Frame).ToList();
@@ -118,8 +142,10 @@ internal sealed partial class MosaicVideo {
         var detail=new List<Hit>();
         var reduced=new byte[640*640*3];
         int inspected=0;
-        if(wanted.Length>0)status($"独立抽查 · 高清与人脸模型复核 {wanted.Length} 帧");
-        SelectedSource(timing,wanted,true,(n,rgb)=>{
+        var seeds=fullReview?wanted:ReviewSeeds(wanted,probes,holes);
+        int planned=seeds.Length;
+        if(planned>0)status($"独立抽查 · 高清与人脸模型复核 {planned} 帧");
+        void InspectDetail(int n,byte[] rgb){
             // Project the 1280 letterboxed source to the face model grid.
             for(int y=0;y<640;y++){
                 int src=y*1280*6,dst=y*640*3;
@@ -139,11 +165,21 @@ internal sealed partial class MosaicVideo {
                 detail.Add(new(n,new(x/2,top/2,(x+w+1)/2,(bottom+1)/2),score,Origin.Corroborated,scenes[n]));
                 detailLabels[detail[^1]]=label;
             }
-            if(++inspected%20==0)status($"独立抽查 · 高清核对 {inspected} / {wanted.Length} 帧");
-        });
+            if(++inspected%20==0)status($"独立抽查 · 高清核对 {inspected} / {planned} 帧");
+        }
+        SelectedSource(timing,seeds,true,InspectDetail);
+        if(seeds.Length<wanted.Length){
+            // Adjacent hits can outlast the matching grid point. Cover the
+            // neighboring probe's window, without crossing any cut.
+            var next=ReviewNeighbours(wanted,seeds,scenes,2*step-1,supported,detail);
+            planned+=next.Length;
+            if(next.Length>0)status($"均衡复核 · 按同一位置的检测结果追加 {next.Length} 帧");
+            SelectedSource(timing,next,true,InspectDetail);
+        }
         var accepted=OffsetAgreement(supported,detail,faceChecks,broadLabels,detailLabels);
         supported.AddRange(accepted.Where(x=>!broadLabels.ContainsKey(x)));
-        return (supported,accepted,$"独立抽查 {scanned} 帧，另核高清 {inspected} 帧，共同确认 {accepted.Count} 处");
+        return (supported,accepted,$"独立抽查 {scanned} 帧，另核高清 {inspected} 帧，共同确认 {accepted.Count} 处"+
+            (fullReview?" · 深度复核":$" · 均衡复核（候选 {wanted.Length} 帧）"));
     }
 
     void SelectedSource(string timing,int[] wanted,bool high,Action<int,byte[]> inspect,string? regular=null){

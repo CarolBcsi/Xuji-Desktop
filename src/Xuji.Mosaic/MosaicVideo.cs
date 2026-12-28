@@ -22,7 +22,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         Action<int,int,List<Hit>,List<Hit>>? audit=null,string? trace=null,
         Detector? opinion=null,Detector? face=null,Detector? highResolution=null,Action<List<Hit>>? recordClues=null,
         string? savedDigest=null,LabelledDetector? independent=null,LabelledDetector? preciseDetail=null,
-        Action? afterScan=null,Action? beforeEncode=null){
+        Action? afterScan=null,Action? beforeEncode=null,bool fullReview=false,Action? afterIndependent=null){
         if(sticker!=null&&sticker.Length!=MosaicOptions.StickerBytes)throw new InvalidDataException("贴纸像素不完整。");
         if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(target)||!Path.IsPathFullyQualified(encoder)
            ||File.Exists(target)||!File.Exists(source)||!File.Exists(encoder)
@@ -172,7 +172,7 @@ internal sealed partial class MosaicVideo(string encoder,string source,string ta
         }
         if(plan!=null&&scenes!=null){
             if(scenes.Count!=frames)throw new InvalidDataException("镜头记录不完整。");
-            var offset=OffsetReview(scenes,plan.Masks,fps,timing,independent!,preciseDetail!,face!,faceChecks,status);
+            var offset=OffsetReview(scenes,plan.Masks,fps,timing,independent!,preciseDetail!,face!,faceChecks,status,fullReview,afterIndependent);
             faceChecks=faceChecks.Distinct().OrderBy(f=>f.Frame).ToList();
             detailNote="首轮"+detailNote+" · "+offset.Note;
             detailSummary+=" "+offset.Note+"。";

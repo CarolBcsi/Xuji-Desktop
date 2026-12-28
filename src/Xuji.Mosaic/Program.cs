@@ -55,6 +55,7 @@ try{
         highResolution:high==null?null:rgb=>high.Value.Detect(rgb),recordClues:rows=>clues=rows,savedDigest:options.SavedDigest,
         independent:independent==null?null:rgb=>independent.Value.DetectLabelled(rgb),
         preciseDetail:high==null?null:rgb=>high.Value.DetectLabelled(rgb),
+        fullReview:options.FullReview,afterIndependent:()=>independent?.Dispose(),
         afterScan:()=>{detector.Dispose();secondary?.Dispose();review?.ReleaseCandidate();},
         beforeEncode:()=>{review?.Dispose();high?.Dispose();independent?.Dispose();pool.Prepare(null,384);});
     var version=typeof(MosaicVideo).Assembly.GetName().Version?.ToString(3);

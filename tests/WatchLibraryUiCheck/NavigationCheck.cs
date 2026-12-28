@@ -320,6 +320,18 @@ static partial class Program {
                 ActiveOptions() is {Precision:true,Tiled:false,Secondary:true,Sticker:null},"首次使用默认减少误遮，检测与贴纸设置独立");
             Check(Children<TextBlock>(review).Any(t=>t.Text.Contains("误判")&&t.Text.Contains("漏遮")),"说明模型局限和复核要求");
             string Plan()=>Named<TextBlock>(review,"MosaicModelPlan").Text;
+            var strength=Named<ComboBox>(review,"MosaicReviewMode");
+            Check(strength.IsVisible&&strength.SelectedIndex==0&&ActiveOptions() is
+                {ReviewMode:MosaicReviewMode.Balanced,UseIndependent:true},"首次默认均衡复核，保留独立抽查");
+            strength.SelectedIndex=1;Settle();ClearStyleCache();
+            Check(ActiveOptions() is {ReviewMode:MosaicReviewMode.Light,UseIndependent:false}&&
+                CreatorWorkspace.MosaicDetectionPlan(1,true,true,true,MosaicReviewMode.Light).Contains("最多 5 个模型"),
+                "轻量保存后不调用独立抽查");
+            strength.SelectedIndex=2;Settle();ClearStyleCache();
+            Check(ActiveOptions() is {ReviewMode:MosaicReviewMode.Full,UseIndependent:true}&&
+                CreatorWorkspace.MosaicDetectionPlan(1,true,true,true,MosaicReviewMode.Full).Contains("显卡负载较高"),
+                "深度复核可选且告知负载");
+            strength.SelectedIndex=0;Settle();ClearStyleCache();
             Check(Plan().Contains("2 个")&&Plan().Contains("人脸"),"双模型标明基础检测和复核模型的区别");
             var inventory=Named<TextBlock>(review,"MosaicModelInventory");
             var independent=AnimeMosaic.IndependentFile;
@@ -336,11 +348,14 @@ static partial class Program {
                 new[]{true,false}.All(installed=>CreatorWorkspace.MosaicDetectionPlan(1,true,false,installed).EndsWith("共 4 个模型"))&&
                 FullPlan(0)=="1 个动漫检测模型"&&CreatorWorkspace.MosaicDetectionPlan(2,false,true,true)=="2 个基础检测模型",
                 "缺高清、缺独立、单模型或关闭减少误遮时不承诺独立抽查");
+            var savedBeforeSticker=File.ReadAllBytes(file);
             style.SelectedIndex=2;Settle();
-            Check(!File.Exists(file)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),"没有 PNG 时拒绝保存自选贴纸");
+            Check(File.ReadAllBytes(file).SequenceEqual(savedBeforeSticker)&&Children<TextBlock>(review).Any(t=>t.Text.Contains("请先选择 PNG")),
+                "没有 PNG 时保留已保存的复核档位，拒绝覆盖设置");
             style.SelectedIndex=1;detector.SelectedIndex=2;Settle();
             precision.IsChecked=false;Settle();
-            Check(Plan().Contains("2 个")&&!Plan().Contains("人脸"),"关闭复核后只显示基础检测");
+            Check(Plan().Contains("2 个")&&!Plan().Contains("人脸")&&!strength.IsEnabled&&!ActiveOptions().UseIndependent,
+                "关闭复核后只显示基础检测");
             using(var json=JsonDocument.Parse(File.ReadAllBytes(file))){
                 Check(json.RootElement.GetProperty("Mode").GetInt32()==1&&json.RootElement.GetProperty("Detector").GetInt32()==2&&
                     !json.RootElement.GetProperty("Precision").GetBoolean()&&
@@ -404,6 +419,9 @@ static partial class Program {
             };
             string Stamp(PostingHold h,AnimeMosaicResult c,MosaicOptions o)=>MosaicRedoCheckpoint.Stamp(h,c,o);
             var initialStamp=Stamp(held,sample,options);
+            Check(options.ReviewMode==MosaicReviewMode.Balanced&&
+                initialStamp!=Stamp(held,sample,options with{ReviewMode=MosaicReviewMode.Full}),
+                "旧设置迁移为均衡，改档后不能续做旧任务");
             var later=Stamp(held with{Episode=8},sample,options);
             resume.Save([initialStamp,later]);
             var afterCrash=new MosaicRedoCheckpoint(123456);
