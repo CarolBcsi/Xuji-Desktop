@@ -8,4 +8,5 @@
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/Xuji.Core/Xuji.Core.csproj"/></ItemGroup>
   <ItemGroup><Compile Include="../PreuploadGateCheck/VirtualPreuploadSchedule.cs" Link="VirtualPreuploadSchedule.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../NativePartUploadCheck/Fixture.cs" Link="UploadFixture.cs"/></ItemGroup>
 </Project>

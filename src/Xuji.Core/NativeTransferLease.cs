@@ -72,6 +72,9 @@ public sealed partial class Store {
     void RegisterTransferOwner(NativeTransferLease lease,NativePost post){
         if(!lease.Matches(db.DataSource,post.Uid))throw new InvalidDataException("传输账号或资料库已变更。");
         if(TransferWitness(post,null) is not {} proof)return;
+        SaveTransferOwner(post,proof);
+    }
+    void SaveTransferOwner(NativePost post,string proof){
         Exec("""
             CREATE TABLE IF NOT EXISTS native_transfer_owner(
                 uid INTEGER,season INTEGER,ep INTEGER,claimed TEXT NOT NULL,session TEXT NOT NULL,
@@ -106,11 +109,14 @@ public sealed partial class Store {
                 .Concat(PendingHistoricalReposts(uid).Select(e=>e.Target)).ToArray();
             int marked=0;
             foreach(var p in pending){
+                var split=SplitPredecessor(p);
                 if(p.Updated>=DateTimeOffset.UtcNow||!grant.CoversEpisode(p.Collection,p.Episode)||
                    grant.IsClaiming(p.Collection,p.Episode)||
                    posts.Any(x=>x!=p&&(x.Sha256==p.Sha256||x.Title==p.Title))||
-                   reviews.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode||x.Title==p.Title)||
-                   history.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode||x.Sha256==p.Sha256)||
+                   split==null&&(reviews.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode||x.Title==p.Title)||
+                       history.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode||x.Sha256==p.Sha256))||
+                   split is {} priorSplit&&(!grant.AllowsReview(priorSplit.Row)||
+                       reviews.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode&&x.PendingEdit!=null))||
                    edits.Any(x=>x.Collection==p.Collection&&x.Episode==p.Episode||x.Original.Title==p.Title))continue;
                 using var q=Cmd("""
                     SELECT session,proof FROM native_transfer_owner
@@ -121,7 +127,7 @@ public sealed partial class Store {
                    prior==Guid.Empty||prior==NativeTransferLease.Session)continue;
                 string saved=row.GetString(1);
                 row.Close();
-                if(saved!=TransferWitness(p,grant))continue;
+                if(saved!=(split?.Key??TransferWitness(p,grant)))continue;
                 string stamp=DateTimeOffset.UtcNow.ToString("O");
                 using var update=Cmd("""
                     UPDATE native_posts SET stage='未提交，待复核',updated=$6

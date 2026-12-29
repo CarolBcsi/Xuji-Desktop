@@ -44,13 +44,13 @@ internal static partial class NativeReviewMedia {
         ct=linked.Token;
         ct.ThrowIfCancellationRequested();
         var started=DateTimeOffset.UtcNow;
+        using var db=new Store(database);
         bool Active()=>current()&&directory.Pages==Math.Max(1,(directory.Videos.Length+49)/50)&&
             directory.Captured<=started&&directory.Captured>=started.AddMinutes(-40)&&
-            directory.Seasons.All(s=>s.Complete&&s.Count==s.Members.Length)&&Store.AutomaticReview(row,directory);
+            directory.Seasons.All(s=>s.Complete&&s.Count==s.Members.Length)&&db.EligibleReview(row,directory);
         // A split can be entirely tail-free or use a different clip for each
         // part. NativePartRender verifies only the endings in the saved plan.
         if(!Active()||row.Split==null&&(Path.GetFileName(tail)!=row.Tail||tail!=row.Tail&&!File.Exists(tail)))return null;
-        using var db=new Store(database);
         var encoder=db.ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg。");
         var folder=MediaLibraryPaths.PrepareFolder(OutputFolder(row.Uid));
         using var claim=ClaimRevision(row,folder);

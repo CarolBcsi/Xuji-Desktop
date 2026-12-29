@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
-if((args.Length!=1&&args is not [_,"--series" or "--edit-series" or "--fresh-series" or "--preload-series" or "--series-round" or "--series-convert" or "--series-source"])||!Path.GetFullPath(Path.GetTempPath()).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
+if((args.Length!=1&&args is not [_,"--series" or "--edit-series" or "--fresh-series" or "--preload-series" or "--series-round" or "--new-split" or "--series-convert" or "--series-source"])||!Path.GetFullPath(Path.GetTempPath()).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException("请指定 FFmpeg 和 E 盘隔离临时目录。");
 var root=Directory.CreateTempSubdirectory("Xuji-PartFlow-").FullName;
 MediaEngine.RejectLinks(root);
@@ -45,15 +45,15 @@ if(args is [_,"--series-source"]){
     await SeriesSourceChecks.Run(db,quick,raw,output,ff,Check,ct);
     return;
 }
-await Clip(raw,400,args is [_,"--fresh-series" or "--series-round" or "--series-convert"]);await Clip(quick,700);await Clip(tail,900);
+await Clip(raw,400,args is [_,"--fresh-series" or "--series-round" or "--new-split" or "--series-convert"]);await Clip(quick,700);await Clip(tail,900);
 var config=AutoTailSettings.Read();
 await AutoTailSettings.SaveAsync(config,config with{First=[tail]},ct);
 if(args is [_,"--series-convert"]){
     await SeriesConversionChecks.Run(db,quick,raw,output,ff,Check,ct);
     return;
 }
-if(args is [_,"--series-round"]){
-    await SeriesRoundChecks.Run(db,quick,raw,output,ff,Clip,Check,ct);
+if(args is [_,"--series-round" or "--new-split"]){
+    await SeriesRoundChecks.Run(db,quick,raw,output,ff,Clip,Check,ct,args[1]=="--new-split");
     return;
 }
 if(args is [_,"--fresh-series"]){

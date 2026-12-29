@@ -118,6 +118,7 @@ public sealed partial class Store {
             post.Title,post.Sha256,post.Stage,post.Updated.ToString("O"));
         if(multipart!=null)ReserveSubmissionParts(post,multipart);
         if(lease!=null&&revision==null)RegisterTransferOwner(lease,post);
+        else if(lease!=null&&revision is {NewSplitSubmission:true})RegisterSplitRevisionOwner(lease,post,revision);
         Event("NATIVE_RESERVED",$"{post.Uid} · {post.Collection} E{post.Episode}");return true;
     });
     internal NativePost AdvancePost(NativePost post,string next,long? aid=null,string? bv=null,NativeReview? revision=null,
@@ -131,6 +132,7 @@ public sealed partial class Store {
           post.Sha256,post.Stage,post.Aid,post.Updated.ToString("O"));
         if(c.ExecuteNonQuery()!=1)throw new InvalidDataException("任务版本已变化，请刷新回执。");
         EndTransferOwner(post);
+        if(post.Stage=="传输中"&&next=="提交待核")EndSplitClaim(post);
         if(post.Stage=="传输中"&&next=="未提交，待复核")
             InterruptPartJournal(post,saved.Updated.ToString("O"));
         if(next=="已受理"&&saved.Aid>0){
@@ -563,9 +565,14 @@ public sealed partial class NativeCreator {
             Guard();
             var check=directory;
             if(item.Revision is {} prior){
+                var splitRead=item.ContinuousReview?.Grant.SplitApproval(prior);
+                if(prior.NewSplitSubmission&&(splitRead==null||item.ContinuousReview is not {} currentSplit||!currentSplit.Grant.OwnsClaim(item)||
+                   !original||!reserved&&!db.NativePosts(uid).Contains(splitRead.Post)))
+                    throw new ArchiveRefreshRequiredException(context:"原分 P 未完成本次另投核验");
                 if(prior.SeriesRound!=null&&!reserved&&!db.AuthorizedSeriesRevision(prior))
                     throw new InvalidDataException("整部分 P 方案或原回执已变化，停止本次投稿。");
-                if((prior.CanSubmitRevision||prior.RestartAid>0)&&(!Store.AutomaticReview(prior,directory)||NativeReview.SubmissionForbidden(prior.Reason)))
+                if((prior.CanSubmitRevision||prior.RestartAid>0)&&(!(Store.AutomaticReview(prior,directory)||splitRead is {Deleted:true}&&
+                    (reserved||db.ConfirmedRemovedSplit(splitRead.Post,prior,directory)))||NativeReview.SubmissionForbidden(prior.Reason)))
                     throw new InvalidDataException("换片后平台回执有变化，请先重新核对这一集。");
                 if(prior.FinalSubmission&&!Store.AutomaticReview(prior,directory))
                     throw new InvalidDataException("第二档原稿未确认退回，停止末次投稿。");
@@ -703,7 +710,10 @@ public sealed partial class NativeCreator {
             }
             if(seriesGate&&item.ContinuousReview!=null)
                 await CheckSeriesBeforeCommit(db,uid,collection,item.Episode,ct);
-            if(item.Revision is {ReviewedRestart:true} reviewedRow){
+            if(item.Revision is {NewSplitSubmission:true} priorSplit){
+                progress.Report(new("再次核对分 P 原稿、审核说明和视频顺序，确认只提交这一条新稿"));
+                await ConfirmSplitSubmission(db,item,directory,priorSplit,Guard,ct);
+            }else if(item.Revision is {ReviewedRestart:true} reviewedRow){
                 progress.Report(new("再次确认原稿编辑权限、媒体编号和退回原因"));
                 await ConfirmReviewedDenial(db,item,directory,reviewedRow,Guard,ct);
             }else if(item.Revision is {ManualSource:not null,SeriesRound:{} acceptedRound} correctedRow){
@@ -730,7 +740,9 @@ public sealed partial class NativeCreator {
             throw;
         }catch(Exception failure){
             NativePost? pending=null;
-            if(item.Revision is {} revision)db.CancelRevisionTransfer(receipt,revision);
+            if(item.Revision is {NewSplitSubmission:true} split&&item.ContinuousReview is {Grant.Continuous:true})
+                pending=db.InterruptSplitRevision(receipt,split);
+            else if(item.Revision is {} revision)db.CancelRevisionTransfer(receipt,revision);
             else pending=db.AdvancePost(receipt,"未提交，待复核");
             if(failure is NativeTransferException{PreuploadRefused406:true} refused&&item.Parts is not {Length:>1})
                 db.RememberPartRefusal(receipt,1,1,refused.RetryAfter);

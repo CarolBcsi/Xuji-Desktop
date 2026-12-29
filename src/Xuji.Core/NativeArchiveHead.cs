@@ -136,7 +136,16 @@ public sealed partial class NativeCreator {
                 approval.Matches(correctedRow)&&run.Grant.IsEditUnavailable(correctedRow)&&
                 detail.OwnerConfirmed&&!detail.ReviewPending&&detail.PartCids==round.Cids&&
                 correctedRow.SameHeldReturn(old.State,old.Reason)&&heldSource.MatchesSourceDetail(detail.State,reason);
-            if(item.Revision is {ReviewedRestart:true} approved&&approved.Aid==old.Aid)
+            if(item.Revision is {NewSplitSubmission:true} resubmitting&&resubmitting.Aid==old.Aid)
+            {
+                reviewed=run.Grant.SplitApproval(resubmitting)?.Matches(resubmitting,detail)==true&&
+                    Store.AllowsSplitCorrection(resubmitting,old,detail);
+                if(!reviewed){
+                    db.ObserveChangedSplit(receipt,resubmitting,directory,detail);
+                    throw new ArchiveRefreshRequiredException(context:"分 P 原稿状态发生变化，先保留本轮进度");
+                }
+            }
+            else if(item.Revision is {ReviewedRestart:true} approved&&approved.Aid==old.Aid)
                 reviewed=run.Grant.ReviewedDenialMatches(approved,detail)&&approved.SameHeldReturn(old.State,old.Reason);
             if(detail.Uid!=uid||detail.State==0&&detail.Pending||
                old.Aid!=detail.Aid||old.Bvid!=detail.Bvid||old.Title!=detail.Title||old.State!=detail.State||

@@ -96,6 +96,7 @@ public sealed partial class Store {
     }
     internal void ReleaseParts(NativePost pending){
         ForgetInterruptedPartOrigin(pending);
+        EndSplitClaim(pending);
         if(MigrationTable("native_series_part_claim"))
             Exec("DELETE FROM native_series_part_claim WHERE uid=$0 AND season=$1 AND ep=$2 AND digest=$3",
                 pending.Uid,pending.Collection,pending.Episode,pending.Sha256);
@@ -114,6 +115,8 @@ public sealed partial class Store {
            parts[0].Sha256!=pending.Sha256||parts.Any(p=>p.UploadedCid!=0)||
            !NativePosts(pending.Uid).Contains(pending)||!MigrationTable("native_part_manifest"))
             throw new InvalidDataException("分 P 上传编号重复、缺失或与领取记录不符，未提交。");
+        if(SharesSplitPredecessorCid(pending,cids))
+            throw new InvalidDataException("新稿视频编号与原分 P 重复，保留原稿，未提交。");
         var confirmed=parts.Select((p,i)=>p with{UploadedCid=cids[i]}).ToArray();
         using var update=Cmd("""
             UPDATE native_part_manifest SET parts=$0
@@ -126,6 +129,7 @@ public sealed partial class Store {
     // Null denotes a normal, single video. A present but invalid manifest can
     // never be interpreted as a single video or a verified multiple-episode post.
     internal string? PartMembershipManifest(NativePost post){
+        if(ArchivedSplitManifest(post) is {} archived)return archived;
         if(!MigrationTable("native_part_manifest"))return null;
         using var query=Cmd("""
             SELECT episodes,parts FROM native_part_manifest

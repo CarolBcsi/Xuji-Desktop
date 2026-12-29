@@ -7,6 +7,7 @@ namespace Xuji.Core;
 // publication. Only this account's complete directory can release a series.
 internal sealed record UploadSeriesAudit(int? Total,int Count,int Skipped,string Hold,
     IReadOnlyDictionary<int,string> Pending){
+    internal CalendarEpisode? NextAir {get;init;}
     internal bool Waiting=>Hold!=""||Pending.Count!=0;
     internal string Summary {
         get{
@@ -19,22 +20,68 @@ internal sealed record UploadSeriesAudit(int? Total,int Count,int Skipped,string
     }
     internal string Detail {
         get{
-            if(Pending.Count==0)return Summary;
-            return Summary+"。"+string.Join("。",Pending.OrderBy(p=>p.Key).GroupBy(p=>p.Value)
-                .Select(g=>g.Key+" "+string.Join("、",g.Take(24).Select(p=>p.Key))+(g.Count()>24?" 等":"")+" 集"));
+            var text=new StringBuilder(Summary);
+            if(Hold!="")text.Append("。").Append(NextStep(Hold));
+            foreach(var group in Pending.OrderBy(p=>p.Key).GroupBy(p=>p.Value))
+                text.AppendLine().Append(group.Key).Append(' ').Append(Episodes(group.Select(p=>p.Key).ToArray()))
+                    .Append(" · ").Append(NextStep(group.Key));
+            if(NextAir is {} air)
+                text.AppendLine().Append($"第 {air.Episode} 集排期 {air.Airdate}（北京时间）。未播不算缺集，播出后再核对。");
+            return text.ToString();
         }
     }
+    // Keep typical seasons complete, including long contiguous runs. Bound
+    // pathological lists of alternating statuses in the compact desktop card.
+    static string Episodes(int[] numbers){
+        var ranges=new List<string>();
+        for(int i=0;i<numbers.Length;i++){
+            if(ranges.Count>=24)return string.Join("、",ranges)+$" 集，另有 {numbers.Length-i} 集见完整计划";
+            int start=numbers[i];
+            while(i+1<numbers.Length&&numbers[i+1]==numbers[i]+1)i++;
+            ranges.Add(start==numbers[i]?start.ToString():$"{start}–{numbers[i]}");
+        }
+        return string.Join("、",ranges)+" 集";
+    }
+    internal static string NextStep(string status)=>status switch{
+        "已移出追番" or "追踪已关闭" or "下载已关闭" or "投稿已关闭" or "名单已关闭"=>
+            "到「我的追番」核对开关。保留关闭时，可选「仅优先可投」。",
+        "整部停投，需处理" or "整部停投" or "单集停投"=>"到「停投与恢复」核对原因，优先顺序不会解除停投。",
+        "涉色情待处理"=>"本集停投。到「打码审阅」检查整集，核对处理后的素材再决定是否恢复。",
+        "版权限制" or "权利限制" or "原稿已删，版权待处理"=>"到「回执与核序」核对版权要求。原稿已删除时仍保留审核原因。",
+        "分 P 原稿已删，准备新稿"=>"保留原分 P 的已受理档位。核对新稿及视频编号后，按下一档另投。",
+        "原稿已删，编辑待核"=>"已发出的编辑仍需回查。保留目标视频编号和档位，避免重复投稿。",
+        "平台限制" or "原稿不可编辑" or "原稿暂缓" or "已锁定"=>"到「回执与核序」核对原稿权限，不凭锁定另投。",
+        "审核中" or "修改审核中" or "转码中" or "处理中"=>"等待平台结果，到「回执与核序」查看进度。",
+        "受理待核" or "提交待核" or "编辑待核" or "回执冲突" or "未提交待复核" or "已删待核" or
+            "回执或目录待核" or "等待定点回查" or "补档回读"=>"先在「回执与核序」核对同集稿件，避免重复投稿。",
+        "尚未入集" or "入集待核" or "排序待核" or "合集顺序待核"=>"到「回执与核序」核对合集成员和顺序。",
+        "缺原片待下载" or "补档待下载" or "待补查来源" or "仅查集" or "简中待查" or "来源暂停" or "来源待刷新" or "下载待复查"=>
+            "等待可用原片。到「我的追番」的本番进度查看选源和下载条件。",
+        "待出片" or "修订待出片"=>"等待出片完成，可在「完整计划」查看进度。",
+        "待投稿" or "传输中"=>"在「上传顺序」查看排片和传输进度。",
+        "作品、季或合集绑定待核" or "集数或身份资料待核" or "总集数和已播范围待核" or "排期待核" or "集数待核"=>
+            "到「我的追番」核对作品、季度和已播集数。",
+        "合集身份或状态待核" or "账号目录或合集成员待核" or "合集成员或集号待核" or "同集多稿待核"=>
+            "同步账号目录，再核对合集和同集稿件。",
+        _=>"到「完整计划」查看当前状态和处理条件。"
+    };
     internal static UploadSeriesAudit Unknown(string hold)=>new(null,0,0,hold,new Dictionary<int,string>());
 
     // Respect explicit future dates. A single high source number cannot
     // introduce holes, or certify the entire series. Previously observed
     // account work still has to be settled, including unresolved submissions.
     internal static int[] Scope(int? reliable,EpisodeCoverage evidence,CalendarEpisode[] air,
-        IEnumerable<int> observed,DateTimeOffset now,out bool upcoming){
+        IEnumerable<int> observed,DateTimeOffset now,out bool upcoming)=>
+        ScopeAndDate(reliable,evidence,air,observed,now,out upcoming,out _);
+    internal static int[] ScopeAndDate(int? reliable,EpisodeCoverage evidence,CalendarEpisode[] air,
+        IEnumerable<int> observed,DateTimeOffset now,out bool upcoming,out CalendarEpisode? nextAir){
         var today=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);
-        int future=air.Where(x=>x is {Episode:>0 and <=99999}&&
+        var first=air.Where(x=>x is {Episode:>0 and <=99999}&&
             DateOnly.TryParseExact(x.Airdate,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var date)&&date>today)
-            .Select(x=>x.Episode).DefaultIfEmpty(100000).Min();
+            .MinBy(x=>x.Episode);
+        int future=first?.Episode??100000;
+        nextAir=first!=null&&future<=(reliable??99999)&&
+            !air.Any(x=>x!=null&&x.Episode==future&&x.Airdate!=first.Airdate)?first:null;
         upcoming=future==1;
         var seen=evidence.Aired.Concat(evidence.Available).Where(x=>x>0&&x<future&&x<=99999&&x<=(reliable??99999)).ToHashSet();
         var known=observed.Where(x=>x>0&&x<=99999&&x<future&&x<=(reliable??99999)).ToHashSet();
@@ -126,7 +173,8 @@ internal static class UploadPriorityDirectory {
         };
     }
     internal static string Check(DirectorySeason season,NativeAlias.Names names,Dictionary<long,Entry> byAid,
-        ILookup<SourceMatching.Parts,Entry> byTitle,Dictionary<int,string> needs,out Dictionary<int,Entry> published){
+        ILookup<SourceMatching.Parts,Entry> byTitle,Dictionary<int,string> needs,out Dictionary<int,Entry> published,
+        Func<Entry,Entry,bool>? predecessor=null){
         published=[];
         if(!names.Usable||!names.Exact(season.Title)||season.State!=0)return "合集身份或状态待核";
         int previous=0;
@@ -142,8 +190,9 @@ internal static class UploadPriorityDirectory {
         foreach(var entry in names.Identities.SelectMany(key=>byTitle[key])){
             if(members.Contains(entry.Video.Aid)||entry.Number<=0)continue;
             var status=Online(entry.Video);
-            if(published.ContainsKey(entry.Number)){
-                if(entry.Video.State!=-100)needs[entry.Number]="同集多稿待核";
+            if(published.TryGetValue(entry.Number,out var member)){
+                if(entry.Video.State!=-100&&!(entry.Video.State is -2 or -4&&predecessor?.Invoke(member,entry)==true))
+                    needs[entry.Number]="同集多稿待核";
                 continue;
             }
             needs.TryAdd(entry.Number,status!=""?status:"尚未入集");

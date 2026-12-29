@@ -72,6 +72,7 @@ public sealed partial class CreatorWorkspace {
         second.Click+=async(_,_)=>await ReviewAction("second");
         load.Click+=async(_,_)=>await ReviewAction("load");
         var rules=new StackPanel{Children={
+            Note("普通稿退回先核对能否编辑。分 P 稿再退回，确认允许修改后按下一档另投一条新稿，原稿和原分段保留。删稿后先核对同集回执。"),
             Note("曾公开的集用尽加长档后回到基础版，不计入最终停投。未通过的集用尽普通两档修订后，确认允许再投才转分 P。3 个不同集用尽全部分 P 档位仍未通过，整部关闭追踪、下载和投稿。"),
             Note("明确版权退回累计 3 个不同集，整部改用分 P，保留追踪和下载。受限集仍不投稿。请在“停投与恢复”查看单集限制和最终停投名单。"),
             Note("公开后退回从短版补档。请选择已核对的原始正片，避免叠加旧片尾。已登记的回执不会重复计数。"),
@@ -148,7 +149,8 @@ public sealed partial class CreatorWorkspace {
             if(!Current())return false;
             var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
             if(row.Split==null&&tail.Length==0)continue;
-            if(!Store.AutomaticReview(row,directory))continue;
+            if(!db.EligibleReview(row,directory)||client is not {} active)continue;
+            if(!row.Restricted&&!await active.ReviewBeforePreparationAsync(db,row,directory,Current,ct))continue;
             step=new("核验原片并生成修订成片",0,row.Episode);
             reviewGrid.SelectedItem=row;
             var work=$"{ReviewName(row)} · 第 {row.Episode} 集";

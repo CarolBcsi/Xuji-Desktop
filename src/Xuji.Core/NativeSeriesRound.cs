@@ -245,7 +245,7 @@ public sealed partial class Store {
             return before with{Reason=video.Reason};
         var ready=Hold(NativeReview.ReplacedAction) with{Attempt=-1,RestartAid=post.Aid,Split=next,
             Input=new(round.Source,0,0,round.SourceHash),Reason=video.Reason};
-        Event("NATIVE_SERIES_REVIEW",$"{post.Collection} E{post.Episode} · 明确退回 · 分 P 转{NativeSeriesRound.LevelName(level)}，原稿权限待核");
+        Event("NATIVE_SERIES_REVIEW",$"{post.Collection} E{post.Episode} · 明确退回 · 分 P 转{NativeSeriesRound.LevelName(level)}，核对原稿后另投新稿");
         return ready;
     }
 }

@@ -98,7 +98,10 @@ public sealed partial class Store {
             var series=(MigrationTable("native_series_holds")?NativeSeriesHolds(uid):[])
                 .Select(h=>(h.Show,h.Collection)).ToHashSet();
             var protectedAids=ProtectedForCleanup(uid);
-            var quota=PostingHoldActive(uid,now);
+            // PostingHoldActive also includes the user's upload pause. It
+            // must not be presented as a platform quota or frequency limit.
+            var quota=UploadQuotaUntil(uid,now)!=null||SubmissionFrequencyUntil(uid,now)!=null||PreuploadUntil(uid,now)!=null;
+            bool uploadPaused=paused.Any(p=>p.Scope=="upload");
             var reviews=MigrationTable("native_reviews")?NativeReviews(uid):[];
             var reservations=PendingHistoricalEdits(uid);
             var reposts=PendingHistoricalReposts(uid).Concat(HistoricalReposts(uid,true)).ToArray();
@@ -161,7 +164,7 @@ public sealed partial class Store {
                         [{Tracking:true,Download:true,Upload:true} owner]&&owner.Id==t.ShowId&&BangumiFor(t.ShowId)==t.Subject;
                     string execution=state!="queued"?reason:!bound?"缺少唯一的历史原稿绑定或投稿授权。":
                         quota?"账号投稿额度或频率限制尚未解除。":
-                        obs.Paused||paused.Any(p=>p.Scope=="upload")?"自动投稿尚未启动或已暂停。":
+                        obs.Paused||uploadPaused?"自动投稿尚未启动或已暂停。":
                         obs.Deferred?"本集正在暂缓，等待下一次定点核验。":"";
                     rows.Add(EditProjection(r,state,reason,"matched",null,null,false,ready&&obs.Phase!=null,execution)
                         with{ManualOrigin=true,Repost=check?.Code=="repost_allowed",
@@ -200,9 +203,13 @@ public sealed partial class Store {
                 var receipt=r.PendingEdit;
                 bool validPending=receipt!=null&&identity&&CredibleReceipt(r,receipt,now);
                 if(receipt!=null&&!validPending)invalid++;
-                var outcome=EditState(r,obs,proof,original,identity,manual,blocked,validPending);
+                // Stop closes the ordinary edit chain. Only a persisted,
+                // same-receipt proposal can still be pending a multipart check.
+                bool pendingSplit=post!=null&&r.AutoSplit is {} choice&&owner?.Id==choice.Show&&
+                    FallbackReceipt(r,post,choice);
+                var outcome=EditState(r,obs,proof,original,identity,manual,blocked,validPending,pendingSplit);
                 string reason=ExecutionBlock(r,obs,post,original,currentDirectory,identity,manual,blocked,owner,
-                    quota,paused.Any(p=>p.Scope=="upload"),outcome.State);
+                    quota,uploadPaused,outcome.State,pendingSplit);
                 rows.Add(EditProjection(r,outcome.State,outcome.Reason,original,proof,validPending?receipt:null,
                     false,obs.Phase!=null&&identity,reason) with{ManualOrigin=proof is {Prior:null},
                         EditSequence=outcome.State=="queued"&&obs.EditSequence>0?obs.EditSequence:null});
@@ -267,7 +274,7 @@ public sealed partial class Store {
     }
 
     static (string State,string Reason) EditState(NativeReview r,NativeEditLive live,EditProof? proof,
-        string original,bool identity,bool manual,bool blocked,bool validPending){
+        string original,bool identity,bool manual,bool blocked,bool validPending,bool pendingSplit=false){
         if(!identity||r.PendingEdit!=null&&!validPending)return ("unknown","原稿凭据缺失或回执身份不一致。");
         if(live.Phase is "checking")return ("checking","本机正在核对原稿与编辑条件。");
         if(live.Phase is "transmitting")return ("transmitting","正在传输原稿修订视频。");
@@ -279,9 +286,10 @@ public sealed partial class Store {
         if(NativeReview.RightsComplaint(r.Reason)||r.Reason.Contains("版权")||r.Reason.Contains("侵权"))
             return ("rights_restricted","原稿涉及权利投诉或版权限制。");
         if(NativeReview.SubmissionForbidden(r.Reason))return ("permission_restricted","原稿存在明确投稿限制或权限阻断。");
-        if(r.Action is NativeReview.Stop or NativeReview.SexualHold||blocked)
+        if(blocked||r.Action==NativeReview.SexualHold||r.Action==NativeReview.Stop&&!pendingSplit)
             return ("review_hold","本集或整部已因审核结果停投。");
         if(manual)return ("user_hold","已手动移出、暂停、保留或关闭投稿。");
+        if(r.NewSplitSubmission)return ("deferred","分 P 退回走新稿，保留原稿和已受理的分段，不执行编辑。");
         if(original is "missing" or "removed")return ("original_missing",original=="removed"?
             "原稿已有明确移除凭据，单独核对补档条件。":"完整目录未见原稿，未取得明确移除凭据。");
         if(original=="conflict")return ("unknown","目录中的稿件身份不一致。");
@@ -292,6 +300,7 @@ public sealed partial class Store {
             return ("traffic_recheck","已登记流量复查，需等待独立核验。");
         if(live.Denied||r.Edit is {Phase:NativeTrafficEdit.Alternate,Checked:not null,Accepted:null})
             return ("unavailable","平台明确不可编辑，按原审核记录核对另投条件。");
+        if(pendingSplit)return ("deferred","普通修订已用尽，本集待转分 P，需核对原片和投稿权限。");
         if(r.Edit is {Phase:NativeTrafficEdit.Alternate,Checked:not null,Accepted:not null})
             return ("traffic_alternate","到期复查仍限流，需核对第二档关联投稿。");
         if(r.Edit is {Phase:NativeTrafficEdit.Held})return ("deferred","传输前核验暂缓，保留原稿及成片。");
@@ -305,19 +314,24 @@ public sealed partial class Store {
     }
 
     static string ExecutionBlock(NativeReview row,NativeEditLive live,NativePost? post,string original,
-        CreatorDirectory? directory,bool identity,bool manual,bool blocked,ShowRow? owner,bool quota,bool paused,string state){
+        CreatorDirectory? directory,bool identity,bool manual,bool blocked,ShowRow? owner,bool quota,bool paused,string state,
+        bool pendingSplit){
         if(!identity||post==null)return "缺少一致的原稿凭据。";
         if(live.Phase!=null)return "本次编辑正在进行，不重复提交。";
         if(row.PendingEdit!=null)return "先回读同稿新 CID，不重复提交。";
         if(NativeReview.SubmissionForbidden(row.Reason)||state is "rights_restricted" or "permission_restricted")
             return "权利或投稿权限受限。";
-        if(blocked||manual||row.Action is NativeReview.Stop or NativeReview.SexualHold)return "当前集或整部暂停投稿。";
-        if(!row.CanEdit)return state=="traffic_recheck"?"等待流量复查。":"当前没有可提交的修订。";
+        if(blocked||manual||row.Action==NativeReview.SexualHold||row.Action==NativeReview.Stop&&!pendingSplit)
+            return "当前集或整部暂停投稿。";
+        if(row.NewSplitSubmission)return "本轮走分 P 新稿，原稿不进入编辑队列。";
+        if(!row.CanEdit&&!pendingSplit)return state=="traffic_recheck"?"等待流量复查。":"当前没有可提交的修订。";
         if(original is not ("matched" or "removed")||directory==null)return "目录或原稿身份尚未核实。";
         if(owner is not {Tracking:true,Download:true,Upload:true})return "缺少唯一的启用绑定或投稿授权。";
         if(quota)return "账号投稿额度或频率限制尚未解除。";
+        if(pendingSplit&&state=="unavailable")return "原稿不可编辑，须另行核实本集分 P 投稿条件。";
         if(paused||live.Paused)return "自动投稿尚未启动或已暂停。";
         if(live.Deferred)return "本集正在暂缓，等待下一次定点核验。";
+        if(pendingSplit)return "本集待转分 P，核对原片和投稿权限后重新排片。";
         if(row.Output.Length==0)return "修订尚未出片。";
         if(!ValidRevisionDigest(row.Digest)||!ValidRevisionDigest(row.Input?.Digest))return "缺少原片或修订成片指纹。";
         if(!live.Ready||!AutomaticReview(row,directory))return "本次可执行顺序未匹配同一原稿和修订。";

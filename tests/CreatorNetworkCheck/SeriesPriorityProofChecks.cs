@@ -53,9 +53,25 @@ static partial class Program {
             var pending=new LocalQueueEntry(new(show,2,"2.mp4",32,DateTime.UtcNow),subject,1,752,title,"cut.mp4","第2话","缺口","简中");
             var local=new NativeQueuePlan(null!,[pending],0,0,0,[]);
             Check(Inspect(two,plan:local).Active&&Report().Pending[2]=="待出片"&&
+                Report().Detail.Contains("等待出片完成")&&
                 Inspect(two,plan:local with{Pending=[],Schedule=[new(key,show,subject,1,title,2,"第2话",
-                    CreatorQueueWorkflowStates.WaitingDownload,"待下载","")]}).Active&&Report().Pending[2]=="缺原片待下载",
+                    CreatorQueueWorkflowStates.WaitingDownload,"待下载","")]}).Active&&Report().Pending[2]=="缺原片待下载"&&
+                Report().Detail.Contains("查看选源"),
                 "原片未就绪和等待出片分别说明，均不视为完成");
+            var rights=new NativePlannedEpisode(key,show,subject,1,title,2,"第2话",CreatorQueueWorkflowStates.Blocked,
+                "权利限制","SENSITIVE");
+            NativeQueuePlan Planned(NativePlannedEpisode entry)=>local with{Pending=[],Schedule=[entry]};
+            var locked=DirectoryFor([Video(1),Video(2,-4,"已锁定"),Video(3)],1,3);
+            Check(Inspect(locked,plan:Planned(rights)).Active&&Report().Detail.Contains("权利限制 2 集")&&
+                Report().Detail.Contains("未解决前不重投")&&!Report().Detail.Contains("SENSITIVE")&&
+                Inspect(locked,plan:Planned(rights with{Season=2})).Active&&Report().Pending[2]=="已锁定"&&
+                Inspect(locked,plan:Planned(rights with{Subject=subject+1})).Active&&Report().Pending[2]=="已锁定",
+                "原稿详情能解释锁定，不能套用其他季、条目或回显原始原因");
+            Check(Inspect(two,plan:local with{Pending=[],Holds=[new(key,show,title,2,"权利限制","SENSITIVE","SENSITIVE.mp4")]}).Active&&
+                Report().Pending[2]=="权利限制"&&!Report().Detail.Contains("SENSITIVE")&&
+                Inspect(two,plan:Planned(rights with{Stage="来源暂停",State=CreatorQueueWorkflowStates.WaitingDownload})).Active&&
+                Report().Detail.Contains("来源暂停 2 集")&&Report().Detail.Contains("查看选源"),
+                "历史限制和暂不可用的原片有明确下一步，不展示文件名或外部诊断");
             Check(Inspect(full with{Pages=2}).Active&&Inspect(full with{Videos=[Video(1),Video(2)]}).Active&&
                 Inspect(full with{Seasons=[full.Seasons[0] with{Complete=false}]}).Active&&
                 Inspect(full with{Seasons=[full.Seasons[0] with{Title="浮岛假日 第二季"}]}).Active&&
@@ -65,13 +81,29 @@ static partial class Program {
             Check(Inspect(waiting).Active&&Report().Detail.Contains("涉色情待处理 1")&&
                 Report().Detail.Contains("版权限制 2")&&Report().Detail.Contains("审核中 3"),
                 "整部优先同时列出涉色情、版权受限和审核中集，不代为解除限制");
+            Check(Report().Detail.Contains("打码审阅")&&Report().Detail.Contains("未解决前不重投")&&
+                Report().Detail.Contains("等待平台结果")&&!slot.AllowsNewUpload(uid,waiting,ordinary),
+                "涉色情、版权和正常审核分别说明下一步，不因展示原因释放其他作品");
+            var multiple=new UploadSeriesAudit(40,40,0,"",Enumerable.Range(1,40).ToDictionary(x=>x,_=>"待出片"));
+            Check(multiple.Detail.Contains("待出片 1–40 集")&&!multiple.Detail.Contains("另有"),
+                "连续缺口合并区间，长篇不截掉第 24 集后的状态");
             Check(Inspect(DirectoryFor(full.Videos,1,3)).Active&&Report().Pending[2]=="尚未入集",
                 "已公开但未入集仍需回查");
             db.SaveProof(db.Shows().Single(s=>s.Id==show),1,subject,
                 [new(1,1,"2020-01-01"),new(2,2,"2099-01-01"),new(3,3,"2099-01-02")],[]);
             Check(!Inspect(DirectoryFor([Video(1)],1)).Active&&Report() is {Count:1,Total:3}&&
-                !Report().Summary.Contains("全 3 集"),"连载未来集不当缺口，只说明当前已播范围");
+                !Report().Summary.Contains("全 3 集")&&Report().Detail.Contains("第 2 集排期 2099-01-01")&&
+                Report().Detail.Contains("未播不算缺集"),"连载未播集只提示下一次排期，不当缺口或显示全剧完成");
             var now=DateTimeOffset.UtcNow;
+            var firstAir=UploadSeriesAudit.ScopeAndDate(3,new([],[],3),[new(1,1,"2099-01-01")],[],now,
+                out bool upcoming,out var announced);
+            var nextSeason=new UploadSeriesAudit(3,firstAir.Length,0,"",new Dictionary<int,string>()){NextAir=announced};
+            Check(upcoming&&!nextSeason.Waiting&&nextSeason.Detail.Contains("尚未开播")&&nextSeason.Detail.Contains("第 1 集排期")&&
+                UploadSeriesAudit.ScopeAndDate(3,new([1,2,3],[],3),[new(4,4,"2099-01-01")],[],now,out _,out var beyond)
+                    .SequenceEqual([1,2,3])&&beyond==null&&
+                UploadSeriesAudit.ScopeAndDate(3,new([1],[],3),[new(2,2,"2099-01-01"),new(2,2,"2099-01-02")],
+                    [],now,out _,out var conflict).SequenceEqual([1])&&conflict==null,
+                "首播前不阻挡普通稿，超出可信集数和冲突排期不当成确定日期");
             Check(UploadSeriesAudit.Scope(12,new([1],[1],12),[],[1,3,13],now,out _).SequenceEqual([1,2,3])&&
                 UploadSeriesAudit.Scope(12,new([1],[1,13],12),[],[1,13],now,out _).SequenceEqual([1])&&
                 UploadSeriesAudit.Scope(12,new([1],[1,3],12),[new(2,2,"2099-01-01")],[3],now,out _).SequenceEqual([1]),
@@ -94,6 +126,13 @@ static partial class Program {
             Check(!UploadPriorityTurn.For(ready,[ordinary],[]).Active&&db.UploadPriorities(uid).Targets[0].ReadyOnly&&
                 db.UploadPriorities(uid+1).Targets.Count==0,"仅优先可投选择按账号持久化，不改变其他账号");
             slot.Cancel();
+            foreach(var (permission,label) in new[]{("upload","投稿已关闭"),("download","下载已关闭"),("tracking","追踪已关闭")}){
+                db.SetPermission(show,permission,false);
+                var closed=db.CheckSeriesPriorities(uid,order,DirectoryFor([Video(1)],1),[],null);
+                Check(closed.Report(key) is {Waiting:true} audit&&audit.Hold==label&&audit.Detail.Contains("我的追番")&&
+                    audit.Detail.Contains("仅优先可投")&&UploadPriorityTurn.For(closed,[ordinary],[]).Active,
+                    label+"明确指出对应开关和如何继续其他作品，未自动重新授权");
+            }
         }finally{RuntimePaths.TestDirectory=original;}
     }
 }

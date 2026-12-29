@@ -10,6 +10,10 @@ public sealed record NativeDetail(long Aid,string Bvid,string Title,int State,st
     int? Tid,string Category,int? Copyright,long? Duration,long? Created,long? Published,long? Scheduled,
     int? Parts,long? Views,long? Likes,string Description){
     public bool DescriptionReceived {get;init;}
+    // A list can omit its per-file rows while still reporting a total.
+    // Do not turn this into a CID or evidence of an accepted edit.
+    internal bool PartListOmitted {get;init;}
+    internal bool PartCountConflict {get;init;}
 }
 
 /// One app-owned client. Fresh sign-in is approved on the user's mobile device;
@@ -217,14 +221,23 @@ public sealed partial class NativeCreator : IDisposable {
             var stat=Field(x,"stat");
             var aid=v.GetProperty("aid").GetInt64();
             var parts=Field(x,"Videos");
+            var totalParts=N(v,"videos");
+            int? listed=parts.ValueKind==JsonValueKind.Array?parts.GetArrayLength():null;
+            bool conflict=AmbiguousField(v,"videos")||AmbiguousField(x,"Videos")||
+                Field(v,"videos").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)&&totalParts is not (>0 and <=10000)||
+                listed>0&&totalParts!=null&&listed!=totalParts;
             var reason=ArchiveExplanation(v,x);
             var description=S(v,"state_desc").Trim();
             var combined=ArchiveReason(description,reason);
             if(description.Length==0)reason=combined;
             var detail=new NativeDetail(aid,S(v,"bvid"),S(v,"title"),v.GetProperty("state").GetInt32(),
                 description,reason,(int?)N(v,"tid"),S(v,"typename") is {Length:>0} category?category:S(v,"tname"),ArchiveCopyright(v).Code,N(v,"duration"),
-                N(v,"ctime"),N(v,"ptime"),N(v,"dtime"),parts.ValueKind==JsonValueKind.Array?parts.GetArrayLength():(int?)N(v,"videos"),
-                N(stat,"view"),N(stat,"like"),S(v,"desc")){DescriptionReceived=Field(v,"desc").ValueKind==JsonValueKind.String};
+                N(v,"ctime"),N(v,"ptime"),N(v,"dtime"),listed??(int?)totalParts,
+                N(stat,"view"),N(stat,"like"),S(v,"desc")){
+                    DescriptionReceived=Field(v,"desc").ValueKind==JsonValueKind.String,
+                    PartCountConflict=conflict,
+                    PartListOmitted=listed==0&&!conflict&&totalParts is null or 1&&Account is {} user&&N(v,"mid")==user.Uid
+                };
             if(cache){
                 if(Account is {} owner)ObservePartOutline(owner.Uid,detail,v,parts);
                 details[aid]=detail;

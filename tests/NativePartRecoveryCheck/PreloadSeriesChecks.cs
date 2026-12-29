@@ -96,7 +96,7 @@ static class PreloadSeriesChecks {
         var paused=NativeLibraryQueue.BuildForPreparation(db,data,uid,permit,ct).Snapshot;
         var pick=CreatorSelection.PickForPreparation(permit,uid,paused.Queue,paused.Titles.Plans,paused.Titles.History,
             DateTimeOffset.Now,directory:data,cancellation:ct,byCollection:NativeAlias.Index(db,data),receipts:db.NativePosts(uid));
-        check(pick.Next is {} selected&&SeriesPartRequest.For(db,uid,selected) is {} pending&&request.Same(pending)&&
+        check(pick.Next is {} selected&&SeriesPartRequest.For(db,uid,selected) is {} pendingRequest&&request.Same(pendingRequest)&&
             !item.Fresh!.Verify(ct)&&!item.Fresh.VerifyForPreparation(permit,uid+1,ct)&&
             NativeLibraryQueue.Build(db,data,uid,ct).Snapshot.Queue.Items.Length==0,
             "暂停新投稿后重新扫描分 P 仍能核验同一原片、成片与令牌，正式提交和跨账号核验仍被拦截");

@@ -48,6 +48,11 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal ReviewedSource? Reviewed {get;init;}
     internal bool ReviewedRestart=>Reviewed is {Accepted:null};
+    // The old receipt, not the number of proposed files, determines the route.
+    // A first conversion of a single video still uses its own editing policy.
+    internal bool NewSplitSubmission=>SeriesRound!=null&&Split!=null&&Action==ReplacedAction&&
+        Attempt==-1&&Aid>0&&RestartAid==Aid&&SingleSplit==null&&RemovedSource==null&&
+        PendingEdit==null&&Edit==null&&WebOrigin==null&&CanSubmitRevision;
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal SingleSplitGrant? SingleSplit {get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -114,7 +119,8 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         choice.Recipe==EpisodeSplit.DefaultSeries&&Store.CorrectableEpisodeReturn(Reason);
     public string Summary=>PendingEpisodeSplit?"待转分 P · 核对原片和编辑权限":
         SeriesRound!=null&&Action==ReplacedAction&&Split!=null?
-        $"分 P · {NativeSeriesRound.LevelName(NextAttempt)} · "+(PendingEdit!=null?"编辑待核":Output.Length>0?"成片待核":"待出片"):
+        $"分 P · {NativeSeriesRound.LevelName(NextAttempt)} · "+(PendingEdit!=null?"编辑待核":NewSplitSubmission?
+            Output.Length>0?"新稿待核":"新稿待出片":Output.Length>0?"成片待核":"待出片"):
         Restricted&&Replaces?.Kind==NativeTrafficEdit.Linked?"修订后仍限流 · 停止追加":
         Edit?.Label??((Restricted?"公开限流 · ":"")+(Output.Length>0&&CanEdit?"成片待核 · ":"")+Action);
     internal static string OutputFolder(string source,string tail){
@@ -363,7 +369,8 @@ public sealed partial class Store {
                 transferTargets.Any(p=>!posts.Contains(p)||p.Stage!="已受理"||
                     !videos.TryGetValue(p.Aid,out var v)||v.Bvid!=p.Bvid||v.Title!=p.Title||v.State is not (-2 or -4))))
                 throw new ArchiveRefreshRequiredException(context:"同番末次审核对应的稿件发生变化");
-            if(confirmed!=null&&(!posts.Contains(confirmed)||videos.ContainsKey(confirmed.Aid)||
+            if(confirmed!=null&&(!posts.Contains(confirmed)||RemovedCopyrightProtected(confirmed)||PartMembershipManifest(confirmed)!=null||
+               videos.ContainsKey(confirmed.Aid)||
                directory.Videos.Any(x=>x.Bvid==confirmed.Bvid)||directory.Seasons.Any(s=>s.Members.Contains(confirmed.Aid))||
                confirmed.Updated>=directory.Captured))throw new InvalidDataException("请核实已移除的稿件和回执。");
             var old=NativeReviews(uid);
@@ -454,10 +461,14 @@ public sealed partial class Store {
                 else if(v!=null||directory.Videos.Any(other=>other.Bvid==p.Bvid))
                     current=current with{Action="身份待核",Reason="原稿编号、标题与回执不符",Output="",Digest="",Input=null};
                 else if(p==confirmed){
-                    if(current.CanSubmitRevision||current.Action is NativeReview.Stop or NativeReview.SexualHold||current.Attempt>1||current.Attempt<0)
+                    if(current.SeriesRound!=null||current.CanSubmitRevision||current.Action is NativeReview.Stop or NativeReview.SexualHold||current.Attempt>1||current.Attempt<0)
                         throw new InvalidDataException("此稿已登记或需要有效的原始审核回执。");
                     current=(current with{Passed=current.Passed||previouslyPublic}).Observe(-2,NativeReview.ConfirmedRemoval);
                 }
+                // The list may briefly lose an archive during deletion or
+                // pagination. Retain the exact proposal and any finished media.
+                // Only a separate, positive deletion proof can reopen dispatch.
+                else if(current.NewSplitSubmission&&PriorSeriesParts(p,current)!=null)continue;
                 else if(current.FinalSubmission||current.Action==NativeReview.ReplacedAction&&!current.RestoredRemoval)
                     current=current with{Action="末次投稿待核",Output="",Digest="",Input=null};
                 if(v!=null&&v.Aid==p.Aid&&v.Bvid==p.Bvid&&v.Title==p.Title&&ExplicitCopyrightReturn(v.State,v.Reason)){
@@ -469,7 +480,11 @@ public sealed partial class Store {
                         current=current with{Reason=NativeReview.OriginalCopyrightRestriction};
                 }
                 current=WithEpisodeSplitFallback(p,before,current,directory,checkedAt);
-                if(current!=before)WriteReview(current);
+                if(current!=before){
+                    if(before?.SeriesRound!=null&&(!current.NewSplitSubmission||current.Reason!=before.Reason||
+                       current.SeriesRound!=before.SeriesRound))ForgetSplitDecision(before);
+                    WriteReview(current);
+                }
                 if(!current.HadPublicReceipt&&current.Action==NativeReview.Stop&&current is {Attempt:3,SeriesRound.Level:3}&&
                     (before?.Action!=NativeReview.Stop||checkedAids==null||transferTargets!=null))changed.Add(p.Collection);
             }
@@ -581,7 +596,8 @@ public sealed partial class Store {
             throw new InvalidDataException("修订回执或成片不符。");
         var history=PreviousForCleanup(old.Uid);
         foreach(var archived in history.Where(p=>p.Sha256==next.Sha256)){
-            if(!FromEarlierRun(archived)&&!SamePublicRoundOutput(prior,old,next,archived,linked,records,history))
+            if(!FromEarlierRun(archived)&&!SamePublicRoundOutput(prior,old,next,archived,linked,records,history)&&
+               !RetainRepeatedSplit(prior,old,next,archived,linked,records,history))
                 throw new InvalidDataException("与历史投稿成片相同，不重复提交。");
         }
         Exec("INSERT INTO native_previous VALUES($0,$1,$2)",old.Uid,old.Aid,JsonSerializer.Serialize(old));

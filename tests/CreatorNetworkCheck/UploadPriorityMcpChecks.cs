@@ -55,12 +55,19 @@ static partial class Program
         {
             if (!reply.Ok) throw new InvalidOperationException(reply.State + " " + reply.Message);
             var snapshot = JsonSerializer.SerializeToElement(reply.Snapshot, JsonSerializerOptions.Web);
-            if (snapshot.GetProperty("summary").ValueKind != JsonValueKind.String ||
-                snapshot.GetRawText().Contains("SENSITIVE", StringComparison.Ordinal))
+            if (snapshot.EnumerateObject().Count() != 2 ||
+                snapshot.GetProperty("summary").ValueKind != JsonValueKind.String ||
+                snapshot.GetProperty("targets").ValueKind != JsonValueKind.Array ||
+                snapshot.GetRawText().Contains("SENSITIVE", StringComparison.Ordinal) ||
+                reply.Message.Contains("SENSITIVE", StringComparison.Ordinal))
                 throw new Exception("优先列表缺少摘要或错误回显了账号标识。");
             return snapshot.GetProperty("targets").EnumerateArray().Select(x =>
             {
-                if (x.GetProperty("name").ValueKind != JsonValueKind.String ||
+                if (x.EnumerateObject().Count() != 3 ||
+                    x.GetProperty("name").ValueKind != JsonValueKind.String ||
+                    x.GetProperty("collection").ValueKind != JsonValueKind.String ||
+                    !ArchiveCapture.Id(x.GetProperty("collection").GetString()!) ||
+                    x.GetProperty("episode").GetInt32() is < 0 or > 100000 ||
                     x.EnumerateObject().Any(p => p.Name is not ("collection" or "episode" or "name")))
                     throw new Exception("只应公开合集编号、集数和展示名称。");
                 return (x.GetProperty("collection").GetString()!, x.GetProperty("episode").GetInt32());
@@ -99,6 +106,40 @@ static partial class Program
         Check(permissions.Count == 2 && Targets(await Get()).Length == 0, "隔离账号有两个已绑定项目，初始无优先项");
         Check(Targets(await Change("71", 0)).SequenceEqual([("71", 0)]) &&
             Targets(await Get(true)).SequenceEqual([("71", 0)]), "整部优先写入和桌面兼容入口读回一致");
+        var initialOrder = Read<UploadPriorityOrder>(queue, "uploadOrder");
+        var initialNames = Read<WorkNames>(queue, "workNames");
+        try
+        {
+            var names = WorkNames.Read(db, directory);
+            var labels = Read<Dictionary<string,string>>(names, "collections");
+            Set(queue, "workNames", names);
+            var privateAudit = new UploadSeriesAudit(3, 3, 0, "SENSITIVE", new Dictionary<int,string> { [1] = "SENSITIVE" });
+            Set(queue, "uploadOrder", new UploadPriorityOrder(initialOrder, uid, directory,
+                new() { ["71"] = privateAudit }, []));
+            foreach (var malformed in new[] { @"D:\SENSITIVE\3.mp4", "https://site.invalid/SENSITIVE",
+                "SESSDATA=SENSITIVE", "星港\nSENSITIVE", "voucher=SENSITIVE", "uid=12345678 SENSITIVE" })
+            {
+                labels["71"] = malformed;
+                var readback = await Get();
+                var snapshot = JsonSerializer.SerializeToElement(readback.Snapshot, JsonSerializerOptions.Web);
+                Check(Targets(readback).SequenceEqual([("71", 0)]) &&
+                    snapshot.GetProperty("targets")[0].GetProperty("name").GetString() == "合集 71" &&
+                    snapshot.GetProperty("summary").GetString() == "合集 71 · 整部",
+                    "优先快照不带本机审核证据，异常展示名在列表和摘要中均回退到合集号");
+            }
+            labels["71"] = "星港 / 晚风";
+            Set(queue, "uploadOrder", new UploadPriorityOrder([initialOrder.Targets.Single() with { ReadyOnly = true }]));
+            var readyOnly = await Get(true);
+            Check(Targets(readyOnly).SequenceEqual([("71", 0)]) &&
+                JsonSerializer.SerializeToElement(readyOnly.Snapshot, JsonSerializerOptions.Web).GetProperty("summary").GetString()
+                    == "星港 / 晚风 · 仅优先可投" && db.UploadPriorities(uid).Targets.SequenceEqual(initialOrder.Targets),
+                "仅优先可投保持原三字段，摘要说明模式，读取不改本机顺序和设置");
+        }
+        finally
+        {
+            Set(queue, "workNames", initialNames);
+            Set(queue, "uploadOrder", initialOrder);
+        }
         Check(!(await Change("72", 3)).Ok && !(await Change("73", 0)).Ok &&
             Targets(await Get()).SequenceEqual([("71", 0)]), "不可见的单集和目录外的合集不会改变已有优先项");
 
@@ -129,6 +170,9 @@ static partial class Program
             new { collection = "71", episode = "0", clear = true }, new { collection = "71", episode = -1, clear = true },
             new { collection = "71", episode = 100001, clear = true }, new { collection = "71", episode = 1.1, clear = true },
             new { collection = "71", episode = 0, clear = "true" }, new { collection = "71", episode = 0, clear = true, uid },
+            new { collection = "71", episode = 0, clear = false, readyOnly = true },
+            new { collection = "71", episode = 0, clear = true, review = "SENSITIVE" },
+            new { collection = "71", episode = 0, clear = false, name = "SENSITIVE" },
             new { collection = "071", episode = 0, clear = true }, new { collection = "７１", episode = 0, clear = true },
             new { collection = "0", episode = 0, clear = true }, new { collection = "+71", episode = 0, clear = true },
             new { collection = "71 ", episode = 0, clear = true }, new { collection = "9007199254740992", episode = 0, clear = true }

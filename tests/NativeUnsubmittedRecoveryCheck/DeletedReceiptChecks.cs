@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Xuji.Core;
 
-internal static class DeletedReceiptChecks {
+internal static partial class DeletedReceiptChecks {
     const long Uid=343;
     static string Title(int ep)=>$"第{ep}话『星港』【简中字幕】";
     static string Code(int ep)=>$"BV{ep:D10}";
@@ -239,6 +239,7 @@ internal static class DeletedReceiptChecks {
         }
     }
     internal static async Task Run(string path,Action<bool,string> check){
+        await DeletedCopyright(path+".rights",check);
         await SeriesProtection(path+".legacy",check);
         try{
             using var db=new Store(path);
@@ -326,12 +327,12 @@ internal static class DeletedReceiptChecks {
             var authorized=Read(baseData);
             check(await Read(baseData)==default,"同一同步轮的并发回调共享单稿读取，不能重复请求");
             var result=await authorized;
-            check(result is {Released:4,Continued:3,Remaining:0}&&host.Reads.Order().SequenceEqual([2,3,4,5])&&host.Nav==1&&
-                !Has(2)&&Archived(2).Passed&&Enumerable.Range(3,3).All(ep=>Has(ep)&&Continued(ep))&&
-                Archived(4).Reason=="已锁定"&&Archived(5).PendingEdit!=null&&Enumerable.Range(6,5).All(Has),
+            check(result is {Released:3,Continued:2,Remaining:0}&&host.Reads.Order().SequenceEqual([2,3,4,5])&&host.Nav==1&&
+                !Has(2)&&Archived(2).Passed&&Enumerable.Range(3,2).All(ep=>Has(ep)&&Continued(ep))&&
+                Archived(4).Reason=="已锁定"&&db.NativeReviews(Uid).Single(x=>x.Aid==5).PendingEdit is {Accepted:true,Cid:505}&&!Continued(5)&&Enumerable.Range(6,5).All(Has),
                 "原稿明确删除后留存原审核和编辑历史，退回与锁定按原档次继续，权益、禁投和单集停投保留");
-            check(db.Events().Count(e=>e.Kind=="NATIVE_RECEIPT_REMOVED")==4&&
-                (await Read(baseData)).Read==0&&host.Reads.Count==4,"同轮不重复请求，不再跟踪已移除的编辑回执");
+            check(db.Events().Count(e=>e.Kind=="NATIVE_RECEIPT_REMOVED")==3&&
+                (await Read(baseData)).Read==0&&host.Reads.Count==4,"同轮不重复请求，旧稿已删仍保留编辑待核回执");
             var fresh=new NativePost(Uid,72,2,Title(2),2.ToString("X64"),0,"","传输中",DateTimeOffset.UtcNow);
             db.ClaimPost(fresh);
             check(db.NativePosts(Uid).Contains(fresh),"原先相同成片能按普通版本重新领取，无须加长或编辑原稿");
@@ -350,8 +351,9 @@ internal static class DeletedReceiptChecks {
             check((await Read(baseData)).Read==0,"即便冷却完毕，同一个账号快照也不能重复提供第二份证据");
             var second=baseData with{Captured=now.AddMinutes(-3)};
             var observed=await Read(second);
-            check(observed is {Released:2,Continued:2}&&Continued(11)&&Has(12)&&!Continued(12)&&Continued(13),
-                "两份独立完整快照和双次本人目录缺失确认后才接续，首次受理尚未可见继续受保护");
+            check(observed is {Released:1,Continued:1}&&Continued(11)&&Has(12)&&!Continued(12)&&!Continued(13)&&
+                db.NativeReviews(Uid).Single(r=>r.Aid==13).PendingEdit is {Accepted:true,Cid:513},
+                "双 404 仅接续有原审核证据的普通稿，未见首投和编辑待核均受保护");
             Create(14,NativeReview.First,"退回");
             Create(15,NativeReview.First,"退回");
             Create(16,NativeReview.First,"退回");

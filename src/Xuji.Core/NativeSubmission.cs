@@ -62,10 +62,11 @@ public sealed partial class NativeCreator {
            (item.PartOrigins.Length!=1||item.ContinuousReview is not {} single||!single.Grant.OwnsClaim(item)))
             return "单集分 P 与本次选择不一致。";
         if(item.Revision is {Split:not null,RemovedSource:null} split&&approval==null&&
-           (item.ContinuousReview is not {} session||!session.Grant.IsEditUnavailable(split)))
-            return "分 P 先核验原稿编辑权限，已确认不能编辑才会另投。";
+           (item.ContinuousReview is not {} session||!session.Grant.MaySubmitSplit(split)))
+            return split.NewSplitSubmission?"先核对原分 P 退回详情和全部视频编号，再提交一个新稿。":
+                "首次转分 P 先核验原稿编辑权限，已确认不能编辑才会另投。";
         if(item.Revision is {ReviewedRestart:true} approved&&approval==null&&
-           (item.ContinuousReview is not {} flow||!flow.Grant.IsEditUnavailable(approved)))
+           (item.ContinuousReview is not {} flow||!flow.Grant.MaySubmitSplit(approved)))
             return "已审阅的原片先由全流程核对原稿，明确不能编辑时才可另投。";
         if(!item.Enabled||item.Replacement||item.HasReceipt||item.Review||item.Throttled||
             item.Upload!="pending"||item.Render!="done"||item.RetryAt>DateTimeOffset.UtcNow)

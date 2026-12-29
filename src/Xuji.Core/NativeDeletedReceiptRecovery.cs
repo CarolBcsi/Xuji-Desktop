@@ -13,7 +13,8 @@ internal enum RemovalCode {
     Permission, RightsComplaint, Copyright, Appeal, Sexual,
     AccountRestriction, Verification, PublishRestriction, PolicyRestriction, PlatformRestriction, Traffic, Frequency,
     AccountMismatch, Incomplete, Ambiguous, PendingReview, OwnerMismatch, Network, NotFound, Unseen, Present, Deleted,
-    ApiError, ApiForbidden, ApiMissingUnknown, Locked, OwnerDeleted, DeletionConflict
+    ApiError, ApiForbidden, ApiMissingUnknown, Locked, OwnerDeleted, DeletionConflict,
+    CopyrightReturn, RetainedParts, PendingChange, RemovedSplitReturn
 }
 internal sealed record RemovalReasonTag(string Source,string Code,string Label);
 internal sealed record RemovalEvidence(long? ApiCode,int? ArchiveState,string Status,bool Deleted,bool OwnerDeleted,
@@ -49,6 +50,17 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
     // note from a current restriction. Never upgrade a cached observation.
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal bool? PriorNotice{get;init;}
+    internal bool OwnerDeletionOnly=>Result==RemovedArchiveResult.Deleted&&ApiCode==0&&ArchiveState==-100&&
+        (Code==RemovalCode.Deleted&&StatusCode==RemovalStatus.Deleted||
+         Code==RemovalCode.OwnerDeleted&&StatusCode==RemovalStatus.OwnerDeleted)&&
+        Tags is {Length:<=8} tags&&tags.All(t=>t.Valid&&t.Term==RemovalTerm.OwnerDeleted);
+    // Only an owner-confirmed decision about this deleted archive may
+    // withdraw a previous clear-deletion observation. A transient API block,
+    // missing response, or account-wide verification delay cannot do so.
+    internal bool ChangedSplitProtection=>Result==RemovedArchiveResult.Protected&&ApiCode==0&&
+        ArchiveState==-100&&StatusCode==RemovalStatus.Restricted&&Code is RemovalCode.CopyrightReturn or
+        RemovalCode.Copyright or RemovalCode.RightsComplaint or RemovalCode.Appeal or RemovalCode.Sexual or
+        RemovalCode.PublishRestriction or RemovalCode.PolicyRestriction;
     internal bool PastNoticeOnly=>PriorNotice==true&&Result==RemovedArchiveResult.Protected&&
         Code==RemovalCode.Copyright&&ApiCode==0&&ArchiveState==-100&&StatusCode==RemovalStatus.Restricted&&
         Tags is [{Source:"reject_reason",Term:RemovalTerm.CopyrightMention}];
@@ -102,6 +114,10 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
         RemovalCode.Permission=>"查看权限不足，无法确认删除",
         RemovalCode.RightsComplaint=>"权利人投诉，保留保护",
         RemovalCode.Copyright=>"含版权或授权说明，保留原保护",
+        RemovalCode.CopyrightReturn=>"明确版权退回。请核对版权方授权或更换题材，不自动重投。",
+        RemovalCode.PendingChange=>"原稿缺失，保留已发出的操作、视频编号和档位，等待回查，不重复提交",
+        RemovalCode.RemovedSplitReturn=>"原分 P 已删除，核对同集和原轮次后按下一档另投新稿",
+        RemovalCode.RetainedParts=>"原分 P 回执仍保留，待核对退回原因",
         RemovalCode.Appeal=>"存在投诉或申诉，保留保护",
         RemovalCode.Sexual=>"色情或露点等内容限制，保留保护",
         RemovalCode.AccountRestriction=>"账号权限受限，保留保护",
@@ -192,6 +208,7 @@ public sealed partial class NativeCreator {
         else if(compact.Length>512)Reject("LongNotice","规范化后说明超过 512 字符");
         else{
             if(NativeReview.PlatformHold(compact))Reject("PlatformHold","命中平台限制规则");
+            if(Store.RemovedCopyrightReason(compact))Reject("CopyrightReturn","明确版权退回须核对授权");
             if(NativeReview.SexualReason(compact))Reject("SexualHold","命中色情或露点规则");
             if(NativeTrafficEdit.StillProcessing(compact))Reject("StillProcessing","命中仍在处理规则");
             foreach(var term in NoticeBlockers){
@@ -206,7 +223,7 @@ public sealed partial class NativeCreator {
     // Only a live read-only inspection supplies a diagnostic sink. It is
     // deliberately absent from RemovalObservation and the stored evidence.
     internal async Task<RemovalObservation> ReadRemovedObservationAsync(NativePost post,CancellationToken ct,
-        List<RemovalReasonTag>? noticeChecks=null){
+        List<RemovalReasonTag>? noticeChecks=null,string? expectedCids=null){
         long? api=null;
         int? state=null;
         var tags=new List<RemovalReason>();
@@ -310,6 +327,15 @@ public sealed partial class NativeCreator {
         Collect("audit.reject_reason",S(audit,"reject_reason"));
         Collect("audit.reason",S(audit,"reason"));
         var labels=new[]{row.Status,row.Explanation}.Concat(notes).Select(Clean).Where(t=>t!="").ToArray();
+        if(state is -100 or -2 or -4&&Store.RemovedCopyrightReason(row.Explanation)&&
+           !tags.Any(t=>t.Term is RemovalTerm.RightsComplaint or RemovalTerm.Complaint or RemovalTerm.Sexual or
+               RemovalTerm.RepostForbidden or RemovalTerm.RiskVerification or RemovalTerm.Violation or RemovalTerm.AccountRestriction)){
+            noticeChecks?.Add(new("reject_reason","CopyrightReturn","本人详情明确版权退回，保留保护"));
+            var copyright=Protected(RemovalCode.CopyrightReturn) with{PriorNotice=false};
+            return row.ReviewPending||state==-100&&
+                (Clean(row.Status) is not ("已删除" or "稿件已删除" or "视频已删除")&&!Author(Clean(row.Status)))?
+                copyright with{StatusCode=RemovalStatus.Conflicting}:copyright;
+        }
         // A return notice is not a deletion, and a deletion is not permission
         // to publish. Preserve both facts for an exact, current series grant.
         bool singleMention=tags is [{Source:"reject_reason",Term:RemovalTerm.CopyrightMention}];
@@ -363,6 +389,11 @@ public sealed partial class NativeCreator {
         if(state==-4)return Result(RemovedArchiveResult.Present,RemovalCode.Locked,RemovalStatus.Locked);
         if(state!=-100)return Result(RemovedArchiveResult.Present,RemovalCode.Present,state switch{
             0 when row.Normal=>RemovalStatus.Public,-2=>RemovalStatus.Returned,_=>RemovalStatus.Unknown});
+        if(expectedCids!=null&&(Field(data,"videos").ValueKind is not (JsonValueKind.Array or JsonValueKind.Null or JsonValueKind.Undefined)||
+           row.Parts>0&&row.PartCids!=expectedCids||AmbiguousField(root,"code")||AmbiguousField(root,"data")||
+           AmbiguousField(data,"archive")||AmbiguousField(data,"videos")||
+           new[]{"aid","mid","bvid","state","title","season_id","reject_reason","reason","is_auditing","is_review","audit","state_desc"}
+               .Any(key=>AmbiguousField(archive,key))))return Unknown(RemovalCode.DeletionConflict,RemovalStatus.Conflicting);
         static bool Deleted(string value)=>value is "" or "已删除" or "稿件已删除" or "稿件已被删除" or
             "视频已删除" or "视频已被删除" or "已删除稿件" or "已删除视频"||Author(value);
         if(!Deleted(Clean(row.Status))||!Deleted(Clean(row.Explanation))||
@@ -383,6 +414,9 @@ public sealed partial class Store {
     // origin, authorization and duplicate checks still apply to a new post.
     sealed record MissingReceipt(NativePost Post,NativeReview Review,string Stamp,DateTimeOffset? First,DateTimeOffset Last,
         string PreviousResult,string Show,int Subject,int Season,Guid? SeriesChoice=null,string PreviousCode="",string Evidence=""){
+        internal bool RetainParts {get;init;}
+        internal bool Unsettled=>Review.PendingEdit!=null||Review.Action is "编辑已受理" or "状态待核"||
+            Review.Action=="待回查"&&Review.Attempt>0;
         internal bool CopyrightProbe=>PreviousResult=="Protected"&&PreviousCode=="Copyright";
         internal bool NoticeProbe=>CopyrightProbe&&SeriesChoice!=null;
         internal bool ConfirmNotice(RemovalObservation value)=>SeriesChoice!=null&&value.PastNoticeOnly&&
@@ -470,10 +504,15 @@ public sealed partial class Store {
     // Dashboard reads must also work against an older database before the
     // first workflow run. Never project the stored JSON stamp or server text.
     internal MissingReceiptDiagnostic[] MissingReceiptDiagnostics(long uid){
-        if(uid<=0||!MigrationTable("native_missing_receipts")||!MigrationTable("native_posts"))return [];
+        if(uid<=0||!MigrationTable("native_posts"))return [];
+        var known=RecordedCopyright(uid);
+        MissingReceiptDiagnostic[] Rights()=>known.Select(x=>new MissingReceiptDiagnostic(x.Key,x.Value.Collection,
+            x.Value.Episode,"Protected","Copyright",RemovalRightsMessage,x.Value.At)).ToArray();
+        if(!MigrationTable("native_missing_receipts"))return Rights();
         using var query=Cmd($"""
             SELECT m.aid,p.season,p.ep,m.result,m.checked,{(HasRemovalColumn("diagnostic")?"m.diagnostic":"''")},
-                 {(HasRemovalColumn("evidence")?"m.evidence":"''")}
+                 {(HasRemovalColumn("evidence")?"m.evidence":"''")},CASE WHEN m.stamp LIKE 'retained/%' THEN m.stamp ELSE '' END,
+                 p.bvid,p.title,p.digest
             FROM native_missing_receipts m JOIN native_posts p ON p.uid=m.uid AND p.aid=m.aid
             WHERE m.uid=$0 AND m.aid>0 GROUP BY m.aid HAVING COUNT(*)=1 ORDER BY m.checked DESC,m.aid
             """,uid);
@@ -481,6 +520,10 @@ public sealed partial class Store {
         var records=new List<MissingReceiptDiagnostic>();
         while(rows.Read()){
             var result=rows.GetString(3);
+            var stamp=rows.GetString(7);
+            var retained=stamp.StartsWith("retained/",StringComparison.Ordinal);
+            if(retained&&!stamp.StartsWith("retained/"+RemovalPostKey(new(uid,rows.GetInt64(1),rows.GetInt32(2),rows.GetString(9),
+                rows.GetString(10),rows.GetInt64(0),rows.GetString(8),"",default))+"/",StringComparison.Ordinal))continue;
             if(result is not ("Protected" or "Missing" or "Present" or "Unseen" or
                 "Uncertain" or "Uncertain2" or "Uncertain3" or "Uncertain4"))result="Uncertain";
             var raw=rows.GetString(5);
@@ -500,10 +543,17 @@ public sealed partial class Store {
                     message=evidence.Summary+" · "+message;
                 else if(result=="Protected"||evidence.Deleted)message=evidence.Summary;
             }
+            DateTimeOffset? checkedAt=ParseReceiptTime(rows.GetString(4),out var at)?at:null;
+            if(known.Remove(rows.GetInt64(0),out var signal)||code==RemovalCode.CopyrightReturn){
+                if(signal.At!=default&&(checkedAt==null||checkedAt<signal.At)){checkedAt=signal.At;evidence=null;}
+                result="Protected";code=RemovalCode.Copyright;
+                message=(evidence?.Deleted==true?evidence.Summary+" · ":"")+RemovalRightsMessage;
+            }
+            if(retained&&code!=RemovalCode.RemovedSplitReturn&&RetainedRemovalLabel(stamp) is {Length:>0} note){result="Protected";message+=" · "+note;}
             records.Add(new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt32(2),result,code.ToString(),
-                message,ParseReceiptTime(rows.GetString(4),out var at)?at:null){Evidence=evidence});
+                message,checkedAt){Evidence=evidence});
         }
-        return records.ToArray();
+        return [..records,..Rights()];
     }
     void MissingReceiptTables(long uid){
         Exec("""
@@ -578,6 +628,7 @@ public sealed partial class Store {
         var groups=data.Seasons.ToDictionary(g=>g.Id);
         var aliases=NativeAlias.Index(this,data);
         var reviews=NativeReviews(uid);
+        var knownRights=RecordedCopyright(uid);
         var blocks=ReviewBlocks();
         var removed=ManualUploadQueue(uid).Where(x=>x.Removed).Select(x=>(x.Collection,x.Episode)).ToHashSet();
         var protectedIds=ProtectedForCleanup(uid);
@@ -610,11 +661,41 @@ public sealed partial class Store {
                protectedIds.Contains(post.Aid)||!ValidRevisionDigest(post.Sha256)||post.Episode is <1 or >99999||
                posts.Count(p=>p.Aid==post.Aid||p.Bvid==post.Bvid)!=1)continue;
             var same=reviews.Where(r=>r.Aid==post.Aid||r.Bvid==post.Bvid).ToArray();
-            if(same is not [var row]||!ReceiptIdentityMatches(post,row)||row.WebOrigin!=null||row.SingleSplit!=null||
+            if(same is not [var row]||!ReceiptIdentityMatches(post,row))continue;
+            // An episode vote and a publishing restriction have different
+            // lifetimes. Never allow a series grant to bypass the latter.
+            if(knownRights.ContainsKey(post.Aid)||RemovedCopyrightReason(row.Reason)){
+                if(reset&&priorCheck.Result!="Protected"){
+                    var mark=RetainRemovalParts(post,row,owner.Show,owner.Subject)??"retained/"+RemovalPostKey(post)+"/rights";
+                    Exec("""
+                        INSERT OR REPLACE INTO native_missing_receipts
+                            (uid,aid,stamp,first_missing,snapshot,checked,result,diagnostic,evidence)
+                        VALUES($0,$1,$2,'',$3,$4,'Protected','CopyrightReturn','')
+                        """,uid,post.Aid,mark,data.Captured.ToString("O"),DateTimeOffset.UtcNow.ToString("O"));
+                    pending.Remove(post.Aid);
+                }
+                continue;
+            }
+            if(row.SeriesRound!=null){
+                if(priorCheck.Result=="Protected"||row.Edit!=null||row.Action==NativeReview.SexualHold||
+                   row.WebOrigin!=null||row.SingleSplit!=null||row.ReviewedRestart||NativeReview.SubmissionForbidden(row.Reason)||
+                   grant.IsClaiming(post.Collection,post.Episode)||removed.Contains((key,post.Episode))||
+                   reservations.Contains((post.Collection,post.Episode))||data.Videos.Any(v=>v.Title==post.Title)||
+                   data.Seasons.Any(g=>g.Members.Contains(post.Aid))||
+                   RetainRemovalParts(post,row,owner.Show,owner.Subject) is not {} retained)continue;
+                var matching=priorCheck.Stamp==retained;
+                DateTimeOffset? absent=matching&&priorCheck.Result=="Missing"&&ParseReceiptTime(priorCheck.First,out var firstRead)&&
+                    firstRead>=post.Updated&&data.Captured-firstRead<=TimeSpan.FromDays(2)?firstRead:null;
+                choices.Add(new(post,row,retained,absent,
+                    matching&&ParseReceiptTime(priorCheck.Checked,out var lastRead)?lastRead:default,
+                    matching?priorCheck.Result:"",owner.Show,owner.Subject,row.SeriesRound.Season){RetainParts=true});
+                continue;
+            }
+            if(row.WebOrigin!=null||row.SingleSplit!=null||
                row.Split!=null||row.RestartAid!=0||row.Attempt<0||row.Restricted||row.Edit?.Monitoring==true||
-               row.Action is not (NativeReview.First or NativeReview.Second or NativeReview.Public or NativeReview.Repair or NativeReview.Stop or "待回查")||
+               row.Action is not (NativeReview.First or NativeReview.Second or NativeReview.Public or NativeReview.Repair or NativeReview.Stop or "待回查" or "编辑已受理" or "状态待核")||
                row.Action==NativeReview.First&&row.Attempt!=0||row.Action==NativeReview.Second&&row.Attempt!=1||
-               row.Action=="待回查"&&row.Attempt!=0||row.Action==NativeReview.Public&&!row.Passed||
+               row.Action==NativeReview.Public&&!row.Passed||
                row.Reason==NativeReview.ConfirmedRemoval||row.BeforeRestart!=null)continue;
             Guid? selection=null;
             if(splitSeries.TryGetValue(post.Collection,out var policy)){
@@ -755,7 +836,7 @@ public sealed partial class Store {
                         """,uid,candidate.Post.Aid);
                     if(reserve.ExecuteNonQuery()!=1)continue;
                 }
-                result=await active.ReadRemovedObservationAsync(candidate.Post,budget.Token);
+                result=await active.ReadRemovedObservationAsync(candidate.Post,budget.Token,expectedCids:candidate.Review.SeriesRound?.Cids);
             }catch(Exception e)when(Soft(e)){
                 result=new(RemovedArchiveResult.Uncertain,e is JsonException or InvalidDataException?
                     RemovalCode.Incomplete:RemovalCode.Network);
@@ -766,7 +847,8 @@ public sealed partial class Store {
         if(!Current()||reads.Count==0)return default;
         bool verified=false;
         if(work.Take(4).Any(c=>reads.TryGetValue(c.Post.Aid,out var read)&&
-            (c.ConfirmNotice(read)||!c.DiagnosticOnly&&read.Result is RemovedArchiveResult.Deleted or RemovedArchiveResult.Missing))){
+            (c.ConfirmNotice(read)||(c.RetainParts||read.Code==RemovalCode.CopyrightReturn)&&read.Evidence.Deleted||
+             !c.DiagnosticOnly&&read.Result is RemovedArchiveResult.Deleted or RemovedArchiveResult.Missing))){
             try{verified=await active.RecheckRemovedOwner(uid,budget.Token);}
             catch(Exception e)when(Soft(e)){}
         }
@@ -781,6 +863,8 @@ public sealed partial class Store {
             foreach(var request in work.Take(4)){
                 var post=request.Post;
                 if(!reads.TryGetValue(post.Aid,out var response))continue;
+                if(!verified&&(request.RetainParts||response.Code==RemovalCode.CopyrightReturn)&&response.Evidence.Deleted)
+                    response=response with{StatusCode=RemovalStatus.Conflicting};
                 bool confirmedNotice=request.ConfirmNotice(response);
                 if(request.NoticeProbe){
                     if(!current.Contains(request))continue;
@@ -800,10 +884,12 @@ public sealed partial class Store {
                     var reason=request.CopyrightProbe&&response.Result!=RemovedArchiveResult.Protected?
                         RemovalCode.Copyright:response.LegacyCode;
                     using var update=Cmd("""
-                        UPDATE native_missing_receipts SET diagnostic=$0,checked=$1,evidence=$4
+                        UPDATE native_missing_receipts SET diagnostic=$0,checked=$1,evidence=$4,
+                            stamp=CASE WHEN $0='CopyrightReturn' THEN $7 ELSE stamp END
                         WHERE uid=$2 AND aid=$3 AND result='Protected' AND diagnostic=$5 AND evidence=$6
                         """,reason.ToString(),now.ToString("O"),uid,post.Aid,JsonSerializer.Serialize(response),
-                        request.CopyrightProbe?"Copyright":"LegacyUnconfirmed",request.NoticeProbe?request.Evidence:request.CopyrightProbe?"{}":"");
+                        request.CopyrightProbe?"Copyright":"LegacyUnconfirmed",request.NoticeProbe?request.Evidence:request.CopyrightProbe?"{}":"",
+                        "retained/"+RemovalPostKey(post)+"/rights");
                     if(update.ExecuteNonQuery()==1)
                         Event("NATIVE_REMOVAL_READ",$"{post.Collection} E{post.Episode} · AID {post.Aid} · "+
                             (request.CopyrightProbe?response.Evidence.Summary+" · 原版权保护保留":RemovalObservation.Describe(reason))+"，保留原回执");
@@ -815,11 +901,21 @@ public sealed partial class Store {
                 if(!verified&&observed is RemovedArchiveResult.Deleted or RemovedArchiveResult.Missing)
                     (observed,code)=(RemovedArchiveResult.Uncertain,RemovalCode.OwnerMismatch);
                 var first=request.First??data.Captured;
-                bool seen=request.SeriesChoice!=null||post.Stage!="已受理"||request.Review is {Passed:true} or {PendingEdit:not null} or
+                bool seen=request.RetainParts||request.SeriesChoice!=null||post.Stage!="已受理"||request.Review is {Passed:true} or {PendingEdit:not null} or
                     {Action:NativeReview.First or NativeReview.Second or NativeReview.Repair or NativeReview.Public};
                 // Two independent, separated account snapshots and two owner
                 // responses are needed for a vanished, once-visible post.
                 // Never infer deletion for a fresh, not-yet-visible receipt.
+                // A sent edit is not released by absence, even if accepted:
+                // the replacement CIDs have not yet been confirmed. Keep the
+                // original record untouched, including its next attempt.
+                if((request.Unsettled||request.RetainParts)&&(observed==RemovedArchiveResult.Deleted||
+                   observed==RemovedArchiveResult.Missing&&request.First!=null&&data.Captured-first>=TimeSpan.FromMinutes(2))){
+                    code=request.Unsettled?RemovalCode.PendingChange:
+                        verified&&response.OwnerDeletionOnly&&HasCorrectableSplitProof(post,request.Review)?
+                            RemovalCode.RemovedSplitReturn:RemovalCode.RetainedParts;
+                    observed=RemovedArchiveResult.Protected;
+                }
                 if(observed!=RemovedArchiveResult.Deleted&&!(observed==RemovedArchiveResult.Missing&&seen&&
                    request.First!=null&&data.Captured-first>=TimeSpan.FromMinutes(2))){
                     string marker=NextRemovalResult(observed,seen,request.PreviousResult);
@@ -833,7 +929,8 @@ public sealed partial class Store {
                         INSERT OR REPLACE INTO native_missing_receipts
                             (uid,aid,stamp,first_missing,snapshot,checked,result,diagnostic,evidence)
                             VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8)
-                        """,uid,post.Aid,request.Stamp,observed==RemovedArchiveResult.Missing?first.ToString("O"):"",
+                        """,uid,post.Aid,code==RemovalCode.CopyrightReturn&&!request.RetainParts?
+                            "retained/"+RemovalPostKey(post)+"/rights":request.Stamp,observed==RemovedArchiveResult.Missing?first.ToString("O"):"",
                             data.Captured.ToString("O"),now.ToString("O"),marker,code.ToString(),
                             code==RemovalCode.OwnerMismatch?"":JsonSerializer.Serialize(response));
                     var why=observed==RemovedArchiveResult.Protected?response.Evidence.Summary:RemovalObservation.Describe(code);
@@ -841,7 +938,7 @@ public sealed partial class Store {
                         Event("NATIVE_REMOVAL_READ",$"{post.Collection} E{post.Episode} · AID {post.Aid} · {why}，保留原回执");
                     continue;
                 }
-                if(!Current()||!grant!.HasCollection(post.Collection)||grant.IsClaiming(post.Collection,post.Episode))continue;
+                if(request.RetainParts||request.Unsettled||!Current()||!grant!.HasCollection(post.Collection)||grant.IsClaiming(post.Collection,post.Episode))continue;
                 using(var saved=Cmd("""
                     INSERT OR IGNORE INTO native_removed_receipts VALUES($0,$1,$2,$3,$4,$5,$6,$7)
                     """,uid,post.Aid,post.Collection,post.Episode,JsonSerializer.Serialize(post),JsonSerializer.Serialize(request.Review),
@@ -853,7 +950,7 @@ public sealed partial class Store {
                     // Deletion does not start a new review cycle. Retain the
                     // original AID and attempt until ArchivePrevious consumes
                     // it together with a checked replacement receipt.
-                    WriteReview(prior with{Reason=NativeReview.ConfirmedRemoval,PendingEdit=null});
+                    WriteReview(prior with{Reason=NativeReview.ConfirmedRemoval});
                     continued++;
                     Event("NATIVE_RECEIPT_REMOVED",$"{post.Collection} E{post.Episode} · AID {post.Aid} · "+
                         (observed==RemovedArchiveResult.Missing?"两次独立核实原稿缺失（-404）":RemovalObservation.Describe(code))+

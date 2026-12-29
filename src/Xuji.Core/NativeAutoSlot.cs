@@ -31,7 +31,7 @@ internal sealed partial class NativeAutoSlot {
     internal void ConfirmEditUnavailable(CreatorQueueItem item){
         if(!Continuous||claiming!=null||!Includes(item)||item.Revision is not
             {CanSubmitRevision:true,PendingEdit:null,WebOrigin:null} revision||
-            revision.ReviewedRestart&&!HasReviewedDenial(item)||
+            revision.NewSplitSubmission||revision.ReviewedRestart&&!HasReviewedDenial(item)||
             revision.Split!=null&&(revision.Action!=NativeReview.ReplacedAction||item.Parts is not {Length:>0} parts||
                 revision.PartList!=System.Text.Json.JsonSerializer.Serialize(parts)||
                 NativePartUpload.Issue(item,revision.Digest)!=null))throw Changed();
@@ -273,10 +273,16 @@ internal sealed partial class NativeAutoSlot {
             ReleaseUnsubmitted(db,user,item,now);
             return;
         }
-        if(item.Revision!=null||saved is not {Stage:"未提交，待复核",Aid:0,Bvid:""}||saved.Uid!=user||
+        if(item.Revision is {} revision&&(!revision.NewSplitSubmission||!db.InterruptedSplitMatch(saved,revision))||
+           saved is not {Stage:"未提交，待复核",Aid:0,Bvid:""}||saved.Uid!=user||
            saved.Collection!=failure.Collection||saved.Episode!=item.Episode||saved.Title!=item.Title||
            saved.Sha256!=failure.Digest||!db.NativePosts(user).Contains(saved)||
            !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,item),item))throw Changed();
+        if(item.Revision is {NewSplitSubmission:true}){
+            BeginSplitCheck();
+            if(RefusalRecheck(db,saved) is {} deadline&&deadline>now)HoldEpisode(item.Collection,item.Episode,deadline);
+            return;
+        }
         if(failure.RequiresDirectoryRefresh)RememberInterruptedTransfer(saved,item,now.AddMinutes(2));
         else if(failure.InnerException is NativeTransferException{MediaSessionInterrupted:true})
             RememberInterruptedTransfer(saved,item,now.AddMinutes(5));
@@ -580,8 +586,9 @@ internal sealed partial class NativeAutoSlot {
         if(!SameScope(db,user,now)||!Includes(item)||!item.Enabled||item.Replacement||item.Review||item.HasReceipt||
             item.Fresh?.Local?.HeldSplit is {} fresh&&(db.SeriesSplitFor(user,item)==null||
                 db.NativePosts(user).Any(p=>p.Collection==fresh.Hold.Collection&&p.Episode==item.Episode))||
-            Continuous&&item.Revision is {Split:not null,RestoredRemoval:false}&&!ReferenceEquals(editUnavailable,item)||
-            item.Revision is {ReviewedRestart:true}&&(!Continuous||!ReferenceEquals(editUnavailable,item)||!HasReviewedDenial(item))||
+            item.Revision is {NewSplitSubmission:true}&&!SelectedSplit(item)||
+            Continuous&&item.Revision is {Split:not null,RestoredRemoval:false,NewSplitSubmission:false}&&!ReferenceEquals(editUnavailable,item)||
+            item.Revision is {ReviewedRestart:true,NewSplitSubmission:false}&&(!Continuous||!ReferenceEquals(editUnavailable,item)||!HasReviewedDenial(item))||
             Continuous&&item.Revision is {} mode&&!db.CurrentRevisionMode(mode)||
             item.Revision is {SingleSplit:not null} choice&&!HasCollection(choice.Collection)&&
                 (!db.SingleSplitAuthorized(user,choice)||!db.NativePosts(user).Any(p=>p.Aid==choice.Aid))||
@@ -592,6 +599,7 @@ internal sealed partial class NativeAutoSlot {
                Interlocked.CompareExchange(ref claiming,item,null)!=null)throw Changed();
         }
         if(!ReferenceEquals(editUnavailable,item))editUnavailable=null;
+        if(!ReferenceEquals(Volatile.Read(ref splitGrant)?.Item,item))BeginSplitCheck();
         if(!Continuous)Cancel();
     }
     internal void Complete(Store db,NativePost post){
@@ -606,6 +614,8 @@ internal sealed partial class NativeAutoSlot {
                 throw Changed();
             accepted.Add(post.Aid,post);
             Interlocked.CompareExchange(ref editUnavailable,null,item);
+            if(Volatile.Read(ref splitGrant) is {} approval&&ReferenceEquals(approval.Item,item))
+                Interlocked.CompareExchange(ref splitGrant,null,approval);
         }
     }
 }

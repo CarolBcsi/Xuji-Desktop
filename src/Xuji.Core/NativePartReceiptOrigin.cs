@@ -8,6 +8,7 @@ public sealed partial class Store {
     // The journal needs an immutable claim identity even when P1 is uncertain,
     // no ticket was issued, or another upload collected an expired ticket.
     void InterruptPartJournal(NativePost claim,string receipt){
+        MarkSplitInterruption(claim,receipt);
         string origin=claim.Updated.ToString("O");
         bool bound=false;
         if(MigrationTable("native_part_checkpoint")){

@@ -170,15 +170,83 @@ static partial class Program {
         }
         Check(db.NativeReviews(uid).SequenceEqual(before)&&logs.SequenceEqual(db.RecentEvents(100))&&
             remote.Requests==0&&remote.Writes==0,"监控不会请求平台、更新回执或追加事件");
-        foreach(int n in new[]{23,29,35}){
-            var stop=Add(n);
-            Save(stop with{Attempt=2,Action=NativeReview.Stop,Reason="最终退回"});
+        // Two real, independently read back edits on the same original.
+        // Attempt=2 on its own proves neither eligibility nor a series stop.
+        void OrdinaryLastReturn(int n,bool correctable){
+            string why=correctable?"审核退回 · 请调整画面后重新提交":"审核退回";
+            var row=Add(n);
+            videos[^1]=videos[^1] with{Reason=why};
+            long cid=10000+n*10;
+            for(int attempt=0;attempt<2;attempt++){
+                var ready=Save(row with{Attempt=attempt,Action=attempt==0?NativeReview.First:NativeReview.Second,
+                    Reason=why,Output=System.IO.Path.Combine(RuntimePaths.TestDirectory!,$"edit-{n}-{attempt}.mp4"),
+                    Digest=(10000+n*10+attempt).ToString("X64")});
+                var post=Post(n);
+                var sent=db.FinishOriginalEdit(db.BeginOriginalEdit(post,ready,cid+1,cid),NativeEditOutcome.Submitted);
+                if(!db.MatchOriginalEdit(post,sent,ReadBack(ready,++cid)))throw new Exception("隔离修订回执未匹配");
+            }
         }
+        int[] oldEpisodes=[23,29,35];
+        foreach(int n in oldEpisodes)OrdinaryLastReturn(n,false);
+        OrdinaryLastReturn(41,true);
         var updated=DirectoryNow();
         db.ObserveReviews(uid,updated);
+        db.ObserveReviews(uid,updated);
         DirectoryFor(updated);
-        Check(db.NativeSeriesHolds(uid).Length==1&&State(await Row(18))=="review_hold"&&!Ready(await Row(18)),
-            "三集终局造成的整部自动停投与用户主动关闭投稿分开");
+        var rows=db.NativeReviews(uid);
+        var oldStops=rows.Where(x=>oldEpisodes.Contains(x.Episode)).ToArray();
+        var fallback=rows.Single(x=>x.Aid==41);
+        Check(oldStops.Length==3&&oldStops.All(x=>x is {Action:NativeReview.Stop,Attempt:2,SeriesRound:null,AutoSplit:null})&&
+            db.NativeSeriesHolds(uid).Length==0&&db.Shows().Single(s=>s.Id=="test") is {Tracking:true,Download:true,Upload:true}&&
+            State(await Row(23))=="review_hold"&&State(await Row(18))=="deferred",
+            "三集普通末档退回不触发整部终局，缺少明确修改建议的集不自动转分 P");
+        var next=await Row(41);
+        var live=db.ReadEditJournal(uid,41,72,updated,_=>new(null,false,true,false,false),DateTimeOffset.UtcNow)
+            .Rows.Single(x=>!x.Historical);
+        Check(fallback.PendingEpisodeSplit&&fallback.AutoSplit?.OriginalDigest==Post(41).Sha256&&
+            State(next)=="deferred"&&!Ready(next)&&next.GetProperty("reason").GetString()!.Contains("待转分 P")&&
+            next.GetProperty("confirmedCid").GetInt64()==10412&&
+            live is {State:"deferred",Executable:false}&&live.ExecutionReason.Contains("待转分 P"),
+            "明确可修改的普通末档仅待转本集分 P，保留同稿 CID，不冒充审核停投或可执行");
+        Save(fallback with{AutoSplit=fallback.AutoSplit! with{OriginalDigest=new string('E',64)}});
+        Check(State(await Row(41))=="review_hold"&&!Ready(await Row(41)),
+            "其他成片摘要的单集转轨提案不适用于当前回执");
+        Save(fallback with{Reason="权利人投诉"});
+        Check(State(await Row(41))=="rights_restricted"&&!Ready(await Row(41)),
+            "同集有旧转轨提案时仍优先展示明确权利限制");
+        Save(fallback);
+        var noEdit=db.ReadEditJournal(uid,41,72,updated,_=>new(null,true,true,false,false),DateTimeOffset.UtcNow)
+            .Rows.Single(x=>!x.Historical);
+        Check(noEdit is {State:"unavailable",Executable:false}&&noEdit.ExecutionReason.Contains("不可编辑"),
+            "同稿已有不可编辑证据不能用待转分 P 覆盖");
+        db.SetScopePaused("upload","",true);
+        var manualPause=await Row(41);
+        Check(!Ready(manualPause)&&manualPause.GetProperty("executionReason").GetString()!.Contains("暂停"),
+            "人工暂停自动投稿不误报为平台限额");
+        db.SetScopePaused("upload","",false);
+        db.SetPermission("test","upload",false);
+        Check(db.NativeSeriesHolds(uid).Length==0&&State(await Row(18))=="user_hold"&&State(await Row(41))=="user_hold"&&
+            !Ready(await Row(41)),"用户主动关闭投稿优先于待转分 P，不生成审核停投凭据");
+
+        // This reader must still understand both on-disk generations. The
+        // actual three-episode CID threshold is exercised by EditHistoryTests.
+        void FixtureSql(string sql,params object[] args)=>typeof(Store).GetMethod("Exec",Flags)!.Invoke(db,[sql,args]);
+        var legacy=new NativeSeriesHold(uid,72,"test",345,"测试","第 23、29、35 集各退回至少三次，累计三集停投",
+            DateTimeOffset.UtcNow,rows.Length);
+        FixtureSql("INSERT INTO native_series_holds(uid,season,show_id,active,resume_seq,record) VALUES($0,72,'test',1,0,$1)",
+            uid,JsonSerializer.Serialize(legacy));
+        Check(db.NativeSeriesHolds(uid).Single()==legacy&&!db.FinalSeriesBlocked(uid,"test",345,72)&&
+            db.Shows().Single(s=>s.Id=="test") is {Tracking:true,Download:true,Upload:false}&&
+            State(await Row(18))=="review_hold"&&!Ready(await Row(18)),
+            "旧版三集自动停投可回读，保持追踪和下载，与用户主动关闭投稿分开");
+        var final=legacy with{Final=true,Reason="第 23、29、35 话分 P 档位全部用尽，整部最终停投。"};
+        FixtureSql("UPDATE native_series_holds SET record=$0 WHERE uid=$1 AND season=72 AND show_id='test'",
+            JsonSerializer.Serialize(final),uid);
+        FixtureSql("UPDATE shows SET tracking=0,download=0,upload=0 WHERE id='test'");
+        Check(db.FinalSeriesBlocked(uid,"test",345,72)&&!db.FinalSeriesBlocked(100,"test",345,72)&&
+            State(await Row(18))=="review_hold"&&State(await Row(41))=="review_hold"&&!Ready(await Row(41))&&
+            remote.Requests==0&&remote.Writes==0,
+            "整部最终停投优先于单集待转分 P，保留账号边界且不访问平台");
         for(int n=50;n<105;n++)Add(n);
         DirectoryFor(DirectoryNow());
         var full=(await Mcp(first,true)).GetProperty("snapshot");

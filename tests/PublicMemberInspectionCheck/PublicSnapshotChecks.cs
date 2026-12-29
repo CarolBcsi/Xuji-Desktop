@@ -200,6 +200,27 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                     reason,tid=21,copyright=3,duration,videos=1}}
             }}));
         }
+        void PartList(object? total,int length=0){
+            client.ProjectVideos(JsonSerializer.SerializeToElement(new{page=new{count=1},arc_audits=new[]{
+                new{Archive=new{mid=99,aid=3,bvid=video.Bvid,title=video.Title,state=0,state_desc="开放浏览",
+                    tid=21,copyright=3,duration=1420,videos=total},
+                    Videos=Enumerable.Range(0,length).Select(i=>new{cid=12345+i})}
+            }}));
+        }
+        PartList(1);
+        check(client.Details.Single().Parts==0&&await Read(first)!=null,
+            "列表省略分段并标为一个视频时，保留原列表，双端核实同一单 P");
+        PartList(null);
+        check(await Read(first)!=null,"本人列表无总数且为空仍须两端核对 CID");
+        http.Mode="other-cid";
+        check(await Read(first)==null,"空列表不替代小节和合集的实际 CID");
+        http.Mode="";
+        PartList(2);
+        check(await Read()==null&&step=="列表未提供可核实的分段","列表明确多 P 不能用空列表推翻");
+        PartList(2,1);
+        check(await Read()==null&&step=="列表分段总数与明细冲突","仅列一条且总数为二，不能改为单 P");
+        PartList("1");
+        check(await Read()==null,"错误类型不能当作未提供总数");
         Cache("开放浏览");
         check(await Read(first)!=null,"目录说明精确重复同一开放状态，不误判成限制");
         Cache("开放浏览 · SECRET_NOTICE");

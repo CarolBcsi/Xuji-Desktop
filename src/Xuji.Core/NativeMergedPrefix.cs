@@ -24,7 +24,7 @@ public sealed partial class Store {
                 """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
             record=cmd.ExecuteScalar() as string;
         }
-        record??=SeriesPartPurpose(claim);
+        record??=SplitPredecessor(claim)?.Key??SeriesPartPurpose(claim);
         if(record==null)return null;
         return MergedPurpose(claim,parts,record);
     }
@@ -82,7 +82,8 @@ public sealed partial class Store {
     static string SeriesRecord(string policy,string show,int subject,string recipe,string origin)=>
         JsonSerializer.Serialize(new{policy,show,subject,recipe,origin});
     internal void SaveMergedPrefix(NativePost claim,EpisodePart[] parts,MergedPrefix prefix){
-        if(!OperatingSystem.IsWindows()||PrefixPurpose(claim,parts) is not {} purpose)return;
+        if(!OperatingSystem.IsWindows()||PrefixPurpose(claim,parts) is not {} purpose||
+           SharesSplitPredecessorCid(claim,prefix.Items.Select(p=>p.Cid)))return;
         byte[] data=JsonSerializer.SerializeToUtf8Bytes(prefix);
         byte[] cipher;
         try{

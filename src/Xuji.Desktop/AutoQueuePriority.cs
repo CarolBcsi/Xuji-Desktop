@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -41,7 +42,18 @@ public sealed partial class AutoQueuePanel {
     }
     UploadPriorityOrder uploadOrder=UploadPriorityOrder.Empty;
     internal event Action? PriorityTargetsChanged;
-    string PriorityName(UploadPriorityTarget target)=>DisplayShow(target.Collection,target.Collection);
+    // The desktop command transports its snapshot verbatim. Reject the entire
+    // label if a malformed title resembles a path, URL or credential, including
+    // when it is embedded in the summary or the acknowledgement.
+    static readonly Regex privatePriorityName=new(
+        @"[\\\p{Cc}\p{Cf}]|://|^[./~]*\/|[a-z]:/|www\.|[?&][a-z_]+=|[\w.-]+@[\w.-]+\."+
+        @"|authorization|bearer\s|cookie\s*[:=]|sessdata|bili_jct|csrf|voucher|(?:access|refresh)[_-]?(?:key|token)"+
+        @"|(?:token|password|secret|session|auth|uid)\s*[:=]|\b(?:\d{8,20}|av\d{4,}|BV[a-z0-9]{8,})\b",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+    string PriorityName(UploadPriorityTarget target){
+        var name=DisplayShow(target.Collection,target.Collection);
+        return name.Length is 0 or >180||privatePriorityName.IsMatch(name)?"合集 "+target.Collection:name;
+    }
     string PriorityLabel(UploadPriorityTarget target)=>PriorityName(target)+
         (target.Episode==0?target.ReadyOnly?" · 仅优先可投":" · 整部":" · 第 "+target.Episode+" 集");
     internal string WholePriorityWait => Scope?.PriorityTurn is {Active:true} turn&&
@@ -51,8 +63,9 @@ public sealed partial class AutoQueuePanel {
         (uploadOrder.Targets.Count>1?$" 等 {uploadOrder.Targets.Count} 项":"");
     internal bool IsPriorityUpload(string collection,int episode)=>uploadOrder.Contains(collection,episode);
     internal object UploadPriorityTargets()=>new{
-        targets=uploadOrder.Targets.Select(t=>new{collection=t.Collection,episode=t.Episode,name=PriorityName(t),
-            readyOnly=t.ReadyOnly,review=t.WholeSeries?uploadOrder.Report(t.Collection)?.Detail??"整部待核":""}).ToArray(),
+        // Keep the original public contract. Moderation evidence belongs only
+        // to the local priority manager, never in this account snapshot.
+        targets=uploadOrder.Targets.Select(t=>new{collection=t.Collection,episode=t.Episode,name=PriorityName(t)}).ToArray(),
         summary=PrioritySummary
     };
     string PriorityReason(CreatorQueueItem item,string previous){

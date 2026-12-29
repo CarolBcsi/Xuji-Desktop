@@ -73,6 +73,7 @@ public sealed partial class AutoQueuePanel {
         var content=new StackPanel();
         priorityDetailScroll=new ScrollViewer{MaxHeight=88,Content=priorityDetail,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        AutomationProperties.SetName(priorityDetailScroll,"优先项目进度、暂缓原因和下一步");
         foreach(var child in new UIElement[]{heading,priorityNow,priorityList,priorityDetailScroll,actions,CreatorVisual.Text(PriorityRule,null,12)})
             content.Children.Add(child);
         KeyboardNavigation.SetTabNavigation(content,KeyboardNavigationMode.Cycle);
@@ -111,18 +112,20 @@ public sealed partial class AutoQueuePanel {
             session.Grant!.ValidAt(DateTimeOffset.UtcNow)?turn.First:-1;
         var rows=ManageablePriorities(session,active);
         priorityHeading.Text=$"管理优先 · {rows.Length} 项";
-        bool current=active>=0&&active<rows.Length&&rows[active].State!="暂未就绪";
+        bool current=active>=0&&active<rows.Length;
         priorityNow.Text=current?"本轮优先  "+rows[active].Label:"名单首位  "+rows[0].Label;
         priorityNow.ToolTip=priorityNow.Text;
         priorityList.ItemsSource=rows;
         priorityList.SelectedItem=rows.FirstOrDefault(x=>x.Target.Collection==opening.Collection&&x.Episode==opening.Episode)??
-            rows.FirstOrDefault(x=>x.Target.Collection==opening.Collection&&x.Episode==0)??rows[0];
+            rows.FirstOrDefault(x=>x.Target.Collection==opening.Collection&&x.Episode==0)??rows[current?active:0];
         RefreshManagedSelection();
         var card=(Border)priorityPopup!.Child;
         card.Width=Math.Clamp(priorityBar.ActualWidth,296,448);
-        // Keep the actions visible on a scaled laptop display. Only the
-        // list scrolls, and it never needs more than five visible rows.
-        priorityList.MaxHeight=Math.Clamp(SystemParameters.WorkArea.Height*.70-280,96,268);
+        // Use extra vertical space for grouped episode reasons. Both panes
+        // can scroll independently while the actions remain reachable.
+        double availableHeight=SystemParameters.WorkArea.Height*.70;
+        priorityDetailScroll.MaxHeight=Math.Clamp(availableHeight-336,88,156);
+        priorityList.MaxHeight=Math.Clamp(availableHeight-192-priorityDetailScroll.MaxHeight,96,268);
         if(!priorityCancel.IsVisible||PresentationSource.FromVisual(priorityCancel)==null)return;
         priorityPopup.IsOpen=true;
         priorityList.CurrentCell=new DataGridCellInfo(priorityList.SelectedItem,priorityList.Columns[0]);
@@ -145,19 +148,21 @@ public sealed partial class AutoQueuePanel {
             if(name==target.Collection||name=="未匹配番名"||string.IsNullOrWhiteSpace(name))name="合集 "+target.Collection;
             ManagedPriority Row(string state,string detail,bool promote=false)=>new(index+1,target,name,state,detail,promote);
             bool whole=target.Episode==0;
+            var report=target.WholeSeries?session.Order.Report(target.Collection):null;
             if(!long.TryParse(target.Collection,out var id)||seasons[id].Count()!=1||!authorized||
                 owners!=null&&!owners.Contains((target.Show,target.Subject,target.Collection))&&
-                    (whole||splits?.Contains((target.Show,target.Subject,target.Collection,target.Episode))!=true))
-                return Row("暂未就绪",(session.Order.Report(target.Collection)?.Detail??"请核对合集、投稿开关和本轮授权。")+" 仍可单独取消。");
+                    (whole||splits?.Contains((target.Show,target.Subject,target.Collection,target.Episode))!=true)){
+                string reason=report is {Hold.Length:>0}?report.Hold:"暂未就绪";
+                return Row(reason,(report?.Detail??"")+" 请核对合集、投稿开关和本轮授权。仍可单独取消。");
+            }
             var candidates=whole?queue[target.Collection]:episodes[(target.Collection,target.Episode)];
             var available=candidates.FirstOrDefault(x=>!IsCurrentTask(x.Item));
             if(!whole&&(session.Grant?.IsClaiming(id,target.Episode)==true||available==null&&candidates.Any()))
                 return Row("已在处理","任务已领取，取消优先也不会中断它。");
             if(target.WholeSeries){
-                var report=session.Order.Report(target.Collection);
                 string status=report?.Summary??"已播集和合集待核";
                 return Row((index==active?"本轮优先 · ":"")+status,
-                    report?.Detail??"尚无完整的本账号目录和排期，保留整部优先，等待核对。",true);
+                    report?.Detail??"已播集和合集待核。请同步账号目录，到「我的追番」核对排期。整部优先已保留。",true);
             }
             if(available==null&&index==active)
                 return Row("本轮优先 · 待就绪","本轮已优先，尚无可领取的集。准备或复核期间仍可单独取消。",whole);
@@ -175,7 +180,7 @@ public sealed partial class AutoQueuePanel {
         var row=prioritySession==null?null:priorityList.SelectedItem as ManagedPriority;
         priorityDetail.Text=row==null?"":row.ScopeLabel+" · 合集 "+row.Target.Collection+"\n"+row.Detail;
         priorityDetailScroll.ScrollToTop();
-        priorityDetail.ToolTip=row?.Description;
+        priorityDetail.ToolTip=row?.Description is {Length:<=240} description?description:null;
         void Action(Button button,bool visible,bool enabled,string help){
             button.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
             button.IsEnabled=visible&&enabled;

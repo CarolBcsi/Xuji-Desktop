@@ -107,9 +107,11 @@ static partial class Program {
                 ButtonFor("priorityClear").ActualWidth>=54,"窄弹层可读且置顶和清空可达");
             Select(list,0);
             Check(top.IsEnabled&&ButtonFor("priorityRemoveSeries").IsEnabled,"弹层选择整部独立于下方的单集选择");
+            var detail=Read<TextBlock>(panel,"priorityDetail");
             Check(ButtonFor("priorityRelease").Content as string=="仅优先可投"&&
-                Read<TextBlock>(panel,"priorityDetail").Text.Contains("待核"),
-                "默认整部优先会显示未核实的已播范围与明确放行入口");
+                detail.Text.Contains("待核")&&detail.Text.Contains("我的追番")&&
+                Read<ScrollViewer>(panel,"priorityDetailScroll").VerticalScrollBarVisibility==ScrollBarVisibility.Auto,
+                "默认整部优先说明未核实的已播范围、下一步和放行入口，窄窗详情可滚动");
             await Apply("priorityRelease");
             Check(db.UploadPriorities(account).Targets.ToArray() is [{Episode:8},{Episode:0,ReadyOnly:true}]&&
                 db.ManualUploadQueue(account).SequenceEqual(manual),"仅优先可投只改所选作品，不改同一部单集优先和原顺序");

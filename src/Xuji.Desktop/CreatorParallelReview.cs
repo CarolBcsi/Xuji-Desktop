@@ -63,7 +63,7 @@ public sealed partial class CreatorWorkspace {
         try{concurrentRender?.Cancel();}catch(AggregateException){}
     }
 
-    internal static bool EligibleForParallel(NativeReview row,CreatorQueueItem? uploading,CreatorDirectory directory)=>
+    internal static bool EligibleForParallel(NativeReview row,CreatorQueueItem? uploading,CreatorDirectory directory,Store? db=null)=>
         // The base cut can follow an earlier public CID, including after
         // both extensions have been returned. It is not a new first review.
         !row.Restricted&&(row.Action==NativeReview.ReplacedAction||
@@ -71,7 +71,7 @@ public sealed partial class CreatorWorkspace {
          row.HadPublicReceipt&&row.Action==NativeReview.Repair)&&
         row.Output.Length==0&&row.Digest.Length==0&&row.CanEdit&&
         !UploadingEpisode(uploading,row.Collection,row.Episode)&&
-        Store.AutomaticReview(row,directory);
+        (db?.EligibleReview(row,directory)??Store.AutomaticReview(row,directory));
 
     void BeginParallelReview(NativeAutoSlot permit,NativeIdentity owner,CreatorQueueItem? uploading){
         if(closed||preparations.Count>=3||concurrentRender?.IsCancellationRequested==true||
@@ -223,7 +223,8 @@ public sealed partial class CreatorWorkspace {
                     token.ThrowIfCancellationRequested();
                     if(row.Restricted){
                         if(!Store.TrafficDirectoryMatches(row,directory,now)||!Store.AutomaticReview(row,directory))continue;
-                    }else if(!EligibleForParallel(row,uploading,reference))continue;
+                    }else if(!EligibleForParallel(row,uploading,reference,read)||active==null||
+                        !await active.ReviewBeforePreparationAsync(read,row,reference,Valid,token).ConfigureAwait(false))continue;
                     if(!Valid())return null;
                     var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
                     if(row.Split==null&&tail.Length==0)continue;

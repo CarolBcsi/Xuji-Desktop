@@ -32,7 +32,7 @@ public sealed partial class Store {
             .Select(x=>(x.Aid,x.Bvid,x.Title,x.Collection,x.Episode)).ToHashSet();
         return NativeReviews(user).Where(r=>live.Contains((r.Aid,r.Bvid,r.Title,r.Collection,r.Episode))&&
             permit.AllowsReview(r)&&(includeRestricted||!r.Restricted)&&!NativeReview.SubmissionForbidden(r.Reason)&&
-            AutomaticReview(r,directory)&&RevisionPreparationCurrent(r))
+            EligibleReview(r,directory)&&RevisionPreparationCurrent(r))
             .Select(r=>(r.Collection,r.Episode)).ToHashSet();
     }
     internal CreatorQueueItem? ManagedRevision(long user,NativeAutoSlot permit,CreatorDirectory directory)=>
@@ -59,7 +59,7 @@ public sealed partial class Store {
             if(!permit.AllowsReview(row)){Skip("该番已停投或不在本次授权名单内。");continue;}
             if(!CurrentRevisionMode(row)){Skip("投稿方式已变化，等待按当前名单重新核对原稿。");continue;}
             if(protectedAids.Contains(row.Aid)){Skip("已手工指定保留原稿。");continue;}
-            if(!AutomaticReview(row,directory)){Skip("当前稿件状态、身份或合集归属已变化，等待定点回读。");continue;}
+            if(!EligibleReview(row,directory)){Skip("当前稿件状态、身份或合集归属已变化，等待定点回读。");continue;}
             if(row.Output==""){Skip($"待出片 · {(row.SeriesRound!=null?row.Summary:row.Action)}");continue;}
             if(row.Digest.Length!=64||row.Input?.Digest is not {Length:64}||
                row.Split==null&&!IsManagedRevisionFile(row,row.Output)||

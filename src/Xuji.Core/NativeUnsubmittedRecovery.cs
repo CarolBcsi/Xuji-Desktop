@@ -191,7 +191,11 @@ public sealed partial class Store {
                ReceiptPartRefusalUntil(post) is not {} due||due<=directory.Captured||due<=post.Updated)continue;
             waiting[post]=due;
         }
-        return PriorityWaitingMatches(uid,directory,grant,order,posts,waiting);
+        var ready=PriorityWaitingMatches(uid,directory,grant,order,posts,waiting);
+        foreach(var (post,due) in waiting)
+            if(SplitPredecessor(post) is {} saved&&grant.AllowsReview(saved.Row)&&!grant.IsClaiming(post.Collection,post.Episode))
+                ready[post]=due;
+        return ready;
     }
     Dictionary<NativePost,DateTimeOffset> PriorityWaitingMatches(long uid,CreatorDirectory directory,
         NativeAutoSlot grant,UploadPriorityOrder order,NativePost[] posts,Dictionary<NativePost,DateTimeOffset> waiting){
@@ -308,6 +312,15 @@ public sealed partial class Store {
             bool Due(NativePost post)=>post.Updated<directory.Captured&&
                 (post.Stage=="提交待核"||PartRefusalUntil(post) is not {} after||
                     after<=DateTimeOffset.UtcNow&&after<=directory.Captured);
+            if(grant is {Continuous:true}&&MigrationTable("native_split_claim")){
+                foreach(var split in posts.Where(p=>p.Stage=="未提交，待复核"&&Due(p))){
+                    if(!Current()||!grant.ValidAt(DateTimeOffset.UtcNow))break;
+                    if(!RecoverSplitInterruption(split,grant,directory))continue;
+                    (recoveredInterruptions??=[]).Add(split);
+                    released++;
+                }
+                if(released!=0)posts=NativePosts(uid);
+            }
             foreach(var (post,single,series,refused,_,_,_) in
                 UnsubmittedMatches(uid,directory,grant,posts,structured,Due)){
                 if(!Current()||grant!=null&&!grant.ValidAt(DateTimeOffset.UtcNow))break;

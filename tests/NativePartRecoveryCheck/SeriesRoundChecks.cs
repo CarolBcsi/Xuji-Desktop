@@ -4,7 +4,7 @@ using Xuji.Core;
 
 internal static class SeriesRoundChecks {
     internal static async Task Run(Store db,string quick,string raw,string output,string ff,
-        Func<string,int,bool,Task> clip,Action<bool,string> check,CancellationToken ct){
+        Func<string,int,bool,Task> clip,Action<bool,string> check,CancellationToken ct,bool newSplit=false){
         const long uid=927;
         void Branch(string name,Action<Store,SqliteConnection> run){
             var path=Path.Combine(RuntimePaths.TestDirectory??throw new InvalidOperationException("仅限隔离测试"),name+".db");
@@ -127,6 +127,10 @@ internal static class SeriesRoundChecks {
                 videos.All(p=>p.EncodedSeconds>p.Duration+3)&&videos[1].Start==initial[1].Start,
                 "重复回查不丢成片，保留两段原片边界，各段只加当前尾片");
             var managed=db.ManagedRevision(uid,permit,directory)??throw new Exception("未进入队列 "+ready.Summary);
+            if(newSplit){
+                await SplitSubmissionChecks.Run(db,Post(),managed,check,ct);
+                return;
+            }
             if(level==1)await SeriesReeditChecks.Run(db,directory,Post(),managed,Current,check,ct);
             else{
                 var post=Post();

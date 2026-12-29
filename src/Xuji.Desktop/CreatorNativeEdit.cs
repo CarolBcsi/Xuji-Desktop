@@ -69,6 +69,7 @@ public sealed partial class CreatorWorkspace {
         NativePost post,NativeReview row,CreatorDirectory directory,CreatorQueueItem item,CancellationToken ct,
         NativeArchiveReadback? draft=null,ParallelEdit? parallel=null){
         using var db=new Store(RuntimePaths.Database);
+        if(row.NewSplitSubmission)throw new InvalidDataException("已退回的分 P 通过新稿提交，不编辑原稿。");
         NativeReview? sent=null;
         var original=draft==null?row:row with{Edit=null};
         void CheckUi(){
@@ -217,9 +218,30 @@ public sealed partial class CreatorWorkspace {
             Handoff($"{row.Title} · 原稿或投稿方式变化，先回查本集，其他任务继续。");
             return true;
         }
-        if(!Store.AutomaticReview(row,directory)||!grant.Includes(item)||NativeReview.SubmissionForbidden(row.Reason)){
+        if(!db.EligibleReview(row,directory)||!grant.Includes(item)||NativeReview.SubmissionForbidden(row.Reason)){
             Handoff("本集的原稿状态已更新，正在重新排片。");
             return true;
+        }
+        if(row.NewSplitSubmission){
+            grant.BeginSplitCheck();
+            bool Current()=>!closed&&!ct.IsCancellationRequested&&ReferenceEquals(client,active)&&
+                ReferenceEquals(active.Account,user)&&ReferenceEquals(active.Directory,directory)&&
+                ReferenceEquals(slot,grant)&&ReferenceEquals(queue.Current,item)&&grant.Includes(item)&&
+                !CreatorProfile.Paused&&grant.ValidAt(DateTimeOffset.UtcNow)&&grant.AllowsReview(row);
+            SplitReturnRead? read=null;
+            try{read=await active.ReadSplitReturnAsync(db,post,row,directory,Current,ct);}
+            catch(Exception e)when(!ct.IsCancellationRequested&&!NativeCreator.VerificationRequired(e)&&ReadTrouble(e)){
+                db.RecordCreatorIssue(new CreatorFlowIssue("核对分 P 原稿",0,row.Episode),e,true);
+            }
+            if(read==null||!Current()){
+                grant.HoldEpisode(item.Collection,item.Episode,DateTimeOffset.UtcNow.AddMinutes(2));
+                UpdateReviews(db,user.Uid);
+                Handoff($"{row.Title} · 原分 P 或退回要求尚未核准，保留成片和原档位，稍后再查。");
+                return true;
+            }
+            grant.AllowSplitSubmission(item,read);
+            status.Text=$"{row.Title} · 已核对原分 P，按{NativeSeriesRound.LevelName(row.NextAttempt)}另投一条新稿，原稿不变。";
+            return false;
         }
         var outcome=await RunOriginalEdit(active,user,grant,post,row,directory,item,ct);
         if(outcome==NativeEditOutcome.Unavailable&&row.WebOrigin!=null){

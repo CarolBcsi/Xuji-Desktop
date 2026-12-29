@@ -180,7 +180,7 @@ public sealed class EventLogPanel : UserControl {
             "NATIVE_TRANSFER_RECOVERED"=>"中断任务已重新排片",
             "NATIVE_UPLOAD_STOP"=>"整部暂停投稿","NATIVE_REVISION_CANCELLED"=>"稿件修订已取消",
             "NATIVE_UPLOAD_RESUME"=>"恢复整部投稿","NATIVE_EPISODE_RESUMED"=>"恢复单集投稿",
-            "NATIVE_PARTS_READY"=>"分 P 成片已准备","NATIVE_ORIGIN_DEFERRED"=>"稍后核对原稿",
+            "NATIVE_SPLIT_RESTORED"=>"已恢复分 P 原稿回执","NATIVE_PARTS_READY"=>"分 P 成片已准备","NATIVE_ORIGIN_DEFERRED"=>"稍后核对原稿",
             "NATIVE_EDIT_CHECK"=>"核对原稿编辑状态","NATIVE_EDIT_CONFIRMED"=>"原稿编辑已确认",
             "NATIVE_MEMBER_TITLE_CONFIRMED"=>"合集展示名已核实","NATIVE_PART_RESUMED"=>"分 P 接续传输",
             "NATIVE_PREUPLOAD_WAIT"=>"预上传等待复核","NATIVE_PART_REFUSED"=>"分 P 预上传被拒",

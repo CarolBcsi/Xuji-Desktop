@@ -132,7 +132,12 @@ public sealed partial class NativeCreator {
             return Stop("历史通过标记");
         if(details.TryGetValue(original.Aid,out var known)){
             if(known.Bvid!=original.Bvid||known.Title!=original.Title||known.State!=0)return Stop("缓存原稿身份与状态");
-            if(known.Parts is not (null or 1))return Stop("缓存分 P 数量");
+            // An empty list is not a zero-part archive. Only this owner-read
+            // path also checks the single CID in both collection endpoints
+            // and repeats the full snapshot before any operation.
+            if(known.PartCountConflict)return Stop("列表分段总数与明细冲突");
+            if(known.Parts is not (null or 1)&&!known.PartListOmitted)
+                return Stop(known.Parts==0?"列表未提供可核实的分段":"列表与本人单稿的分段数量不符");
             if(known.Tid!=null&&known.Tid!=read.Category)return Stop("缓存分区");
             if(known.Copyright!=null&&known.Copyright!=3)return Stop("缓存权属");
             if(known.Duration is >0&&known.Duration!=read.Duration)return Stop("缓存时长");

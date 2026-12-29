@@ -297,7 +297,7 @@ internal static class SeriesSourceChecks {
                     stage,staged,raw,digest,single,ct.ThrowIfCancellationRequested,ct);
                 isolated.SavePartRevision(revision,rendered with{Output=registered[0].File},digest,registered);
                 var queued=isolated.ManagedRevision(uid,scope,directory)??throw new Exception(label+" 未进入分 P 队列");
-                var fork=Path.Combine(root,label+"明确不能编辑.db");
+                var fork=Path.Combine(root,label+"核准换片另投.db");
                 using(var from=new SqliteConnection("Data Source="+path))
                 using(var to=new SqliteConnection("Data Source="+fork)){
                     from.Open();to.Open();from.BackupDatabase(to);
@@ -308,15 +308,26 @@ internal static class SeriesSourceChecks {
                         var pending=copy.ManagedRevision(uid,fallback,directory)!;
                         var changed=pending.Revision!;
                         void Take()=>fallback.Take(copy,uid,pending,new(1,"动画","动画"),DateTimeOffset.UtcNow);
-                        await Refuse(()=>{Take();return Task.CompletedTask;},label+" · 未核编辑权不得另投");
-                        fallback.ConfirmEditUnavailable(pending);
+                        await Refuse(()=>{Take();return Task.CompletedTask;},label+" · 未核原稿与换片证明不得另投");
+                        await Refuse(()=>{fallback.ConfirmEditUnavailable(pending);return Task.CompletedTask;},
+                            label+" · 不能借用普通稿的不可编辑决定");
+                        var listed=directory.Videos.Single(v=>v.Aid==post.Aid);
+                        var detail=new NativeArchiveReadback(uid,post.Aid,post.Bvid,post.Title,state,locked?"锁定":"退回仅自见",
+                            "涉色情",old.Length,1420,null,1,1,!locked,true){
+                                PartCids=JsonSerializer.Serialize(old),OwnerConfirmed=true,Auditing=false};
+                        check(copy.SameReturnedFile(post,changed,detail)&&Store.AllowsSplitCorrection(changed,listed,detail)&&
+                            !Store.AllowsSplitCorrection(changed,listed with{Reason=summary+" · 禁止重投"},detail)&&
+                            !Store.AllowsSplitCorrection(changed,listed,detail with{Explanation="版权原因，要求授权"}),
+                            label+" · 泛化列表核对原稿详情和新片证明，新增限制不得投稿");
+                        fallback.AllowSplitSubmission(pending,new(post,detail));
                         Take();
                         var origin=copy.ReplacementOrigin(changed,copy.Shows().Single(s=>s.Id=="90312"),100,fallback);
                         var claimNew=new NativePost(uid,72,2,pending.Title,changed.Digest,0,"","传输中",DateTimeOffset.UtcNow);
                         var outgoing=pending with{ContinuousReview=(fallback,[])};
-                        copy.ClaimPost(claimNew,changed,fallback,outgoing);
-                        check(fallback.IsEditUnavailable(changed)&&fallback.OwnsClaim(outgoing)&&origin?.EditUnavailable==true&&
-                            copy.PreviousForCleanup(uid).Contains(post),label+" · 明确不能编辑后只领取一份换片稿，保留原回执");
+                        using var lease=NativeTransferLease.Begin(fork,uid);
+                        copy.ClaimPost(claimNew,changed,fallback,outgoing,lease);
+                        check(!fallback.IsEditUnavailable(changed)&&fallback.OwnsClaim(outgoing)&&origin?.EditUnavailable==false&&
+                            copy.PreviousForCleanup(uid).Contains(post),label+" · 确认换片后只领取一份新稿，不伪造编辑权限，保留原回执");
                         copy.RecordPartCids(claimNew,pending.Parts!,old.Select(id=>id+30000).ToArray());
                         var unknown=copy.AdvancePost(claimNew,"提交待核");
                         check(copy.ManagedRevisions(uid,fallback,directory).Length==0,label+" · 提交待核不得再领取");
@@ -332,7 +343,7 @@ internal static class SeriesSourceChecks {
                 await SeriesReeditChecks.Run(isolated,directory,post,queued,
                     ()=>scope.SameScope(isolated,uid,DateTimeOffset.UtcNow),check,ct,owner);
                 check(isolated.NativePosts(uid).Single().Aid==post.Aid&&Review().SeriesRound?.SourceHash==digest,
-                    label+" · 本人详情双读确认后仅编辑同一 AID，全量回读新分段");
+                    label+" · 兼容旧版同稿编辑的历史回执，全量回读新分段");
             }finally{scope.Cancel();}
         }
         await CheckStoredHold(legacyPath,false);
