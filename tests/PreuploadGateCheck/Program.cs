@@ -15,7 +15,7 @@ using var right=new Store(RuntimePaths.Database);
 string path=Path.Combine(root,"fixture.mp4");
 File.WriteAllBytes(path,new byte[1048577]);
 var clock=new VirtualPreuploadSchedule();
-var progress=new Progress<NativeProgress>();
+var progress=new TicketUpdates();
 void Check(bool valid,string message){
     if(!valid)throw new Exception(message);
     Console.WriteLine("PASS "+message);
@@ -43,6 +43,7 @@ Check(!first.IsCompleted&&b.Starts.Single()-a.Starts.Single()==TimeSpan.FromSeco
     "同账号两个实例的 GET 间隔 30 秒，第二路可在第一路 PUT 阻塞时完成");
 release.TrySetResult();
 await first;
+Check(progress.Steps.TakeLast(3).SequenceEqual(new[]{"间隔","申请","建连"}),"本地等待结束后切换申请与建连状态，无滞留倒计时");
 var reboot=new VirtualPreuploadSchedule{Now=clock.Now};
 var next=new Peer(reboot);
 using(var reopened=new Store(RuntimePaths.Database))await Upload(71,reopened,next,reboot,token);
@@ -67,6 +68,7 @@ var refusedTask=Upload(72,left,refused,clock,token);
 await entered.Task.WaitAsync(token);
 var sibling=new Peer(clock);
 var queued=Upload(72,right,sibling,clock,token);
+Check(progress.Steps.Last()=="排队","等待另一条申请的回复时明示账号队列，不冒充已经传输");
 using(var cancel=new CancellationTokenSource()){
     var cancelled=Upload(72,right,new Peer(clock),clock,cancel.Token);
     cancel.Cancel();
@@ -101,11 +103,54 @@ for(int episode=1;episode<=3;episode++){
     var same=await Refused<NativePreuploadWait>(TryEdit(restart));
     var other=new Peer(singleClock);
     await Upload(81,right,other,singleClock,token);
+    Check(other.Starts.Single()-denied.Starts.Single()>=TimeSpan.FromSeconds(episode==1?90:120),
+        $"第 {episode} 次预上传被拒后只放缓申请节奏，不占用日限或拒绝其他稿件");
     Check(once.EpisodeOnly&&same.EpisodeOnly&&same.Until==once.Until&&same.InnerException==null&&
         denied.Starts.Count==1&&other.Merges==1&&other.Starts.Single()-denied.Starts.Single()>=NativePreuploadSchedule.Gap&&
         !restart.PostingHoldActive(81,DateTimeOffset.UtcNow)&&restart.PartRefusalUntil(item)==once.Until,
         $"第 {episode} 个不同稿件收到无等待指令的 406，仅阻止该稿重试，其他稿按共享间隔继续");
 }
+// A second refusal is first retried after 30 minutes. An observation-only
+// lookback otherwise forgets the refusal exactly as the uploader resumes.
+var heldItem=new NativePost(85,86,9,"复核后续传",new string('C',64),0,"","未提交，待复核",DateTimeOffset.UtcNow);
+left.RememberPartRefusal(heldItem,3,12,null);
+left.RememberPartRefusal(heldItem,4,12,null);
+var resumeClock=new VirtualPreuploadSchedule{Now=left.PartRefusalUntil(heldItem)!.Value.AddSeconds(90)};
+var afterWait=new Peer(resumeClock);
+await Upload(85,left,afterWait,resumeClock,token);
+var freshClock=new VirtualPreuploadSchedule{Now=resumeClock.Now};
+var afterRestart=new Peer(freshClock);
+using(var reopened=new Store(RuntimePaths.Database))await Upload(85,reopened,afterRestart,freshClock,token);
+Check(afterRestart.Starts.Single()-afterWait.Starts.Single()==TimeSpan.FromSeconds(120)&&
+    !left.PostingHoldActive(85,freshClock.Now),"两次 406 等满半小时后重启，首段可以立即申请，下一段保留放缓节奏");
+freshClock.Advance(TimeSpan.FromMinutes(16));
+await Upload(85,left,afterRestart,freshClock,token);
+await Upload(85,right,afterRestart,freshClock,token);
+Check(afterRestart.Starts[^1]-afterRestart.Starts[^2]==NativePreuploadSchedule.Gap,
+    "复核后已平稳且申请稀疏，恢复常规间隔");
+var dense=new VirtualPreuploadSchedule();
+var tickets=new List<DateTimeOffset>();
+for(int i=0;i<12;i++){
+    var scheduleForTicket=i%2==0?dense:new VirtualPreuploadSchedule{Now=dense.Now};
+    var video=new Peer(scheduleForTicket);
+    using var session=new Store(RuntimePaths.Database);
+    await Upload(83,session,video,scheduleForTicket,token);
+    tickets.Add(video.Starts.Single());
+    if(!ReferenceEquals(scheduleForTicket,dense))dense.Advance(scheduleForTicket.Now-dense.Now);
+}
+Check(tickets[3]-tickets[0]==TimeSpan.FromSeconds(90)&&
+      tickets.Skip(4).Zip(tickets.Skip(3),(next,prior)=>next-prior).All(gap=>gap>=TimeSpan.FromSeconds(110))&&
+      tickets[10]-tickets[0]>=TimeSpan.FromMinutes(14)&&left.PreuploadUntil(83,dense.Now)==null,
+    "12 次申请在重建调度器和重开库后仍分散，避免短时间集中请求");
+var quiet=new Peer(dense);
+dense.Advance(TimeSpan.FromMinutes(31));
+await Upload(83,left,quiet,dense,token);
+await Upload(83,right,quiet,dense,token);
+Check(quiet.Starts[1]-quiet.Starts[0]==NativePreuploadSchedule.Gap,"近期申请稀疏后恢复常规间隔");
+var independentAccount=new Peer(dense);
+var atStart=dense.Now;
+await Upload(84,left,independentAccount,dense,token);
+Check(independentAccount.Starts.Single()==atStart,"不同账号的申请次数互不影响");
 var small=DateTimeOffset.UtcNow;
 Check(left.HoldPreupload(82,small,small.AddSeconds(18))==small.AddSeconds(18)&&
     right.HoldPreupload(82,small,small.AddSeconds(2))==small.AddSeconds(18)&&
@@ -140,6 +185,17 @@ foreach(var (uid,mode) in new[]{(75,"cancel"),(76,"day"),(77,"frequency"),(78,"m
     }),"等待期间重新核对 "+mode);
     if(mode=="manual")right.SetScopePaused("upload","",false);
 }
+var loginClock=new VirtualPreuploadSchedule();
+var loginPeer=new Peer(loginClock);
+using(var relogged=new NativeCreator(loginPeer,loginPeer){FixtureSchedule=loginClock}){
+    void Login()=>typeof(NativeCreator).GetProperty(nameof(NativeCreator.Account))!.SetValue(relogged,new NativeIdentity(86,"同 UID 新会话"));
+    Login();
+    loginPeer.AfterTicket=Login;
+    using var stream=File.OpenRead(path);
+    var changed=await Refused<InvalidDataException>(relogged.Transfer(stream,()=>{},progress,token,preuploadStore:left));
+    Check(changed.Message.Contains("账号已变化")&&loginPeer.Starts.Count==1&&loginPeer.Sessions==0&&loginPeer.Merges==0,
+        "取得地址前发生同 UID 重登，旧授权不建存储会话");
+}
 var day=new Peer(clock){Ticket=_=>Task.FromResult(Peer.Json(new{code=-1,message="今日投稿次数已达上限"}))};
 var daily=await Refused<InvalidDataException>(Upload(80,left,day,clock,token));
 Check(NativeCreator.DailyQuotaReached(daily)&&right.UploadQuotaUntil(80,DateTimeOffset.UtcNow)!=null&&
@@ -159,7 +215,8 @@ sealed class Peer(VirtualPreuploadSchedule clock):HttpMessageHandler {
     internal Func<CancellationToken,Task>? Put;
     internal Func<CancellationToken,Task<HttpResponseMessage>>? Ticket;
     internal bool LoseFirst;
-    internal int Merges;
+    internal int Merges,Sessions;
+    internal Action? AfterTicket;
     internal static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))};
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
         var uri=request.RequestUri!;
@@ -168,6 +225,7 @@ sealed class Peer(VirtualPreuploadSchedule clock):HttpMessageHandler {
             if(LoseFirst&&Starts.Count==1)throw new HttpRequestException(HttpRequestError.ConnectionError,"offline",
                 new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset));
             if(Ticket!=null)return await Ticket(ct);
+            AfterTicket?.Invoke();
             return Json(new{endpoint="//fixture.bilivideo.com",upos_uri="upos://offline/example.mp4",
                 auth="test",chunk_size=2097152,biz_id=111});
         }
@@ -177,8 +235,24 @@ sealed class Peer(VirtualPreuploadSchedule clock):HttpMessageHandler {
             await request.Content!.CopyToAsync(Stream.Null,ct);
             return Json(new{});
         }
-        if(uri.Query.StartsWith("?uploads=&"))return Json(new{upload_id="test"});
+        if(uri.Query.StartsWith("?uploads=&")){Sessions++;return Json(new{upload_id="test"});}
         Merges++;
         return Json(new{OK=1});
+    }
+}
+
+sealed class TicketUpdates:IProgress<NativeProgress>{
+    public readonly System.Collections.Concurrent.ConcurrentQueue<string> Steps=new();
+    public void Report(NativeProgress update){
+        var label=update.Step switch{
+            "等待同账号上一条上传地址请求返回"=>"排队",
+            "正在向平台申请上传地址"=>"申请",
+            "已取得上传地址，正在建立传输"=>"建连",
+            _ when update.Step.StartsWith("账号预上传间隔")=>"间隔",
+            _=>null
+        };
+        if(label==null)return;
+        if(update.Bytes!=0||update.NewBytes!=0)throw new Exception("申请地址时不应报告新传字节");
+        Steps.Enqueue(label);
     }
 }

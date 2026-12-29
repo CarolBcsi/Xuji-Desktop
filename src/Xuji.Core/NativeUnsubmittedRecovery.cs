@@ -96,6 +96,178 @@ public sealed partial class Store {
         return refusal is {} time&&time>=post.Updated&&captured-time>=TimeSpan.FromHours(24);
     }
 
+    // Shared identity and duplicate checks. Scheduling can retain a place
+    // while a known refusal cools down, never release it. The only writer
+    // still requires the exact fresh full read and the elapsed deadline.
+    IEnumerable<(NativePost Post,bool Single,bool Series,bool Refused,ShowRow Owner,int Subject,int[] Episodes)>
+        UnsubmittedMatches(long uid,CreatorDirectory directory,NativeAutoSlot? grant,NativePost[] posts,
+            bool structured,Func<NativePost,bool> consider){
+        var scope=NativeAutoSlot.Preview(this,uid);
+        var singles=grant is {Continuous:true}?FreshSplitRows(uid).Where(grant.TracksFresh)
+            .ToDictionary(s=>(s.Hold.Collection,s.Raw.Episode)):new Dictionary<(long,int),FreshSingleSplit>();
+        HashSet<(long,int)> claimedSingles=[];
+        if(MigrationTable("native_held_episode_split")){
+            using var query=Cmd("SELECT season,ep FROM native_held_episode_split WHERE uid=$0 AND claimed<>''",uid);
+            using var rows=query.ExecuteReader();
+            while(rows.Read())claimedSingles.Add((rows.GetInt64(0),rows.GetInt32(1)));
+        }
+        var shows=Shows().ToDictionary(s=>s.Id);
+        // Recovery must use the same verified bilingual aliases as the
+        // original claim. A local-only alias index loses older translated
+        // collection names after a pre-submit interruption.
+        var aliases=NativeAlias.Index(this,directory);
+        var blocked=ReviewBlocks();
+        var history=PreviousForCleanup(uid);
+        var reviews=NativeReviews(uid);
+        foreach(var post in posts){
+            if(post is not {Stage:"未提交，待复核" or "提交待核",Aid:0,Bvid:""}||post.Updated==default||
+               !consider(post)||!ValidRevisionDigest(post.Sha256)||
+               grant!=null&&!grant.CoversEpisode(post.Collection,post.Episode))continue;
+            string key=post.Collection.ToString(CultureInfo.InvariantCulture);
+            // The stored single-split choice already matches the pending
+            // digest. It can only release this exact, one-episode claim.
+            bool single=singles.TryGetValue((post.Collection,post.Episode),out var selected);
+            if(!single&&claimedSingles.Contains((post.Collection,post.Episode)))continue;
+            // A read-only login must not consume a series reservation as
+            // ordinary work before the new continuous grant is armed.
+            if(!single&&grant is not {Continuous:true}&&HasSeriesReservation(post))continue;
+            var owner=single?(Show:selected!.Hold.Show,Subject:selected.Hold.Subject,Collection:key):
+                scope.SingleOrDefault(s=>s.Collection==key);
+            if(owner.Show==null||!aliases.TryGetValue(key,out var names)||!single&&SeriesUploadHeld(owner.Show)||
+               directory.Seasons.FirstOrDefault(s=>s.Id==post.Collection&&s.State==0) is not {} bound)continue;
+            bool refused=post.Stage=="提交待核";
+            bool series=!single&&grant is {Continuous:true}&&SeriesPartPurpose(post)!=null;
+            if(refused&&!ConfirmedFrequencyRefusal(post,owner.Subject,directory.Captured,structured))continue;
+            if(UnsubmittedEpisodes(post,selected?.Digest) is not {} episodes||single&&(episodes.Length!=1||episodes[0]!=post.Episode)||
+               blocked.Any(h=>h.Show==owner.Show&&episodes.Contains(h.Episode))||
+               history.Any(p=>p.Sha256==post.Sha256)||
+               posts.Any(p=>p!=post&&p.Collection==post.Collection&&episodes.Contains(p.Episode)))continue;
+            var old=history.Where(p=>p.Collection==post.Collection&&episodes.Contains(p.Episode)).ToArray();
+            var archived=reviews.Where(r=>r.Collection==post.Collection&&episodes.Contains(r.Episode)).ToArray();
+            if((old.Length!=0||archived.Length!=0)&&(!series||episodes.Length!=1||
+                 !SeriesHistoryRetired(post,directory,old,archived)))continue;
+            var title=post.Title.Normalize(NormalizationForm.FormKC);
+            var show=shows[owner.Show].Site;
+            var alias=new NativeAlias.Names(show,names);
+            var baseTitle=title;
+            if(episodes.Length>1){
+                string suffix=$"【合辑 · 共{episodes.Length}P】";
+                if(!title.EndsWith(suffix,StringComparison.Ordinal))continue;
+                baseTitle=title[..^suffix.Length];
+            }
+            if(!alias.Usable||!alias.Exact(bound.Title))continue;
+            if(!alias.Exact(NativeOrder.Labels.Replace(baseTitle,""))){
+                if(single&&!refused&&SelectedSplitAlias(names,aliases,directory,bound,baseTitle,post.Episode) is {} confirmed)
+                    names=[..names,confirmed];
+                else if(OmittedTerminalPeriod(shows[owner.Show],shows.Values,directory,bound,baseTitle))
+                    names=[..names,show[..^1]];
+                else continue;
+            }
+            var candidate=new CreatorQueueItem(0,key,show,post.Episode,title,
+                "receipt","done","pending",false,false,false,false,null,true);
+            bool Clear(int ep){
+                var item=ep==post.Episode?candidate:candidate with{
+                    Episode=ep,Title=NativeOrder.Labels.Replace(title,$"第{ep}话",1)};
+                if(single&&!refused)return CheckSelectedSplit(directory,item,aliases,selected!).Action=="已匹配";
+                return CreatorDirectoryPlan.Evaluate(directory,item,aliases:names).Action=="已匹配";
+            }
+            if(!episodes.All(Clear))continue;
+            yield return(post,single,series,refused,shows[owner.Show],owner.Subject,episodes);
+        }
+    }
+
+    internal Dictionary<NativePost,DateTimeOffset> PriorityPreuploadRechecks(long uid,CreatorDirectory directory,
+        NativeAutoSlot grant,UploadPriorityOrder order){
+        Dictionary<NativePost,DateTimeOffset> result=[];
+        if(uid<=0||!order.Any||!grant.Continuous||!NativeRepairPlan.Complete(directory)||
+           !MigrationTable("native_part_refusal")||!grant.SameScope(this,uid,DateTimeOffset.UtcNow))return result;
+        var posts=NativePosts(uid);
+        var removed=ManualUploadQueue(uid).Where(x=>x.Removed).Select(x=>(x.Collection,x.Episode)).ToHashSet();
+        Dictionary<NativePost,DateTimeOffset> waiting=[];
+        foreach(var post in posts){
+            if(post is not {Stage:"未提交，待复核",Aid:0,Bvid:"",Episode:>0}||
+               order.Rank(post.Collection,post.Episode)==int.MaxValue||
+               removed.Contains((post.Collection.ToString(CultureInfo.InvariantCulture),post.Episode))||
+               ReceiptPartRefusalUntil(post) is not {} due||due<=directory.Captured||due<=post.Updated)continue;
+            waiting[post]=due;
+        }
+        return PriorityWaitingMatches(uid,directory,grant,order,posts,waiting);
+    }
+    Dictionary<NativePost,DateTimeOffset> PriorityWaitingMatches(long uid,CreatorDirectory directory,
+        NativeAutoSlot grant,UploadPriorityOrder order,NativePost[] posts,Dictionary<NativePost,DateTimeOffset> waiting){
+        Dictionary<NativePost,DateTimeOffset> result=[];
+        if(waiting.Count==0)return result;
+        var calendar=BangumiEntries().ToDictionary(x=>x.Id);
+        bool catalog=MigrationTable("source_page")&&MigrationTable("source_pin");
+        foreach(var (post,single,series,_,owner,subject,episodes) in
+            UnsubmittedMatches(uid,directory,grant,posts,false,waiting.ContainsKey)){
+            int rank=order.Rank(post.Collection,post.Episode);
+            if(episodes.Length!=1||order.Targets[rank].Show!=owner.Id||order.Targets[rank].Subject!=subject||
+               !calendar.TryGetValue(subject,out var entry)||!single&&HasSeriesStop(uid,post.Collection))continue;
+            var season=ReadWatchSeason(owner,entry,catalog);
+            if(season<=0||IsReviewBlocked(owner.Id,season,post.Episode)||
+               !ReceptionRule(owner.Id,season).Includes(post.Episode))continue;
+            var manifest=PartMembershipManifest(post);
+            if(manifest==""||manifest==null&&(single||HasSeriesReservation(post))||
+               manifest!=null&&single==series||
+               !single&&!series&&ReadSeriesSplitSettings(uid,true,post.Collection).Length!=0)continue;
+            result[post]=waiting[post];
+        }
+        return result;
+    }
+
+    // A short transport retry is separate from an HTTP 406 refusal. Keep its
+    // priority only for the current grant, before the original deadline and
+    // on both sides of an exact, independently confirmed reservation release.
+    internal Dictionary<NativePost,DateTimeOffset> PriorityInterruptedTransfers(long uid,CreatorDirectory directory,
+        NativeAutoSlot grant,UploadPriorityOrder order,NativeQueuePlan? plan){
+        var now=DateTimeOffset.UtcNow;
+        var waits=grant.InterruptedTransfers(uid,now);
+        if(waits.Length==0||!order.Any||!NativeRepairPlan.Complete(directory)||!grant.SameScope(this,uid,now))return [];
+        var removed=ManualUploadQueue(uid).Where(x=>x.Removed).Select(x=>(x.Collection,x.Episode)).ToHashSet();
+        var posts=NativePosts(uid);
+        Dictionary<NativePost,DateTimeOffset> pending=[],ready=[];
+        Dictionary<string,string[]>? aliases=null;
+        foreach(var wait in waits){
+            var post=wait.Post;
+            var source=wait.Original;
+            var proof=source.Fresh!;
+            int rank=order.Rank(post.Collection,post.Episode);
+            if(rank==int.MaxValue||order.Targets[rank].Show!=proof.ShowId||order.Targets[rank].Subject!=proof.Subject||
+               !grant.CoversEpisode(post.Collection,post.Episode)||removed.Contains((source.Collection,post.Episode))||
+               !grant.OriginReady(proof.Subject,now)||!grant.SynopsisReady(source.Collection,post.Episode,now)||
+               ReceiptPartRefusalUntil(post)!=null)continue;
+            if(wait.Cleared is not {} cleared){
+                if(posts.Contains(post))pending[post]=wait.Until;
+                continue;
+            }
+            if(cleared>directory.Captured||plan==null||
+               posts.Any(p=>p.Collection==post.Collection&&p.Episode==post.Episode||p.Title==post.Title||
+                   p.Sha256==post.Sha256||p.Sha256==proof.Digest)||
+               plan.Holds.Any(h=>h.Collection==source.Collection&&h.Episode==post.Episode)||
+               plan.Snapshot.Queue.Items.Where(x=>x.Collection==source.Collection&&x.Episode==post.Episode||
+                   x.Title==post.Title||x.File==source.File).ToArray() is not [var item]||
+               item is not {Enabled:true,Review:false,Replacement:false,HasReceipt:false,Throttled:false,
+                   Render:"done",Upload:"pending",Revision:null,Fresh:{} fresh}||
+               item.RetryAt>now||item.CollectionEpisodes?.Contains(post.Episode)==true||
+               item.Episode!=post.Episode||item.Collection!=source.Collection||item.Title!=source.Title||
+               item.File!=source.File||!fresh.Matches(item)||proof with{Item=fresh.Item}!=fresh||
+               !ReceptionRule(proof.ShowId,proof.Season).Includes(post.Episode)||
+               IsReviewBlocked(proof.ShowId,proof.Season,post.Episode)||PartCoverage(uid).Contains((post.Collection,post.Episode)))
+                continue;
+            aliases??=NativeAlias.Index(this,directory);
+            if(!aliases.TryGetValue(item.Collection,out var names))continue;
+            if(fresh.Local?.HeldSplit is {} single){
+                if(!grant.TracksFresh(single)||CheckSelectedSplit(directory,item,aliases,single).Action!="已匹配")continue;
+            }else if(!grant.HasCollection(post.Collection)||HasSeriesStop(uid,post.Collection)||SeriesUploadHeld(proof.ShowId)||
+                ActiveSeriesSplit(uid,proof.ShowId,proof.Subject,post.Collection)?.Token!=wait.Token||
+                CreatorDirectoryPlan.Evaluate(directory,item,aliases:names).Action!="已匹配")continue;
+            ready[post]=wait.Until;
+        }
+        foreach(var pair in PriorityWaitingMatches(uid,directory,grant,order,posts,pending))ready[pair.Key]=pair.Value;
+        return ready;
+    }
+
     // A missing AID or a timeout alone can never release a final POST claim.
     // Only a known pre-POST interruption or a proven refusal after its hold
     // can qualify, and both still require a complete new account readback.
@@ -106,83 +278,17 @@ public sealed partial class Store {
         using(var any=Cmd("SELECT 1 FROM native_posts WHERE uid=$0 AND stage IN ('未提交，待复核','提交待核') AND aid=0 AND bvid='' LIMIT 1",uid))
             if(any.ExecuteScalar()==null)return 0;
         if(!NativeRepairPlan.Complete(directory))return 0;
-        List<NativePost>? recoveredRefusals=null;
+        List<NativePost>? recoveredRefusals=null,recoveredInterruptions=null;
         int count=Atomic(()=>{
             if(!Current()||grant!=null&&!grant.SameScope(this,uid,DateTimeOffset.UtcNow))return 0;
-            var scope=NativeAutoSlot.Preview(this,uid);
-            var singles=grant is {Continuous:true}?FreshSplitRows(uid).Where(grant.TracksFresh)
-                .ToDictionary(s=>(s.Hold.Collection,s.Raw.Episode)):new Dictionary<(long,int),FreshSingleSplit>();
-            HashSet<(long,int)> claimedSingles=[];
-            if(MigrationTable("native_held_episode_split")){
-                using var query=Cmd("SELECT season,ep FROM native_held_episode_split WHERE uid=$0 AND claimed<>''",uid);
-                using var rows=query.ExecuteReader();
-                while(rows.Read())claimedSingles.Add((rows.GetInt64(0),rows.GetInt32(1)));
-            }
-            var shows=Shows().ToDictionary(s=>s.Id);
-            // Recovery must use the same verified bilingual aliases as the
-            // original claim. A local-only alias index loses older translated
-            // collection names after a pre-submit interruption.
-            var aliases=NativeAlias.Index(this,directory);
-            var blocked=ReviewBlocks();
-            var history=PreviousForCleanup(uid);
-            var reviews=NativeReviews(uid);
             bool structured=MigrationTable("native_frequency_refusals");
             int released=0;
             var posts=NativePosts(uid);
-            foreach(var post in posts){
-                if(post is not {Stage:"未提交，待复核" or "提交待核",Aid:0,Bvid:""}||post.Updated==default||
-                   post.Updated>=directory.Captured||!ValidRevisionDigest(post.Sha256)||
-                   grant!=null&&!grant.CoversEpisode(post.Collection,post.Episode))continue;
-                string key=post.Collection.ToString(CultureInfo.InvariantCulture);
-                // The stored single-split choice already matches the pending
-                // digest. It can only release this exact, one-episode claim.
-                bool single=singles.TryGetValue((post.Collection,post.Episode),out var selected);
-                if(!single&&claimedSingles.Contains((post.Collection,post.Episode)))continue;
-                // A read-only login must not consume a series reservation as
-                // ordinary work before the new continuous grant is armed.
-                if(!single&&grant is not {Continuous:true}&&HasSeriesReservation(post))continue;
-                var owner=single?(Show:selected!.Hold.Show,Subject:selected.Hold.Subject,Collection:key):
-                    scope.SingleOrDefault(s=>s.Collection==key);
-                if(owner.Show==null||!aliases.TryGetValue(key,out var names)||!single&&SeriesUploadHeld(owner.Show)||
-                   directory.Seasons.FirstOrDefault(s=>s.Id==post.Collection&&s.State==0) is not {} bound)continue;
-                bool refused=post.Stage=="提交待核";
-                bool series=!single&&grant is {Continuous:true}&&SeriesPartPurpose(post)!=null;
-                if(!refused&&PartRefusalUntil(post) is {} after&&(after>DateTimeOffset.UtcNow||after>directory.Captured))continue;
-                if(refused&&!ConfirmedFrequencyRefusal(post,owner.Subject,directory.Captured,structured))continue;
-                if(UnsubmittedEpisodes(post,selected?.Digest) is not {} episodes||single&&(episodes.Length!=1||episodes[0]!=post.Episode)||
-                   blocked.Any(h=>h.Show==owner.Show&&episodes.Contains(h.Episode))||
-                   history.Any(p=>p.Sha256==post.Sha256)||
-                   posts.Any(p=>p!=post&&p.Collection==post.Collection&&episodes.Contains(p.Episode)))continue;
-                var old=history.Where(p=>p.Collection==post.Collection&&episodes.Contains(p.Episode)).ToArray();
-                var archived=reviews.Where(r=>r.Collection==post.Collection&&episodes.Contains(r.Episode)).ToArray();
-                if((old.Length!=0||archived.Length!=0)&&(!series||episodes.Length!=1||
-                     !SeriesHistoryRetired(post,directory,old,archived)))continue;
-                var title=post.Title.Normalize(NormalizationForm.FormKC);
-                var show=shows[owner.Show].Site;
-                var alias=new NativeAlias.Names(show,names);
-                var baseTitle=title;
-                if(episodes.Length>1){
-                    string suffix=$"【合辑 · 共{episodes.Length}P】";
-                    if(!title.EndsWith(suffix,StringComparison.Ordinal))continue;
-                    baseTitle=title[..^suffix.Length];
-                }
-                if(!alias.Usable||!alias.Exact(bound.Title))continue;
-                if(!alias.Exact(NativeOrder.Labels.Replace(baseTitle,""))){
-                    if(single&&!refused&&SelectedSplitAlias(names,aliases,directory,bound,baseTitle,post.Episode) is {} confirmed)
-                        names=[..names,confirmed];
-                    else if(OmittedTerminalPeriod(shows[owner.Show],shows.Values,directory,bound,baseTitle))
-                        names=[..names,show[..^1]];
-                    else continue;
-                }
-                var candidate=new CreatorQueueItem(0,key,show,post.Episode,title,
-                    "receipt","done","pending",false,false,false,false,null,true);
-                bool Clear(int ep){
-                    var item=ep==post.Episode?candidate:candidate with{
-                        Episode=ep,Title=NativeOrder.Labels.Replace(title,$"第{ep}话",1)};
-                    if(single&&!refused)return CheckSelectedSplit(directory,item,aliases,selected!).Action=="已匹配";
-                    return CreatorDirectoryPlan.Evaluate(directory,item,aliases:names).Action=="已匹配";
-                }
-                if(!episodes.All(Clear))continue;
+            bool Due(NativePost post)=>post.Updated<directory.Captured&&
+                (post.Stage=="提交待核"||PartRefusalUntil(post) is not {} after||
+                    after<=DateTimeOffset.UtcNow&&after<=directory.Captured);
+            foreach(var (post,single,series,refused,_,_,_) in
+                UnsubmittedMatches(uid,directory,grant,posts,structured,Due)){
                 if(!Current()||grant!=null&&!grant.ValidAt(DateTimeOffset.UtcNow))break;
                 using var remove=Cmd("""
                     DELETE FROM native_posts WHERE uid=$0 AND season=$1 AND ep=$2 AND title=$3 AND digest=$4
@@ -200,12 +306,14 @@ public sealed partial class Store {
                 string reason=refused?"平台明确拒绝投稿，频率等待已结束":"传输中断，未发起投稿";
                 Event("NATIVE_TRANSFER_RECOVERED",$"{post.Collection} E{post.Episode} · {reason}，完整核对无同集，已释放占位");
                 if(refused&&grant!=null)(recoveredRefusals??=[]).Add(post);
+                if(!refused&&grant!=null)(recoveredInterruptions??=[]).Add(post);
                 released++;
             }
             return released;
         });
         // No in-memory release on rollback, including a failed COMMIT.
         if(recoveredRefusals!=null)grant!.RecoveredFrequencyRefusals(recoveredRefusals);
+        if(recoveredInterruptions!=null)grant!.ClearedInterruptedTransfers(recoveredInterruptions,directory.Captured);
         return count;
     }
 

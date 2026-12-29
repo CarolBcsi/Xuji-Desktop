@@ -302,6 +302,104 @@ static partial class Program {
             Check(!Named<Button>(space,"SweepStorage").IsEnabled,"未登录禁止实际清理");
             using(var resize=File.OpenWrite(download))resize.SetLength(3*1048576L);
             Press(refresh);Sizes(3);
+            void StorageChecks(){
+                const long mib=1048576;
+                var dashboard=Children<CreatorWorkspace.StorageDashboard>(space).Single();
+                string Info(string key)=>Named<TextBlock>(space,key).Text;
+                void CaptureStorage(string fileName,bool top=true){
+                    if(Environment.GetEnvironmentVariable("XUJI_UI_CAPTURE") is not {Length:>0} path)return;
+                    var view=(ScrollViewer)space.Content;
+                    if(top)view.ScrollToTop();
+                    Settle();space.UpdateLayout();
+                    var bitmap=new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth),(int)Math.Ceiling(view.ActualHeight),
+                        96,96,System.Windows.Media.PixelFormats.Pbgra32);
+                    var paper=new System.Windows.Media.DrawingVisual();
+                    using(var draw=paper.RenderOpen())draw.DrawRectangle(space.Background,null,new Rect(view.RenderSize));
+                    bitmap.Render(paper);bitmap.Render(view);
+                    var png=new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var file=File.Create(Path.Combine(Directory.CreateDirectory(path).FullName,fileName+".png"));
+                    png.Save(file);
+                }
+                Check(Info("StorageTotal").Contains($"{20:N1} MiB")&&Info("StorageStatus").Contains("不等于可回收量"),
+                    "两处目录和工作区只统计一次，文件大小不当作可回收量");
+                CaptureStorage("storage-usage");
+                Click(space,"StorageByTitle");
+                var shows=Named<DataGrid>(space,"StorageTitles");
+                var episodes=Named<DataGrid>(space,"StorageEpisodes");
+                var query=Named<TextBox>(space,"StorageSearch");
+                Check(shows.Items.Count==1&&Info("StorageWork").Contains("未确认归属")&&
+                    Info("StorageReason").Contains("暂不归入作品")&&episodes.Items.Count==5,
+                    "无归属文件合并后只按用途显示，不虚构番名与集号");
+                const string longest="星河巡礼 第三季 · 作品名很长时应保留完整的选中项说明";
+                var rows=Enumerable.Range(1,54).Select(n=>new StorageSlice(n.ToString(),n switch{
+                    1 or 2=>"同名隔离剧",54=>longest,_=>$"分页样例 {n}"},1,"下载原片",(n+10)*mib,1)).ToList();
+                rows.Add(new("54",longest,1,"普通出片",2*mib,1));
+                rows.AddRange(Enumerable.Range(2,22).Select(n=>new StorageSlice("54",longest,n,"下载原片",(64-n)*mib,1)));
+                rows.Add(new("",StorageSummary.Shared,0,"普通出片",1792,1));
+                rows.Add(new("",StorageSummary.Unknown,0,"其他工作文件",1000,1));
+                var simulated=new StorageSummary(rows.ToArray(),3,4,2,"隔离清理记录");
+                var projected=CreatorWorkspace.StorageDisplay.Build(simulated,default);
+                Check(projected.Works.Sum(w=>w.Bytes)==projected.Categories.Sum(c=>c.Bytes)&&
+                    projected.Works.Sum(w=>w.Files)==rows.Count&&projected.Titles==54,
+                    "作品与用途两个维度的大小、文件数匹配，共享和未知不计作作品");
+                bool stopped=false;
+                try{_ =CreatorWorkspace.StorageDisplay.Build(simulated,new CancellationToken(true));}
+                catch(OperationCanceledException){stopped=true;}
+                Check(stopped,"关闭窗口可取消未完成的用量汇总");
+                dashboard.Display(projected);Settle();space.UpdateLayout();
+                CaptureStorage("storage-titles");
+                Check(Info("StorageWarnings").Contains("跳过 3")&&Info("StorageWarnings").Contains("已合并 4")&&
+                    Info("StorageWarnings").Contains("2 处")&&Info("StorageLastSweep").Contains("隔离清理记录"),
+                    "跳过、重复路径与归属缺证分开提示，并保留最近清理记录");
+                Check(shows.Items.Count==20&&Info("StorageWork").Contains(longest)&&
+                    Info("StorageTitlesCount").Contains("1 / 3")&&episodes.Items.Count==20&&
+                    Info("StorageDetail").Contains("第 1 集")&&Info("StorageDetail").Contains("普通出片")&&
+                    Info("StorageDetail").Contains("下载原片"),"超过五十部按大小分页，选中作品同集原片与成片合并并展示明细");
+                Check(AutomationProperties.GetName(query).Contains("作品")&&
+                    AutomationProperties.GetName(episodes).Contains(longest)&&
+                    AutomationProperties.GetName(Named<Button>(space,"StorageTitlesNext")).Contains("作品"),
+                    "搜索、明细表与翻页按钮可通过辅助名称区分");
+                Click(space,"StorageEpisodesNext");
+                Check(episodes.Items.Count==3&&Info("StorageDetail").Contains("第 21 集"),"独立翻页查看较小的单集");
+                Click(space,"StorageTitlesNext");Click(space,"StorageTitlesNext");
+                Check(shows.Items.Count==16&&Info("StorageTitlesCount").Contains("3 / 3")&&
+                    !Named<Button>(space,"StorageTitlesNext").IsEnabled,"末页准确且不能超页");
+                Click(space,"StorageByUse");Click(space,"StorageByTitle");
+                Check(Info("StorageTitlesCount").Contains("3 / 3"),"切换统计视图保留所在页");
+                query.Text="同名隔离剧";Settle();
+                Check(shows.Items.Count==2&&Info("StorageTitlesCount").Contains("2 项")&&
+                    shows.Items.Cast<CreatorWorkspace.StorageLine>().Select(row=>row.Label).Distinct().Count()==2,
+                    "筛选从第一页开始，同名不同本地编号分列");
+                query.Text="不存在的检索词";Settle();
+                Check(shows.Items.Count==0&&episodes.Items.Count==0&&Info("StorageWork").Contains("没有匹配")&&
+                    Info("StorageDetail").Length==0,"搜索无结果时清除旧选中项与集数");
+                query.Text=StorageSummary.Shared;Settle();
+                Check(shows.Items.Count==1&&Info("StorageReason").Contains("硬链接")&&
+                    episodes.Columns[0].Header.ToString()=="用途","共享文件说明计数原因，改按用途查看");
+                space.Width=374;space.Height=435;
+                Click(space,"StorageClearSearch");space.UpdateLayout();
+                var titlesAt=shows.TranslatePoint(new Point(0,0),dashboard);
+                var detailAt=episodes.TranslatePoint(new Point(0,0),dashboard);
+                Check(query.Text==""&&shows.Items.Count==20&&shows.ActualWidth>=245&&episodes.ActualWidth>=245&&
+                    detailAt.Y>=titlesAt.Y+shows.ActualHeight&&Info("StorageWork").Contains(longest),
+                    "窄屏清空搜索后恢复全部，作品与逐集表上下排列，选中长名仍可读");
+                episodes.BringIntoView();CaptureStorage("storage-compact",false);
+                Click(space,"StorageByUse");
+                Check(Children<DockPanel>(space).Any(p=>p.Children.OfType<TextBlock>().Any(t=>t.Text=="下载原片")),
+                    "切回用途视图仍可查看分类");
+            }
+            StorageChecks();
+            refresh.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent,refresh));
+            space.Close();Settle();
+            space=Open(creator,"ManageDiskSpace","空间管理");
+            refresh=Named<Button>(space,"RefreshStorage");
+            Sizes(3);
+            Check(!Named<Button>(space,"SweepStorage").IsEnabled&&InfoUnchanged()&&
+                !Named<TextBlock>(space,"StorageLastSweep").Text.Contains("隔离清理记录"),
+                "刷新期间关闭后可重新打开，旧统计与清理状态不串窗，未登录仅查看");
+            bool InfoUnchanged()=>new[]{download,output,cache,staged,passed}.Select(p=>new FileInfo(p).Length/1048576L)
+                .SequenceEqual([3L,2L,4L,5L,6L]);
             space.Close();Settle();
             var review=Open(creator,"MosaicReviewHome","打码审阅");
             static ComboBox Option(Window w,string choice)=>Children<ComboBox>(w).Single(c=>c.Items.Contains(choice));

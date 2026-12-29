@@ -64,7 +64,7 @@ public sealed partial class AutoQueuePanel {
     internal CreatorQueueControlResult RestoreAutomaticOrder(){
         string block=QueueEditBlock();
         if(block.Length>0)return new(false,"blocked",block);
-        if(manualSnapshot is not {} expected||workflowPick is not {} pick)
+        if(manualSnapshot is not {} expected||workflowPick==null)
             return new(false,"stale","请先读取当前账号的上传顺序。");
         queueEditBusy=true;UpdateQueueEditControls();PublishWorkflowSnapshot();
         try{
@@ -79,26 +79,8 @@ public sealed partial class AutoQueuePanel {
                 queueEditHint.Text=OrderScheme+"。没有可清除的手动顺序。已移出、在传和待核项目保持不变。";
                 return new(true,"automatic",queueEditHint.Text);
             }
-            bool Fixed(QueueRow row)=>pinned.Contains((row.Item.Collection,row.Item.Episode))||IsCurrentTask(row.Item);
-            var fixedRows=previous.Where(Fixed).ToHashSet();
-            var sourceOrder=workflowIndex?.Items.Select((item,n)=>(item.Index,n))
-                .GroupBy(x=>x.Index).ToDictionary(g=>g.Key,g=>g.First().n)??[];
-            // Use the original candidate order from Pick, including the first
-            // occurrence of each series. Mirror MergeRevisions' stable ties.
-            var movable=new Queue<QueueRow>(previous.Where(row=>!fixedRows.Contains(row))
-                .OrderBy(row=>row.Item.Fresh?.Local?.HeldSplit!=null?0:1)
-                .ThenBy(row=>DispatchSettings.Rank(Priority,row.Item.Revision!=null?"补档":
-                    pick.KindsByIndex.GetValueOrDefault(row.Item.Index,"新增")))
-                .ThenBy(row=>row.Item.Revision==null?0:1)
-                .ThenBy(row=>row.Item.Revision==null?pick.AutomaticPositions.GetValueOrDefault(row.Item.Index,int.MaxValue):
-                    Ascending?row.Item.Episode:-row.Item.Episode)
-                .ThenBy(row=>sourceOrder.GetValueOrDefault(row.Item.Index,int.MaxValue)));
-            var selected=uploadRows.SelectedItem as QueueRow;
-            visibleQueueRows=Numbered(previous.Select(row=>fixedRows.Contains(row)?row:movable.Dequeue()));
-            int changed=visibleQueueRows.Where((row,n)=>row.Item.Index!=previous[n].Item.Index).Count();
-            uploadRows.ItemsSource=visibleQueueRows;
-            if(selected!=null)uploadRows.SelectedItem=visibleQueueRows.FirstOrDefault(r=>ReferenceEquals(r.Item,selected.Item));
             ApplyQueueEdit(pinned);
+            int changed=visibleQueueRows.Where((row,n)=>row.Item.Index!=previous[n].Item.Index).Count();
             queueEditHint.Foreground=CreatorVisual.Success;
             queueEditHint.Text=$"{OrderScheme}。已清除 {cleared} 项手动排序，{changed} 项顺位变化。已移出、在传和待核项目保持不变。";
             return new(true,"automatic",queueEditHint.Text);
@@ -134,7 +116,8 @@ public sealed partial class AutoQueuePanel {
     readonly TextBox findPlan=new(){Name="PlanSearch",MinWidth=96,Padding=new Thickness(6,3,6,3),
         ToolTip="按番名、稿件标题、集号或原因查找，清空后显示全部。"};
     readonly ComboBox planScope=new(){Name="PlanScope",Width=122,Padding=new Thickness(5,3,4,3),
-        ItemsSource=new[]{"全部状态","未完成","待下载","待出片","投稿与审核","合集处理中","暂缓或停投","已完成"},SelectedIndex=0};
+        ItemsSource=new[]{"全部状态","未完成","待下载","待出片","投稿与审核","合集处理中","暂缓或停投","已完成"}
+            .Concat(PlanIssueNames).ToArray(),SelectedIndex=0};
     readonly TextBlock planResult=new(){Name="PlanMatchCount",Margin=new Thickness(1,3,0,0),TextWrapping=TextWrapping.Wrap};
     PlanRow[] projectedPlan=[];
     void SetPlanView(PlanRow[] display){
@@ -142,12 +125,20 @@ public sealed partial class AutoQueuePanel {
         FilterPlan();
     }
     void FilterPlan(){
+        HidePlanReport();
+        bool problems=planScope.SelectedIndex>=FirstIssueScope;
+        var evidence=problems?PlanEvidence(false):null;
         var query=findPlan.Text.Trim();
         bool Matches(PlanRow r){
+            var issue=problems?IssueOf(r,evidence):PlanIssue.None;
+            if(problems&&(issue==PlanIssue.None||planScope.SelectedIndex!=FirstIssueScope&&
+                planScope.SelectedIndex!=FirstIssueScope+(int)issue))return false;
             if(query.Length>0&&!(r.Show.Contains(query,StringComparison.CurrentCultureIgnoreCase)||
                 r.Title.Contains(query,StringComparison.CurrentCultureIgnoreCase)||r.Collection==query||
                 r.Episode.ToString()==query||r.DisplayState.Contains(query,StringComparison.CurrentCultureIgnoreCase)||
-                r.Reason.Contains(query,StringComparison.CurrentCultureIgnoreCase)))return false;
+                r.Reason.Contains(query,StringComparison.CurrentCultureIgnoreCase)||problems&&
+                PlanIssueNames[(int)issue].Contains(query,StringComparison.CurrentCultureIgnoreCase)))return false;
+            if(problems)return true;
             var status=PlanStatus(r).State;
             bool done=status==CreatorQueueWorkflowStates.Completed;
             return planScope.SelectedIndex switch{
@@ -165,6 +156,7 @@ public sealed partial class AutoQueuePanel {
         var rows=all?projectedPlan:projectedPlan.Where(Matches).ToArray();
         planResult.Text=all?"":rows.Length==0?"没有匹配的项目，清空搜索或选择全部状态。":$"符合条件 {rows.Length} / {projectedPlan.Length} 集";
         planResult.Visibility=all?Visibility.Collapsed:Visibility.Visible;
+        RefreshPlanIssueControls(problems,rows.Length);
         if(planRows.ItemsSource is PlanRow[] old&&old.SequenceEqual(rows))return;
         var current=planRows.SelectedItem as PlanRow;
         planRows.ItemsSource=rows;
@@ -264,9 +256,13 @@ public sealed partial class AutoQueuePanel {
         System.Windows.Automation.AutomationProperties.SetName(planScope,"按完整计划状态筛选");
         DockPanel.SetDock(planScope,Dock.Right);DockPanel.SetDock(clear,Dock.Right);
         filters.Children.Add(planScope);filters.Children.Add(clear);filters.Children.Add(searchLabel);filters.Children.Add(findPlan);
-        filters.SizeChanged+=(_,e)=>{planScope.Width=e.NewSize.Width<340?97:122;};
+        filters.SizeChanged+=(_,e)=>{
+            planScope.Width=e.NewSize.Width<340?103:122;
+            searchLabel.Visibility=e.NewSize.Width<340?Visibility.Collapsed:Visibility.Visible;
+            findPlan.MinWidth=e.NewSize.Width<340?60:96;
+        };
         findPlan.TextChanged+=(_,_)=>FilterPlan();planScope.SelectionChanged+=(_,_)=>FilterPlan();
-        planPane.Children.Add(filters);planPane.Children.Add(planResult);
+        planPane.Children.Add(filters);planPane.Children.Add(BuildPlanIssueControls());
         planPane.Children.Add(CreatorVisual.Table(planRows,"当前没有符合条件的计划项目"));
         CreatorVisual.HideEmpty(rowInfo,TextBlock.TextProperty);
         setPostingTarget.Click+=(_,_)=>SelectViewedChoice();
@@ -285,6 +281,7 @@ public sealed partial class AutoQueuePanel {
         parkedTab.Content=$"已移出 {visibleParkedRows.Length}";
         planTab.Content=$"完整计划 {visiblePlanRows.Length}";
         var selected=orderView??(visibleQueueRows.Length==0&&visiblePlanRows.Length>0?planTab:orderTab);
+        if(selected!=planTab)HidePlanReport();
         foreach(var (button,pane) in new[]{(orderTab,orderPane),(parkedTab,parkedPane),(planTab,planPane)}){
             CreatorVisual.SetAction(button,selected==button);
             pane.Visibility=selected==button?Visibility.Visible:Visibility.Collapsed;
@@ -300,6 +297,7 @@ public sealed partial class AutoQueuePanel {
             rowInfo.Text=planRows.SelectedItem is PlanRow row
                 ?string.Join("\n",new[]{
                     ViewingLabel(row.Item,row.Collection)+"  ·  "+row.DisplayDetail,
+                    PlanIssueHint(row),
                     row.Reason,
                     row.Show+(row.Episode>0?$"  ·  第 {row.Episode} 集":""),
                     row.Title.Length>0&&row.Title!=row.Collection&&row.Title!=row.Show?"稿件  "+row.Title:"",

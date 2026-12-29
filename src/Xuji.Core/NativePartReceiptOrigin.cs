@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Xuji.Core;
 
 public sealed partial class Store {
@@ -7,11 +9,14 @@ public sealed partial class Store {
     // no ticket was issued, or another upload collected an expired ticket.
     void InterruptPartJournal(NativePost claim,string receipt){
         string origin=claim.Updated.ToString("O");
-        if(MigrationTable("native_part_checkpoint"))
-            Exec("""
+        bool bound=false;
+        if(MigrationTable("native_part_checkpoint")){
+            using var hold=Cmd("""
                 UPDATE native_part_checkpoint SET slot=$4
                 WHERE uid=$0 AND season=$1 AND ep=$2 AND origin=$3 AND slot='held'
                 """,claim.Uid,claim.Collection,claim.Episode,origin,"pending:"+receipt);
+            bound=hold.ExecuteNonQuery()==0;
+        }
         if(!MigrationTable("native_part_manifest"))return;
         using var manifest=Cmd("""
             SELECT 1 FROM native_part_manifest m JOIN native_posts p
@@ -20,6 +25,8 @@ public sealed partial class Store {
               AND p.updated=$4 AND p.title=$5 AND p.stage='未提交，待复核' AND p.aid=0 AND p.bvid=''
             """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256,receipt,claim.Title);
         if(manifest.ExecuteScalar()==null)return;
+        if(bound&&OperatingSystem.IsWindows()&&MigrationTable("native_part_transfers"))
+            PreserveBoundPrefix(claim,origin,receipt);
         // Display only. Never store a ticket, media ID or reusable upload
         // material here. One indexed row per episode, removed with the slot.
         Exec("""
@@ -32,6 +39,24 @@ public sealed partial class Store {
             INSERT OR REPLACE INTO native_part_receipt_origin(uid,season,ep,digest,title,receipt,origin)
             VALUES($0,$1,$2,$3,$4,$5,$6)
             """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256,claim.Title,receipt,origin);
+    }
+    // Cancellation (including recovery of a terminated owner) can occur between ClaimPost and
+    // the first Restore call. Only the exact interrupted reservation verified above can inherit
+    // a still-bound prefix. It stays pending until a full, independent directory read clears it.
+    void PreserveBoundPrefix(NativePost claim,string origin,string receipt){
+        using var saved=Cmd("""
+            SELECT m.parts FROM native_part_manifest m JOIN native_part_checkpoint c
+              ON c.uid=m.uid AND c.season=m.season AND c.ep=m.head
+            WHERE m.uid=$0 AND m.season=$1 AND m.head=$2 AND m.digest=$3 AND c.slot=$4
+              AND c.expires>$5 AND length(m.parts)<=16777216
+            """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256,origin,DateTimeOffset.UtcNow.UtcTicks);
+        if(saved.ExecuteScalar() is not string json||UnsubmittedEpisodes(claim) is not [_])return;
+        EpisodePart[]? parts;
+        try{parts=JsonSerializer.Deserialize<EpisodePart[]>(json);}
+        catch(JsonException){return;}
+        if(parts is not {Length:>1}||parts.Any(p=>p==null||p.UploadedCid!=0)||
+           RecordedPrefixPurpose(claim,parts) is not {} purpose)return;
+        AdoptBoundPrefix(claim,parts,purpose,"pending:"+receipt);
     }
     void ForgetInterruptedPartOrigin(NativePost pending){
         if(pending is not {Stage:"未提交，待复核",Aid:0,Bvid:""}||!MigrationTable("native_part_receipt_origin"))return;

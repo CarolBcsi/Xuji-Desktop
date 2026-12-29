@@ -19,11 +19,14 @@ public sealed partial class CreatorWorkspace {
             x.Fresh!=null&&x.Fresh.Local?.HeldSplit==null&&permit.Includes(x)&&long.TryParse(x.Collection,out long id)&&
             !UploadingEpisode(transmitting,id,x.Episode)&&!permit.IsClaiming(id,x.Episode)?x:x with{Enabled=false}).ToArray());
         var manual=db.ManualUploadQueue(uid);
+        var positions=manual.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position);
         var pick=CreatorSelection.Pick(queue,snapshot.Titles.Plans,snapshot.Titles.History,DateTimeOffset.Now,
             directory:directory,cancellation:ct,byCollection:NativeAlias.Index(db,directory),receipts:db.NativePosts(uid),
-            ascending:ascending,manualOrder:manual.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position),
+            ascending:ascending,manualOrder:positions,
             removed:manual.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(),priorityMode:priority,priorityTarget:order.Order.Rank);
-        return pick.Next==null?null:SeriesPartRequest.For(db,uid,pick.Next);
+        if(pick.Next==null)return null;
+        var series=AutoQueuePanel.SeriesQueue.Build(db,uid,permit,ref pick,ct,snapshot,positions,true,order.Order);
+        return series.PreparationOrder(pick).FirstOrDefault();
     }
     async Task<bool> PrepareSeriesCandidate(NativeAutoSlot permit,NativeIdentity owner,RenderWork work,
         Func<bool> current,Func<RenderTarget,Task<bool>> reserve,IProgress<string> progress,CancellationToken ct){

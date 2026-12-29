@@ -7,6 +7,7 @@ sealed class GatewayCases(string scenario,byte[] bytes) : HttpMessageHandler,IPr
     int ticket,opened,merged;
     readonly List<int> puts=[];
     readonly List<NativeProgress> updates=[];
+    readonly DateTimeOffset serverDeadline=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()+900);
     string? sixth;
     Action? change;
     public void Report(NativeProgress value){
@@ -42,6 +43,19 @@ sealed class GatewayCases(string scenario,byte[] bytes) : HttpMessageHandler,IPr
         if(part==6){
             if((sixth??=uri.AbsoluteUri)!=uri.AbsoluteUri)throw new Exception("Changed URL");
             int attempt=puts.Count(n=>n==6);
+            if(attempt==1&&scenario.StartsWith("server-")){
+                var failure=new HttpResponseMessage(HttpStatusCode.InternalServerError){Content=new StringContent(scenario switch{
+                    "server-empty"=>"",
+                    "server-json"=>"{\"code\":-101,\"message\":\"error\"}",
+                    "server-unknown"=>"UPOS 后端返回未知状态",
+                    "server-verify"=>"500 Internal Server Error · 需要验证",
+                    _=>"500 Internal Server Error"
+                })};
+                if(scenario=="server-wait")failure.Headers.TryAddWithoutValidation("Retry-After","45");
+                if(scenario=="server-deadline")failure.Headers.RetryAfter=new(serverDeadline);
+                if(scenario=="server-limit")failure.Headers.TryAddWithoutValidation("X-Bili-Status-Code","-101");
+                return failure;
+            }
             if(scenario=="exhausted"||attempt==1&&scenario is "504" or "twice" or "guard" or "account" or "cancel" or "changed")
                 return Gateway(504);
             if(attempt==1&&scenario=="502"||attempt==2&&scenario=="twice")return Gateway(502);
@@ -55,7 +69,9 @@ sealed class GatewayCases(string scenario,byte[] bytes) : HttpMessageHandler,IPr
     }
     internal static async Task Run(string file,Action<bool,string> check){
         var data=new byte[6*Block+131];new Random(9855).NextBytes(data);
-        foreach(var mode in new[]{"504","502","twice","exhausted","retry-after","auth","risk","cancel","account","guard","changed","start","finish"}){
+        foreach(var mode in new[]{"server-plain","server-empty","server-json","server-unknown","server-verify","server-wait","server-limit",
+            "server-deadline",
+            "504","502","twice","exhausted","retry-after","auth","risk","cancel","account","guard","changed","start","finish"}){
             File.WriteAllBytes(file,data);
             using var handler=new GatewayCases(mode,data);
             using var client=new NativeCreator(handler,handler);
@@ -71,9 +87,19 @@ sealed class GatewayCases(string scenario,byte[] bytes) : HttpMessageHandler,IPr
                 if(mode=="changed")File.SetLastWriteTimeUtc(file,DateTime.UtcNow.AddHours(-5));
             };
             string? result=null;Exception? error=null;
+            var began=DateTimeOffset.UtcNow;
             try{result=await client.Transfer(stream,()=>{if(suspended)throw new InvalidOperationException("已停止");},handler,cancel.Token);}
             catch(Exception e){error=e;}
-            bool accepted=mode is "504" or "502" or "twice";
+            if(mode is "server-wait" or "server-deadline"){
+                var now=DateTimeOffset.UtcNow;
+                var deadline=error==null?null:NativeCreator.VerificationDeadline(error);
+                var blocked=default(VerificationWindow).Extend(now,deadline);
+                check(error!=null&&NativeCreator.VerificationRequired(error)&&NativeCreator.ResponseCode(error)==500&&
+                    deadline!=null&&(mode=="server-wait"?deadline>=began.AddSeconds(45)&&blocked.Until>=now.AddMinutes(5):
+                        deadline==handler.serverDeadline&&blocked.Until==handler.serverDeadline),
+                    mode+" · PUT 500 保留平台指定截止时间，取平台等待与本地复查较晚者");
+            }
+            bool accepted=mode is "504" or "502" or "twice" or "server-plain" or "server-empty";
             int attempts=mode is "exhausted" or "twice"?3:accepted?2:1;
             int[] expected=mode=="start"?[]:[1,2,3,4,5,..Enumerable.Repeat(6,attempts),..(accepted||mode=="finish"?new[]{7}:Array.Empty<int>())];
             check(handler.ticket==1&&handler.opened==1&&handler.merged==(accepted||mode=="finish"?1:0)&&handler.puts.SequenceEqual(expected)&&

@@ -12,6 +12,10 @@ public sealed partial class Store {
     // new claim only after the full directory cleared its exact unsent parent.
     string? PrefixPurpose(NativePost claim,EpisodePart[] parts){
         if(!CurrentPartClaim(claim,parts))return null;
+        return RecordedPrefixPurpose(claim,parts);
+    }
+    // The caller must first match the entire active or newly interrupted reservation.
+    string? RecordedPrefixPurpose(NativePost claim,EpisodePart[] parts){
         string? record=null;
         if(MigrationTable("native_held_episode_split")){
             using var cmd=Cmd("""
@@ -102,24 +106,42 @@ public sealed partial class Store {
         if(!OperatingSystem.IsWindows()||!MigrationTable("native_part_checkpoint"))return null;
         return Atomic<MergedPrefix?>(()=>{
             if(PrefixPurpose(claim,parts) is not {} purpose||!MigrationTable("native_part_transfers"))return null;
-            using var query=Cmd("""
-                DELETE FROM native_part_checkpoint WHERE uid=$0 AND season=$1 AND ep=$2 AND slot=$3
-                RETURNING origin,expires,data
-                """,claim.Uid,claim.Collection,claim.Episode,claim.Updated.ToString("O"));
-            using var row=query.ExecuteReader();
-            var now=DateTimeOffset.UtcNow;
-            if(!row.Read()||row.GetInt64(1)<=now.UtcTicks||row[2] is not byte[] cipher)return null;
-            string origin=row.GetString(0);
-            row.Close();
-            var prior=VerifiedPrefix(claim,parts,purpose,origin,cipher,now);
+            var prior=AdoptBoundPrefix(claim,parts,purpose,"held");
             if(prior==null)return null;
-            Exec("""
-                INSERT INTO native_part_transfers SELECT uid,season,ep,$4,head_digest,part,digest,cid,media_hash,started,merged
-                FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3
-                """,claim.Uid,claim.Collection,claim.Episode,origin,claim.Updated.ToString("O"));
             Event("NATIVE_PART_RESUMED",$"{claim.Collection} E{claim.Episode} · 复核前 {prior.Items.Length} 段合并记录，从 P{prior.Items.Length+1} 继续");
             return prior;
         });
+    }
+    // Both the live take and cancellation before Restore run inside their caller's write transaction.
+    // Move the existing encrypted ticket together with its exact journal. No delete/re-encrypt gap,
+    // no change to the original expiry and no second take by the same claim.
+    MergedPrefix? AdoptBoundPrefix(NativePost claim,EpisodePart[] parts,string purpose,string slot){
+        string current=claim.Updated.ToString("O");
+        using var query=Cmd("""
+            SELECT origin,expires,data FROM native_part_checkpoint c
+            WHERE uid=$0 AND season=$1 AND ep=$2 AND slot=$3
+              AND NOT EXISTS(SELECT 1 FROM native_part_transfers t
+                 WHERE t.uid=c.uid AND t.season=c.season AND t.ep=c.ep AND t.claimed=$3)
+            """,claim.Uid,claim.Collection,claim.Episode,current);
+        using var row=query.ExecuteReader();
+        var now=DateTimeOffset.UtcNow;
+        if(!row.Read()||row[0] is not string origin||!ParseReceiptTime(origin,out var previous)||
+           previous==default||previous>=claim.Updated||row[1] is not long expires||expires<=now.UtcTicks||
+           row[2] is not byte[] cipher)return null;
+        row.Close();
+        var prior=VerifiedPrefix(claim,parts,purpose,origin,cipher,now);
+        if(prior==null||expires!=prior.Started.AddHours(2).UtcTicks)return null;
+        using var update=Cmd("""
+            UPDATE native_part_checkpoint SET origin=$3,slot=$5
+            WHERE uid=$0 AND season=$1 AND ep=$2 AND slot=$3 AND origin=$4 AND expires>$6
+            """,claim.Uid,claim.Collection,claim.Episode,current,origin,slot,DateTimeOffset.UtcNow.UtcTicks);
+        if(update.ExecuteNonQuery()!=1)return null;
+        using var copy=Cmd("""
+            INSERT INTO native_part_transfers SELECT uid,season,ep,$4,head_digest,part,digest,cid,media_hash,started,merged
+            FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3
+            """,claim.Uid,claim.Collection,claim.Episode,origin,current);
+        if(copy.ExecuteNonQuery()!=prior.Items.Length)throw new InvalidDataException("分 P 合并回执移交不完整。");
+        return prior;
     }
     MergedPrefix? VerifiedPrefix(NativePost claim,EpisodePart[] parts,string purpose,string origin,byte[] cipher,DateTimeOffset now){
             MergedPrefix? prior;
@@ -133,14 +155,15 @@ public sealed partial class Store {
                items.Any(x=>x==null||x.Cid is <=0 or >9007199254740991||string.IsNullOrWhiteSpace(x.Media))||
                items.DistinctBy(x=>x.Cid).Count()!=items.Length||items.DistinctBy(x=>x.Media).Count()!=items.Length)return null;
             using var history=Cmd("""
-                SELECT part,digest,cid,media_hash,merged FROM native_part_transfers
-                WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3 AND head_digest=$4 ORDER BY part
-                """,claim.Uid,claim.Collection,claim.Episode,origin,claim.Sha256);
+                SELECT part,digest,cid,media_hash,merged,head_digest FROM native_part_transfers
+                WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3 ORDER BY part
+                """,claim.Uid,claim.Collection,claim.Episode,origin);
             using var rows=history.ExecuteReader();
             for(int i=0;i<items.Length;i++){
                 var fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(items[i].Media)));
                 if(!rows.Read()||rows.GetInt32(0)!=i+1||rows.GetString(1)!=parts[i].Sha256||
-                   rows.GetInt64(2)!=items[i].Cid||rows.GetString(3)!=fingerprint||rows.IsDBNull(4))return null;
+                   rows.GetInt64(2)!=items[i].Cid||rows.GetString(3)!=fingerprint||rows.IsDBNull(4)||
+                   rows.GetString(5)!=claim.Sha256)return null;
             }
             if(rows.Read())return null;
             rows.Close();

@@ -558,6 +558,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         }
         // Keep this owner's last verified index while a read-only refresh is
         // in flight. Logout, close and a successful replacement invalidate it.
+        using var seriesRead=parallelSeries?.Refresh.Begin(active,user,slot,tid.SelectedItem as NativeCategory,ct);
         ReleaseViews();
         queue.BeginRecheck();repairPlan.Reset();tid.ItemsSource=null;
         summary.Text="正在核对本轮稿件与合集，完成后更新统计。";
@@ -627,12 +628,10 @@ public sealed partial class CreatorWorkspace:UserControl {
             UpdateReviews(reviewStore,user.Uid);
         }
         ct.ThrowIfCancellationRequested();
-        assigning=true;
-        try{
-            tid.ItemsSource=active.Categories;
-            tid.SelectedItem=NativeCreator.Preferred(active.Categories,[]);
-            categoryHint.Text=active.CategoryStatus;
-        }finally{assigning=false;}
+        if(closed||active!=client||!ReferenceEquals(active.Account,user)||!ReferenceEquals(active.Directory,data))return;
+        RestoreRefreshedCategory(active);
+        // Release before any receipt or submission dispatch that could itself wait for this transfer.
+        seriesRead?.Complete(data);
         ShowData();UpdateJournal();
         if(recovered>0)result.Text=$"已核对账号目录，{recovered} 条提交前中断或明确被拒的占位已释放，按当前名单重新排片。";
         if(!readOnlyLogin&&slot is {Continuous:true})

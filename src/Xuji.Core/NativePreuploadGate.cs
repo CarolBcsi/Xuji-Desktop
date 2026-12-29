@@ -57,13 +57,40 @@ public sealed partial class Store {
         if(SubmissionFrequencyUntil(uid,now) is {} frequency)throw NativeCreator.LocalFrequencyWait(frequency);
         if(ManualUploadPaused())throw new InvalidDataException("投稿已暂停，未发起预上传。");
         Exec("CREATE TABLE IF NOT EXISTS native_preupload_start(uid INTEGER PRIMARY KEY,started INTEGER NOT NULL)");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS native_ticket_recent(
+                uid INTEGER NOT NULL,started INTEGER NOT NULL,PRIMARY KEY(uid,started))
+            """);
         using var query=Cmd("SELECT started FROM native_preupload_start WHERE uid=$0",uid);
         if(query.ExecuteScalar() is {} saved){
             if(saved is not long ticks||ticks<=0||ticks>DateTimeOffset.MaxValue.UtcTicks)
                 throw new InvalidDataException("预上传请求时间异常，未发起传输。");
             var elapsed=now-new DateTimeOffset(ticks,TimeSpan.Zero);
-            if(elapsed<NativePreuploadSchedule.Gap)return NativePreuploadSchedule.Gap-elapsed;
+            if(elapsed<TimeSpan.FromSeconds(-30))throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
+            // Use the account's recent ticket starts, not the number of
+            // completed episodes. Parallel transfers must share this budget.
+            using var starts=Cmd("SELECT COUNT(*) FROM native_ticket_recent WHERE uid=$0 AND started>$1",
+                uid,now.UtcTicks-TimeSpan.FromMinutes(15).Ticks);
+            var recent=(long)starts.ExecuteScalar()!;
+            long refused=0;
+            if(MigrationTable("native_part_refusal")){
+                // A 30-minute or longer cooldown expires outside the observation
+                // window. Ease back in after the actual deadline, even after a restart.
+                // This only spaces ticket starts and never extends a posting hold.
+                using var failures=Cmd("""
+                    SELECT COALESCE(SUM(CASE WHEN failures>=2 THEN 2 ELSE 1 END),0) FROM native_part_refusal
+                    WHERE uid=$0 AND observed<=$2 AND
+                          (observed>$1 OR (due>$3 AND due<=$2 AND due>observed))
+                    """,uid,now.UtcTicks-TimeSpan.FromMinutes(30).Ticks,now.UtcTicks,
+                        now.UtcTicks-TimeSpan.FromMinutes(15).Ticks);
+                refused=(long)failures.ExecuteScalar()!;
+            }
+            var interval=NativePreuploadSchedule.Spacing(recent,refused);
+            if(elapsed<interval)return interval-elapsed;
         }
+        ct.ThrowIfCancellationRequested();
+        Exec("DELETE FROM native_ticket_recent WHERE uid=$0 AND started<=$1",uid,now.UtcTicks-TimeSpan.FromMinutes(15).Ticks);
+        Exec("INSERT INTO native_ticket_recent VALUES($0,$1)",uid,now.UtcTicks);
         Exec("INSERT OR REPLACE INTO native_preupload_start VALUES($0,$1)",uid,now.UtcTicks);
         return TimeSpan.Zero;
     });
@@ -74,6 +101,12 @@ public sealed partial class Store {
 internal class NativePreuploadSchedule {
     internal static readonly NativePreuploadSchedule Shared=new();
     internal static readonly TimeSpan Gap=TimeSpan.FromSeconds(30);
+    // Local smoothing, not a platform quota or a shared refusal. Sparse
+    // transfers retain their normal cadence. Retry-After always takes precedence.
+    internal static TimeSpan Spacing(long recent,long refused)=>
+        refused>=2?TimeSpan.FromSeconds(120):
+        recent>=4?TimeSpan.FromSeconds(110):
+        refused>0?TimeSpan.FromSeconds(90):Gap;
     sealed class Lane {
         internal readonly SemaphoreSlim Turn=new(1,1);
         internal long? Last;
@@ -86,7 +119,10 @@ internal class NativePreuploadSchedule {
         IProgress<NativeProgress> progress,CancellationToken ct){
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(uid);
         var lane=lanes.GetOrAdd(uid,static _=>new Lane());
-        await lane.Turn.WaitAsync(ct).ConfigureAwait(false);
+        if(!lane.Turn.Wait(0,ct)){
+            progress.Report(new("等待同账号上一条上传地址请求返回"));
+            await lane.Turn.WaitAsync(ct).ConfigureAwait(false);
+        }
         try{
             while(true){
                 ct.ThrowIfCancellationRequested();
@@ -95,9 +131,10 @@ internal class NativePreuploadSchedule {
                 var delay=lane.Last is {} last?Gap-Stopwatch.GetElapsedTime(last,Timestamp()):TimeSpan.Zero;
                 if(delay<=TimeSpan.Zero)delay=db.ReservePreuploadStart(uid,UtcNow,ct);
                 if(delay<=TimeSpan.Zero)break;
-                if(delay>TimeSpan.FromMinutes(1))throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
-                progress.Report(new($"账号预上传间隔，约 {Math.Ceiling(delay.TotalSeconds)} 秒后重新核对"));
-                await Delay(delay,ct).ConfigureAwait(false);
+                if(delay>TimeSpan.FromSeconds(150))throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
+                progress.Report(new($"账号预上传间隔，预计 {Math.Ceiling(delay.TotalSeconds)} 秒后再次申请"));
+                // No lock on the database or the transfer itself while waiting.
+                await Delay(delay>Gap?Gap:delay,ct).ConfigureAwait(false);
             }
             ct.ThrowIfCancellationRequested();
             lane.Last=Timestamp();

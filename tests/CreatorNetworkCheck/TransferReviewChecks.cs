@@ -160,6 +160,7 @@ static partial class Program {
             store.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));store.StartDrill();
         }
         Prepare(db);
+        await SeriesRefreshChecks(db);
         var api=new TransferReviewApi();
         using var creator=new NativeCreator(api,api);
         await creator.RestoreRemembered(new TransferProfile(),ct);

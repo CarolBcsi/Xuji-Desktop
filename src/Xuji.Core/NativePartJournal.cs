@@ -20,7 +20,7 @@ internal sealed class NativePartJournal(Store db,NativePost claim,EpisodePart[] 
             completed.Add((part.Cid,part.Media));
         }
         CheckPrefix(ids.Count,ids,files);
-        SaveConfirmed();
+        // TakeMergedPrefix already moved the protected ticket and its journal atomically.
         return ids.Count;
     }
     // Persist each confirmed prefix before a sibling can stop the next GET.

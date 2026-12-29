@@ -125,8 +125,12 @@ public sealed partial class CreatorWorkspace {
         NativeAutoSlot permit,IReadOnlySet<long> deferred){
         var planned=new List<NativeReview>();
         foreach(var (row,_) in TrafficCandidates(db,uid,directory,permit,DateTimeOffset.UtcNow,deferred)){
-            if(row.Edit!=null)continue;
-            try{if(db.TrafficItem(row,directory,permit)!=null)planned.Add(row);}
+            // A verified linked submission is a foreground job, never an
+            // original edit. It still competes for the user's priority turn.
+            try{
+                if(db.CurrentRevisionMode(row)&&db.TrafficItem(row,directory,permit) is {} item&&
+                   (row.Edit==null||row.CanSubmitLinked&&permit.Includes(item)))planned.Add(row);
+            }
             catch(InvalidDataException){ /* The dispatcher reports failed preflight separately. */ }
         }
         return planned.ToArray();
@@ -151,7 +155,7 @@ public sealed partial class CreatorWorkspace {
         var deferred=trafficDeferred.Where(p=>p.Key.Owner==user.Uid&&p.Value>now).Select(p=>p.Key.Aid).ToHashSet();
         var rows=TrafficCandidates(db,user.Uid,directory,permit,now,deferred,parallel?.Primary);
         foreach(var (row,post) in rows){
-            if(!permit.PriorityTurn.Allows(row.Collection,row.Episode))continue;
+            if(!permit.PriorityTurn.Allows(row.Collection,row.Episode)||!db.CurrentRevisionMode(row))continue;
             // A side transfer can only stage an original edit. A linked new
             // submission must always go back through the main account queue.
             if(parallel!=null&&(!CanStageTrafficEdit(row)||parallel.TargetAid>0&&parallel.TargetAid!=row.Aid))continue;
@@ -174,13 +178,20 @@ public sealed partial class CreatorWorkspace {
             if(item==null)continue;
             if(parallel==null&&StageWhileWaiting(active,user,permit,directory,row))return false;
             if(row.CanSubmitLinked){
-                if(!permit.SynopsisReady(item.Collection,item.Episode,DateTimeOffset.UtcNow))continue;
+                if(!permit.Includes(item))continue;
                 guard();
                 queue.SelectRevision(item);
                 await inspection;
                 guard();
-                if(!permit.Includes(item)||media.Verified(item)!=row.Digest)
-                    throw new InvalidDataException("第二档修订的授权或成片发生变化，保留原稿。");
+                if(!ReferenceEquals(queue.Current,item)||!permit.PriorityTurn.Allows(item)){
+                    Handoff("排片顺序已变化，未领取原稿的关联投稿。");
+                    return false;
+                }
+                if(!permit.Includes(item)||media.Verified(item)!=row.Digest){
+                    trafficDeferred[(user.Uid,row.Aid)]=DateTimeOffset.UtcNow.AddMinutes(5);
+                    Handoff("第二档修订的授权或成片发生变化，保留原稿，5 分钟后复核本集。");
+                    return false;
+                }
                 return true;
             }
             NativeArchiveReadback detail;

@@ -28,6 +28,13 @@ public sealed partial class CreatorWorkspace {
     }
     internal static bool ExtendedPreparation(NativeReview row)=>row.Action is NativeReview.First or NativeReview.Second||row.Split!=null;
     internal static bool ExtendedPreparation(LocalQueueEntry task)=>task.Traffic!=null;
+    internal static bool PreferLocalRender(UploadPriorityOrder order,PriorityMode priority,LocalQueueEntry task,
+        NativeReview review,bool selected){
+        int local=order.Rank(task.Collection,task.Raw.Episode);
+        int edit=order.Rank(review.Collection,review.Episode);
+        return local<edit||local==edit&&!selected&&DispatchSettings.Rank(priority,task.Kind)<=
+            DispatchSettings.Rank(priority,review.Restricted?"流量受影响":"补档");
+    }
     internal static bool UploadingEpisode(CreatorQueueItem? uploading,long collection,int episode)=>
         uploading!=null&&uploading.Collection==collection.ToString(System.Globalization.CultureInfo.InvariantCulture)&&
         (uploading.Episode==episode||uploading.PartOrigins?.Any(p=>p.Episode==episode)==true);
@@ -118,7 +125,8 @@ public sealed partial class CreatorWorkspace {
         }
         Task<bool> ReserveFromWorker(RenderTarget target)=>Dispatcher.InvokeAsync<Task<bool>>(()=>Reserve(target)).Task.Unwrap();
         int episode=0,subject=0;
-        bool prepared=false,skippedInput=false;
+        bool prepared=false,skippedInput=false,skippedRender=false;
+        LocalQueueEntry? reservedLocal=null;
         try{
             await Task.Yield();
             if(!Current())return;
@@ -194,8 +202,7 @@ public sealed partial class CreatorWorkspace {
                 foreach(var row in read.ReviewCandidates(owner.Uid,allowed).OrderBy(x=>permit.PriorityTurn.Order.Rank(x.Collection,x.Episode)).ThenByDescending(Selected)){
                     if(LaneFor(row)!=work.Lane||!Available(row.Collection,row.Episode)||!permit.AllowsReview(row)||!read.CurrentRevisionMode(row)||
                        preserved.Contains(row.Aid))continue;
-                    if(task!=null&&!Selected(row)&&DispatchSettings.Rank(priority,task.Kind)<=
-                        DispatchSettings.Rank(priority,row.Restricted?"流量受影响":"补档"))break;
+                    if(task!=null&&PreferLocalRender(permit.PriorityTurn.Order,priority,task,row,Selected(row)))break;
                     token.ThrowIfCancellationRequested();
                     if(row.Restricted){
                         if(!Store.TrafficDirectoryMatches(row,directory,now)||!Store.AutomaticReview(row,directory))continue;
@@ -230,6 +237,7 @@ public sealed partial class CreatorWorkspace {
                 if(!Valid()||task==null)return null;
                 var localTarget=new RenderTarget(task.Collection,task.Raw.Episode,task.Raw.Path,task.Output);
                 if(!await ReserveFromWorker(localTarget))return null;
+                reservedLocal=task;
                 subject=task.Subject;
                 episode=task.Raw.Episode;
                 var encoder=read.ConfiguredEncoder()??throw new InvalidOperationException("请先配置 FFmpeg 和 ffprobe。");
@@ -325,11 +333,14 @@ public sealed partial class CreatorWorkspace {
         catch(Exception error)when(error is not OutOfMemoryException){
             if(!Current())return;
             skippedInput=work.Local is {} input&&permit.DeferLocalInput(input,error,DateTimeOffset.UtcNow);
-            if(skippedInput)renderReady=true;
+            skippedRender=!skippedInput&&reservedLocal!=null&&!token.IsCancellationRequested&&
+                permit.DeferPriorityPreparation(reservedLocal,error,DateTimeOffset.UtcNow);
+            if(skippedInput||skippedRender)renderReady=true;
             var issue=new CreatorFlowIssue("后台出片",subject,episode);
             try{using var report=new Store(RuntimePaths.Database);report.RecordCreatorIssue(issue,error,true);}catch(Exception){}
             reviewNote.Text=$"{issue.Where} · {issue.Explain(error)}"+(skippedInput?
-                "，此文件 2 分钟后再核对，其他素材继续。":"，保留待办，当前上传继续。");
+                "，此文件 2 分钟后再核对，其他素材继续。":skippedRender?
+                "，本集出片 2 分钟后再核对，其他稿件继续。":"，保留待办，当前上传继续。");
         }finally{
             renderSeats.Release(work.Lane);
             preparations.Remove(work);

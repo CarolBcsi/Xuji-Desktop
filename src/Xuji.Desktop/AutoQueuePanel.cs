@@ -41,6 +41,7 @@ public sealed partial class AutoQueuePanel : UserControl {
     internal NativeAutoSlot? Scope {
         get=>scope;
         set{
+            if(!ReferenceEquals(scope,value))ClearPriorityWaits();
             scope=value;
             if(value==null){PublishWorkflowSnapshot();return;}
             bool manual=manualSelection;
@@ -129,6 +130,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         internal bool Projected {get;init;}
         public string DisplayEpisode=>Episode>0?Episode.ToString():"待定";
         public string DisplayState=>Stage switch{
+            PriorityWaitStage=>Stage,
             SingleSplitStage or "目录未见" or "身份待核" or "目录待同步" or "仅自见" or "状态待核" or "转码中" or "处理中" or
             "已删除·保留保护" or "已删除·待复核" or "原稿受保护" or "原稿待复核" or "权利限制"=>Stage,
             "未提交，待复核"=>"提交前中断",
@@ -235,6 +237,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         };
     }
     bool queueEditBusy,applyingPriority;
+    string? planSummaryPrefix;
     ManualUploadQueueEntry[]? manualSnapshot;
     internal bool ConfigurationLocked {get;set;}
     internal void UpdateLiveControls(){
@@ -247,8 +250,10 @@ public sealed partial class AutoQueuePanel : UserControl {
     }
     void ResetLocal(){
         recheckSnapshot=null;
+        planSummaryPrefix=null;
         ClearChoices();
         NativePlan=null;plannedEdits=[];upcoming.Text=list.Text="";
+        ClearPriorityWaits();
         seriesQueue=new();
         Current=null;CurrentKind="";RankingFailed=false;RankingReadIssue="";
         title.Text=meta.Text=basis.Text=excluded.Text="";
@@ -517,6 +522,22 @@ public sealed partial class AutoQueuePanel : UserControl {
         episodeOrder.SelectionChanged+=async (_,_)=>{ShowPreferenceState();if(!applyingPriority&&(started||directory!=null))await Reload();};
     }
 
+    // Includes() may have screened out an episode before its short local
+    // hold elapsed. If that hold disappeared while ranking, do not dispatch
+    // a lower priority from the old snapshot. Rebuild, never infer eligibility.
+    internal static bool RetryCrossedDuringPick(NativeAutoSlot.InterruptedTransfer[] before,
+        UploadPriorityTurn turn,ManualUploadQueueEntry[] manual,DateTimeOffset now){
+        if(!turn.Order.Any)return false;
+        foreach(var wait in before){
+            if(wait.Cleared==null||wait.Until>now||wait.Original.Fresh is not {} proof)continue;
+            int rank=turn.Order.Rank(wait.Post.Collection,wait.Post.Episode);
+            if(rank>=turn.First||turn.Order.Targets[rank].Show!=proof.ShowId||
+               turn.Order.Targets[rank].Subject!=proof.Subject||manual.Any(x=>x.Removed&&
+               x.Collection==wait.Original.Collection&&x.Episode==wait.Post.Episode))continue;
+            return true;
+        }
+        return false;
+    }
     async Task Reload(CreatorQueueItem? requested=null){
         if(closed||requiresDirectory&&directory==null)return;
         if(requested!=null&&(Scope!=null||directory==null))return;
@@ -546,6 +567,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         try{
             var account=uid;
             var deferred=DeferredEdits?.Invoke(account)??new HashSet<long>();
+            var retryWindow=allowed?.InterruptedTransfers(account,DateTimeOffset.UtcNow)??[];
             var (plan,total,pick,report,posts,causes,editing,names,series,orderSnapshot,priorities)=await Task.Run(async ()=>{
                 if(!File.Exists(RuntimePaths.Database))throw new InvalidDataException("未找到当前追番权限，暂停排片。");
                 using var db=new Store(RuntimePaths.Database);
@@ -598,7 +620,7 @@ public sealed partial class AutoQueuePanel : UserControl {
                 var editing=batch!=null&&allowed is {Continuous:true}?
                     CreatorWorkspace.PlannedTrafficEdits(db,account,batch,allowed,deferred):[];
                 var splits=allowed is {Continuous:true}&&batch!=null?
-                    SeriesQueue.Build(db,account,allowed,ref result,source.Token,snapshot,manualOrder,requested==null&&!result.Choices.Any(row=>order.Rank(row)!=int.MaxValue)):new SeriesQueue();
+                    SeriesQueue.Build(db,account,allowed,ref result,source.Token,snapshot,manualOrder,requested==null,order):new SeriesQueue();
                 return (rebuilt,index,result,details,receipts,causes,editing,labels,splits,controls,order);
             });
             if(closed||source.IsCancellationRequested)return;
@@ -609,14 +631,23 @@ public sealed partial class AutoQueuePanel : UserControl {
                 // scan is validating files. Never drop it for the older scan.
                 workflowPosts=account>0?reviewDb.NativePosts(account):[];
                 ObserveReceiptDetails(reviewDb,account,reviewDb.NativeReviews(account).ToDictionary(r=>r.Aid));
+                if(allowed is {Continuous:true}&&requested==null)
+                    RefreshPriorityRechecks(reviewDb,allowed,priorities);
             }
             pick=WithoutStaleRevisions(pick,posts);
             manualSnapshot=orderSnapshot;
             uploadOrder=priorities;
             if(allowed is {Continuous:true}&&requested==null){
-                series.ApplyResume(allowed);
                 var turn=BuildTurn(allowed,priorities,pick.Choices,plan,editing);
+                if(ReferenceEquals(allowed,Scope)&&ReferenceEquals(batch,directory)&&account==uid&&
+                   RetryCrossedDuringPick(retryWindow,turn,orderSnapshot,DateTimeOffset.UtcNow)){
+                    // A new capture excludes the elapsed deadline. No timer,
+                    // submission, or repeated delay is created by this pass.
+                    await Reload();
+                    return;
+                }
                 allowed.PriorityTurn=turn;
+                series.ApplyResume(allowed,pick);
                 var executable=ForTurn(series.Executable(pick),turn);
                 var chosen=AvailableLane(ForegroundPick(series,executable,allowed),TransmittingEdit?.Invoke());
                 allowed.PreparedSeries.Retain(series.Ordered(pick.Choices.Where(turn.Allows)));
@@ -631,10 +662,11 @@ public sealed partial class AutoQueuePanel : UserControl {
             // this run's counter. Show it even while the next row is selected.
             var accepted=workflowPosts.Count(p=>p.Stage=="已受理"&&p.Aid>0&&!workflowOnlineStates.ContainsKey(p.Aid)&&
                 !workflowMissing.ContainsKey(p.Aid)&&!workflowDirectoryIssues.ContainsKey(p));
-            summary.Text=batch==null?"请在投稿工作台同步账号，按当前名单和下载目录重建队列。":
+            planSummaryPrefix=batch==null?null:
                 (accepted>0?$"已受理待回查 {accepted} 条  ·  ":"")+
                 $"按 {batch.Captured.ToLocalTime():HH:mm} 账号目录重排  ·  本地 {plan.Files} 集  ·  已有或在途 {plan.Occupied} 集\n"+
-                $"待出片 {plan.Pending.Length} 集  ·  需复核 {plan.Held} 集  ·  计划项目 {visiblePlanRows.Length} 集  ·  可投 {pick.Eligible} 集";
+                $"待出片 {plan.Pending.Length} 集  ·  需复核 {plan.Held} 集";
+            summary.Text=planSummaryPrefix??"请在投稿工作台同步账号，按当前名单和下载目录重建队列。";
             if(NextLocal is {} local){
                 upcoming.Text="下一个本地任务  ·  "+local.Detail;
                 PrepareLocal.Visibility=Visibility.Visible;
@@ -1338,6 +1370,11 @@ public sealed partial class AutoQueuePanel : UserControl {
             LocalFileCount=items.Count(x=>x.SourceFileName.Length>0||x.OutputFileName.Length>0),
             OccupiedCount=NativePlan.Occupied,NativeHeldCount=NativePlan.Held,Groups=groups,Items=items
         };
+        // The dispatchable count can change without a new disk scan, for
+        // instance when a priority is cancelled or an upload is claimed.
+        // Never overwrite a newer receipt or a manual-selection message.
+        if(currentDirectory&&planSummaryPrefix is {} prefix&&summary.Text.StartsWith(prefix,StringComparison.Ordinal))
+            summary.Text=prefix+$"  ·  计划项目 {snapshot.TotalCount} 项  ·  当前可领 {snapshot.ExecutableCount} 项";
         Volatile.Write(ref workflowSnapshot,directory!=null&&!currentDirectory?AwaitDirectory(snapshot):snapshot);
     }
     internal void SetLocalActivity(LocalQueueEntry task,string state,string stage,string reason=""){
@@ -1469,19 +1506,23 @@ public sealed partial class AutoQueuePanel : UserControl {
     void ApplyQueueEdit(IReadOnlySet<(string Collection,int Episode)>? pinned=null){
         seriesQueue.ManualOrderChanged();
         if(workflowPick is not {} old)return;
-        if(uploadOrder.Any)SortPendingPriority();
+        if(uploadOrder.Any||pinned!=null)SortPendingPriority(pinned);
         var pending=visibleQueueRows.Select(x=>x.Item).ToArray();
         var turn=UploadPriorityTurn.None;
         if(Scope is {Continuous:true} permit){
             turn=BuildTurn(permit,uploadOrder,pending,NativePlan,plannedEdits);
             permit.PriorityTurn=turn;
         }
+        var now=DateTimeOffset.UtcNow;
         bool Free(CreatorQueueItem item)=>turn.Allows(item)&&!seriesQueue.Waiting(item)&&!IsCurrentTask(item)&&
+            (Scope is not {Continuous:true} scope||DispatchReady(scope,item,now))&&
             pinned?.Contains((item.Collection,item.Episode))!=true;
-        var next=claimedItem??(manualSelection&&Current!=null&&pending.Contains(Current)&&Free(Current)?Current:pending.FirstOrDefault(Free));
+        var available=pending.Where(Free).ToArray();
+        var next=claimedItem??(manualSelection&&Current!=null&&available.Contains(Current)?Current:
+            Scope is {Continuous:true}?LaneHead(seriesQueue,available,turn):available.FirstOrDefault());
         var kind=next==null?"":next.Revision!=null?"补档":old.KindsByIndex.GetValueOrDefault(next.Index,"新增");
         var pick=old with{Choices=pending,ParkedChoices=visibleParkedRows.Select(x=>x.Item).ToArray(),
-            Eligible=pending.Count(i=>!seriesQueue.Waiting(i)),Next=next,Kind=kind};
+            Eligible=available.Length,Next=next,Kind=kind};
         pick=WithOrderReasons(pick,pending,pick.ParkedChoices,false);
         workflowPick=pick;
         RefreshPlanRows();
@@ -1492,7 +1533,8 @@ public sealed partial class AutoQueuePanel : UserControl {
         manualSelection=manual;
         ShowChoices(pick,manual);
         title.Text=choices.Visibility==Visibility.Visible?"":next?.Title??"";
-        basis.Text=next==null?"当前没有待投项目。":pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
+        basis.Text=next==null?turn.Active?PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt):"当前没有待投项目。":
+            pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
         if(ReferenceEquals(Current,next))return;
         Current=next;
         CurrentKind=kind;

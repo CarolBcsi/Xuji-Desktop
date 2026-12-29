@@ -58,6 +58,20 @@ internal sealed partial class NativeAutoSlot {
     readonly System.Collections.Concurrent.ConcurrentDictionary<(long Collection,int Subject,int Season,LocalEpisodeFile Raw),DateTimeOffset> inputHolds=new();
     internal bool LocalInputReady(LocalQueueEntry task,DateTimeOffset now)=>
         !inputHolds.TryGetValue((task.Collection,task.Subject,task.Season,task.Raw),out var until)||until<=now;
+    // Failure to prepare a priority render (for example a missing ending)
+    // must not turn its raw input into a bad source or hold a ready upload.
+    // A different file, output or historical decision is a separate task.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<LocalQueueEntry,DateTimeOffset> priorityRenderHolds=new();
+    internal bool PriorityPreparationReady(LocalQueueEntry task,DateTimeOffset now)=>
+        !priorityRenderHolds.TryGetValue(task,out var until)||until<=now;
+    internal bool DeferPriorityPreparation(LocalQueueEntry task,Exception error,DateTimeOffset now){
+        if(!Continuous||!ValidAt(now)||!CoversFresh(task)||
+           PriorityTurn.Order.Rank(task.Collection,task.Raw.Episode)==int.MaxValue||
+           error is not (IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException))return false;
+        foreach(var prior in priorityRenderHolds)
+            if(prior.Value<=now)priorityRenderHolds.TryRemove(prior);
+        return priorityRenderHolds.TryAdd(task,now.AddMinutes(2));
+    }
     internal bool DeferLocalInput(LocalQueueEntry task,Exception error,DateTimeOffset now){
         if(!Continuous||!ValidAt(now)||!CoversFresh(task))return false;
         if(error is not LocalProgrammeException&&
@@ -96,9 +110,46 @@ internal sealed partial class NativeAutoSlot {
         episodeHolds.AddOrUpdate((collection,episode),until,(_,prior)=>prior>until?prior:until);
         ClearExpiredEpisodes(DateTimeOffset.UtcNow);
     }
+    // Temporary scheduling evidence only. Neither an episode timer nor an
+    // old multipart ticket says why the latest transfer ended. Retain the
+    // exact unsent reservation within this grant, never across restarts.
+    internal sealed record InterruptedTransfer(NativePost Post,CreatorQueueItem Original,Guid? Token,
+        DateTimeOffset Until,DateTimeOffset? Cleared=null);
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(long Collection,int Episode),InterruptedTransfer>
+        interruptedTransfers=new();
+    internal void RememberInterruptedTransfer(NativePost? post,CreatorQueueItem item,DateTimeOffset until){
+        var now=DateTimeOffset.UtcNow;
+        if(!Continuous||!ValidAt(now)||post is not {Stage:"未提交，待复核",Aid:0,Bvid:"",Episode:>0}||
+           post.Uid!=uid||post.Updated==default||post.Updated>now||until<=now||until>now.AddMinutes(5)||
+           post.Collection.ToString(CultureInfo.InvariantCulture)!=item.Collection||post.Episode!=item.Episode||
+           !CoversEpisode(post.Collection,post.Episode)||item.Revision!=null||item.Title!=post.Title||
+           item.PartOrigins is not (null or [_])||NativePartUpload.ReceiptDigest(item)!=post.Sha256)return;
+        var source=item.PartOrigins is [var origin]?origin:item;
+        if(source.Episode!=post.Episode||source.Collection!=item.Collection||source.Title!=post.Title||
+           source.Fresh is not {} proof||!proof.Matches(source)||proof.Digest.Length!=64)return;
+        var wait=new InterruptedTransfer(post,source,item.PreparedSeriesToken,until);
+        interruptedTransfers.AddOrUpdate((post.Collection,post.Episode),wait,
+            (_,prior)=>prior.Post.Updated>=post.Updated?prior:wait);
+    }
+    internal void ClearedInterruptedTransfers(List<NativePost> released,DateTimeOffset captured){
+        foreach(var post in released){
+            var key=(post.Collection,post.Episode);
+            if(interruptedTransfers.TryGetValue(key,out var wait)&&wait.Post==post&&captured>post.Updated)
+                interruptedTransfers.TryUpdate(key,wait with{Cleared=captured},wait);
+        }
+    }
+    internal InterruptedTransfer[] InterruptedTransfers(long user,DateTimeOffset now){
+        if(user!=uid||!Continuous||!ValidAt(now))return [];
+        return interruptedTransfers.Values.Where(x=>x.Until>now&&x.Post.Updated<=now&&
+            CoversEpisode(x.Post.Collection,x.Post.Episode)&&
+            !pendingSubmissions.ContainsKey((x.Original.Collection,x.Post.Episode))&&
+            episodeHolds.TryGetValue((x.Original.Collection,x.Post.Episode),out var until)&&until==x.Until).ToArray();
+    }
     internal void ClearExpiredEpisodes(DateTimeOffset now){
         foreach(var hold in episodeHolds)
             if(hold.Value<=now)episodeHolds.TryRemove(hold);
+        foreach(var wait in interruptedTransfers)
+            if(wait.Value.Until<=now)interruptedTransfers.TryRemove(wait);
     }
     // A resumed, missing episode keeps the same queue slot. Only the verified
     // first P identifies the upload itself; the unsplit item stays its origin.
@@ -185,6 +236,11 @@ internal sealed partial class NativeAutoSlot {
         Interlocked.CompareExchange(ref editUnavailable,null,item);
         return true;
     }
+    // An elapsed, receipt-bound refusal is due for directory verification.
+    // Never add another generic delay merely because its callback was late.
+    internal static DateTimeOffset? RefusalRecheck(Store db,NativePost? post)=>
+        post is {Stage:"未提交，待复核",Aid:0,Bvid:""}&&
+        db.ReceiptPartRefusalUntil(post) is {} due&&due>post.Updated?due:null;
     internal bool TryDeferReserved(Store db,long user,CreatorQueueItem item,DateTimeOffset now){
         var held=Volatile.Read(ref claiming);
         if(!Continuous||held==null||!(ReferenceEquals(item,held)||
@@ -193,11 +249,14 @@ internal sealed partial class NativeAutoSlot {
            NativePartUpload.ReceiptDigest(held) is not {Length:64} digest)return false;
         var saved=db.NativePosts(user).SingleOrDefault(p=>p.Collection==id&&p.Episode==held.Episode);
         if(saved is not {Stage:"提交待核" or "未提交，待复核",Aid:0,Bvid:""}||
-           saved.Title!=held.Title||saved.Sha256!=digest||saved.Updated==default||
-           !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held))return false;
+           saved.Title!=held.Title||saved.Sha256!=digest||saved.Updated==default)return false;
+        // A delayed callback must not restart the 406 wait. Only a refusal
+        // bound to this exact interrupted attempt can supply its deadline.
+        var until=RefusalRecheck(db,saved)??now.AddMinutes(10);
+        if(!ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,held),held))return false;
         Interlocked.CompareExchange(ref editUnavailable,null,item);
         if(saved.Stage=="提交待核")HoldPendingSubmission(db,held.Collection,saved);
-        else HoldEpisode(held.Collection,held.Episode,now.AddMinutes(10));
+        else if(until>now)HoldEpisode(held.Collection,held.Episode,until);
         return true;
     }
     // An unambiguous pre-submit interruption may release this in-memory turn.
@@ -217,6 +276,9 @@ internal sealed partial class NativeAutoSlot {
            saved.Collection!=failure.Collection||saved.Episode!=item.Episode||saved.Title!=item.Title||
            saved.Sha256!=failure.Digest||!db.NativePosts(user).Contains(saved)||
            !ReferenceEquals(Interlocked.CompareExchange(ref claiming,null,item),item))throw Changed();
+        if(failure.RequiresDirectoryRefresh)RememberInterruptedTransfer(saved,item,now.AddMinutes(2));
+        else if(failure.InnerException is NativeTransferException{MediaSessionInterrupted:true})
+            RememberInterruptedTransfer(saved,item,now.AddMinutes(5));
     }
     // Short-lived metadata failures are scoped to this run and this subject.
     // Keep the grant itself unchanged so unrelated ready episodes can proceed.

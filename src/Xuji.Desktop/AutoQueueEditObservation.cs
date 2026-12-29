@@ -17,7 +17,8 @@ public sealed partial class AutoQueuePanel {
            !grant.HasCollection(row.Collection))return null;
         var number=0;
         foreach(var candidate in plannedEdits){
-            if(edits.ContainsKey(candidate.Aid))continue;
+            if(candidate.Edit!=null||edits.ContainsKey(candidate.Aid)||
+               !grant.PriorityTurn.Allows(candidate.Collection,candidate.Episode))continue;
             number++;
             if(candidate==row)return number;
         }
@@ -116,6 +117,7 @@ public sealed partial class AutoQueuePanel {
         // The visible upload order remains pinned during a claim. In the
         // plan and the monitor, only unclaimed work gets an executable number.
         // Keep this overlay reversible when the local task or claim ends.
+        var now=DateTimeOffset.UtcNow;
         foreach(var original in visiblePlanRows){
             var key=(original.Collection,original.Episode);
             if(!rows.TryGetValue(key,out var result))continue;
@@ -127,6 +129,12 @@ public sealed partial class AutoQueuePanel {
                         BlockingReason="已领取，等待传输状态。"};
                 rows[key]=result=result with{ExecutionSequence=null,RemovedSequence=null,ControlKey=null,Enabled=false};
             }
+            if(Scope is {Continuous:true} permit&&
+               result is {Active:false,State:CreatorQueueWorkflowStates.Ready,ExecutionSequence:>0,RemovedSequence:null})
+                rows[key]=result=DispatchReady(permit,original.Item,now)?
+                    ProjectPriorityWait(result,permit.PriorityTurn,PriorityRecheckAt,PriorityLocalRetryAt):
+                    result with{ExecutionSequence=null,State=CreatorQueueWorkflowStates.Blocked,Stage="本集暂缓",
+                        BlockingReason="当前集仍在等待复核，核验后重新排片。",ControlKey=null,Enabled=false};
             if(result.Active||original.Active!=result.Active||original.Sequence!=result.ExecutionSequence||
                 original.RemovedSequence!=result.RemovedSequence||original.HasReceipt!=result.HasReceipt||
                 result.HasReceipt&&(original.Stage!=result.Stage||original.Title!=result.Title||original.Reason!=result.BlockingReason))

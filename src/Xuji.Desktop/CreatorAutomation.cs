@@ -85,16 +85,35 @@ public sealed partial class CreatorWorkspace {
     string autoState="idle";
     bool controlling;
     internal static DateTimeOffset? NextReadDeadline(DateTimeOffset? receipt,DateTimeOffset? retry,
-        DateTimeOffset? batch,DateTimeOffset? snapshot,DateTimeOffset? part=null){
+        DateTimeOffset? batch,DateTimeOffset? snapshot,DateTimeOffset? part=null,DateTimeOffset? priority=null,DateTimeOffset? localRetry=null){
         // An interrupted read owns the retry deadline. Deletion checks may
         // wake an idle workflow, never shorten a directory/network backoff.
         if(retry!=null)return receipt>retry?receipt:retry;
         if(batch!=null&&(receipt==null||batch<receipt))receipt=batch;
         if(snapshot!=null&&(receipt==null||snapshot<receipt))receipt=snapshot;
         if(part!=null&&(receipt==null||part<receipt))receipt=part;
+        if(priority!=null&&(receipt==null||priority<receipt))receipt=priority;
+        if(localRetry!=null&&(receipt==null||localRetry<receipt))receipt=localRetry;
         return receipt;
     }
-    DateTimeOffset? NextReadAt=>NextReadDeadline(nextAfterReceipt,ReadBarrier,nextRemovalBatch,nextRemovalSnapshot,nextPartSnapshot);
+    DateTimeOffset? PriorityRecheck=>slot is {Continuous:true} grant&&ReferenceEquals(queue.Scope,grant)
+        &&grant.PriorityTurn.Active?queue.PriorityRecheckAt:null;
+    DateTimeOffset? PriorityLocalRetry=>slot is {Continuous:true} grant&&ReferenceEquals(queue.Scope,grant)
+        &&grant.PriorityTurn.Active?queue.PriorityLocalRetryAt:null;
+    DateTimeOffset? NextReadAt=>NextReadDeadline(nextAfterReceipt,ReadBarrier,nextRemovalBatch,nextRemovalSnapshot,
+        nextPartSnapshot,PriorityRecheck,PriorityLocalRetry);
+    internal static string PriorityRecheckLabel(DateTimeOffset due,DateTimeOffset now)=>due>now
+        ?$"优先稿件暂未提交 · 平台预上传返回 406 · {due.ToLocalTime():MM-dd HH:mm:ss} 后核对原稿和断点，保留上传顺序。"
+        :"优先稿件已到复核时间，正在核对账号目录和断点，确认未提交后再接续。";
+    // Wake the dispatcher after a confirmed pre-submit refusal. It alone can
+    // refresh the directory and bring the current priority turn up to date.
+    void ScheduleUnsubmittedCheck(NativeAutoSlot grant,NativePost? post,DateTimeOffset due){
+        if(grant!=slot||!grant.Continuous||post is not {Stage:"未提交，待复核",Aid:0,Bvid:""}||
+           due<=post.Updated||post.Uid!=client?.Account?.Uid)return;
+        if(nextPartSnapshot==null||due<nextPartSnapshot)nextPartSnapshot=due;
+        if(grant.PriorityTurn.Order.Rank(post.Collection,post.Episode)==int.MaxValue)return;
+        fullReadRequired=renderReady=true;
+    }
     void ScheduleDirectoryRetry(DateTimeOffset due){
         if(!localScan.IsEnabled)return;
         if(retryRankingAt!=null&&NextReadAt is {} barrier&&barrier>due)due=barrier;
@@ -323,7 +342,8 @@ public sealed partial class CreatorWorkspace {
                 var data=active.Directory;
                 var age=data==null?TimeSpan.MaxValue:DateTimeOffset.UtcNow-data.Captured;
                 queue.Scope=expected;
-                if(publish&&expected is {Continuous:true}&&(nextRemovalSnapshot<=DateTimeOffset.UtcNow||nextPartSnapshot<=DateTimeOffset.UtcNow))
+                if(publish&&expected is {Continuous:true}&&(nextRemovalSnapshot<=DateTimeOffset.UtcNow||nextPartSnapshot<=DateTimeOffset.UtcNow||
+                   PriorityRecheck<=DateTimeOffset.UtcNow))
                     fullReadRequired=true;
                 // The complete snapshot has a bounded lifetime. Normal handoffs
                 // consume only focused reads and never reset its age.
@@ -530,6 +550,14 @@ public sealed partial class CreatorWorkspace {
                         if(nextAfterReceipt==null||nextAfterReceipt>due)nextAfterReceipt=due;
                         return;
                     }
+                    if(PriorityLocalRetry is {} localRetry&&!(PriorityRecheck<=localRetry)){
+                        status.Text=automaticHint.Text=flowHint.Text=$"优先稿件传输中断 · {localRetry.ToLocalTime():HH:mm:ss} 后重新排片，已合并的分段将逐项核实。";
+                        return;
+                    }
+                    if(PriorityRecheck is {} recheck){
+                        status.Text=automaticHint.Text=flowHint.Text=PriorityRecheckLabel(recheck,DateTimeOffset.UtcNow);
+                        return;
+                    }
                     automaticHint.Text=$"正在等待可投成片 · {ScopeLabel(permit)} · 已受理 {permit.Accepted} 条 · 每 2 分钟核对本机队列。";
                     status.Text="暂无匹配的已核验成片，继续等待。";return;
                 }
@@ -617,17 +645,18 @@ public sealed partial class CreatorWorkspace {
                 catch(PreSubmitInterruption failure)when(!ct.IsCancellationRequested&&permit==slot&&
                     client?.Account==account&&account.Uid==failure.Uid&&!CreatorProfile.Paused){
                     using var deferred=new Store(RuntimePaths.Database);
-                    permit.DeferTransfer(deferred,account.Uid,candidate,failure,DateTimeOffset.UtcNow);
+                    var interruptedAt=DateTimeOffset.UtcNow;
+                    permit.DeferTransfer(deferred,account.Uid,candidate,failure,interruptedAt);
                     step=new(failure.RequiresDirectoryRefresh?"提交前目录有变动":"投稿前传输中断",failure.Subject,candidate.Episode);
                     RecordIssue(failure.InnerException!,true);
-                    if(HoldInterruptedMedia(permit,candidate,failure,DateTimeOffset.UtcNow)){
+                    if(HoldInterruptedMedia(permit,candidate,failure,interruptedAt)){
                         fullReadRequired=true;
                         Handoff($"{candidate.Title} · 本集传输中断，尚未提交。先复核目录并接续其他集，5 分钟后再核对本集。");
                         return;
                     }
                     if(failure.RequiresDirectoryRefresh){
                         fullReadRequired=true;
-                        permit.HoldEpisode(candidate.Collection,candidate.Episode,DateTimeOffset.UtcNow.AddMinutes(2));
+                        permit.HoldEpisode(candidate.Collection,candidate.Episode,interruptedAt.AddMinutes(2));
                     }
                     autoState="waiting";
                     deferredTransferEpisode=candidate.Episode;
@@ -678,6 +707,11 @@ public sealed partial class CreatorWorkspace {
                     if(preupload)preuploadUntil=deferred.HoldPreupload(account.Uid,DateTimeOffset.UtcNow,((NativeTransferException)ex).RetryAfter);
                     bool episodeValidation=ex is InvalidDataException validation&&IsEpisodeScopedPublishValidation(validation);
                     if(permit.TryDeferReserved(deferred,account.Uid,candidate,DateTimeOffset.UtcNow)){
+                        if(preupload&&long.TryParse(candidate.Collection,out var collection)){
+                            var interruptedPost=deferred.NativePosts(account.Uid).SingleOrDefault(p=>p.Collection==collection&&p.Episode==candidate.Episode);
+                            if(interruptedPost!=null&&deferred.ReceiptPartRefusalUntil(interruptedPost) is {} retryAt)
+                                ScheduleUnsubmittedCheck(permit,interruptedPost,retryAt);
+                        }
                         bool limited=NativeCreator.SingleArchiveLimit(ex);
                         step=new(preupload?"预上传被拒，未提交":limited?"单稿次数达上限，保留占位":"保留占位，核对平台回执",candidate.Fresh?.Subject??0,candidate.Episode);
                         RecordIssue(ex,true);

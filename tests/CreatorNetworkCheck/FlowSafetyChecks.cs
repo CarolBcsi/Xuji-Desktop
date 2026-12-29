@@ -41,6 +41,14 @@ static partial class Program {
             CreatorWorkspace.NextReadDeadline(clock.AddMinutes(3),clock.AddMinutes(5),clock,clock)==clock.AddMinutes(5)&&
             CreatorWorkspace.NextReadDeadline(clock.AddMinutes(5),clock.AddMinutes(3),clock,clock)==clock.AddMinutes(5),
             "原稿删除分批续查、完整目录复查独立唤醒，不提前绕过网络与回执退避");
+        Check(CreatorWorkspace.NextReadDeadline(clock.AddMinutes(8),null,null,null,clock.AddMinutes(4),clock)==clock&&
+            CreatorWorkspace.NextReadDeadline(null,null,clock,null,null,clock.AddMinutes(4))==clock&&
+            CreatorWorkspace.NextReadDeadline(null,clock.AddMinutes(5),null,null,null,clock)==clock.AddMinutes(5)&&
+            CreatorWorkspace.NextReadDeadline(null,null,null,null,null,clock.AddMinutes(1),clock)==clock&&
+            CreatorWorkspace.NextReadDeadline(null,clock.AddMinutes(2),null,null,null,null,clock)==clock.AddMinutes(2)&&
+            CreatorWorkspace.PriorityRecheckLabel(clock,clock).Contains("确认未提交")&&
+            CreatorWorkspace.PriorityRecheckLabel(clock.AddMinutes(1),clock).Contains("保留上传顺序"),
+            "优先稿 406 到时核对完整目录，保留更早检查与已有平台等待");
         Check(NativeCreator.RetryMembershipItem(new InvalidDataException("单稿详情 404"))&&
             !NativeCreator.RetryMembershipItem(NativeCreator.AutomationPause("账号范围变化")),
             "单稿详情缺失只延后该稿，账号或授权范围变化仍暂停");

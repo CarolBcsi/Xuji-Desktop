@@ -60,7 +60,7 @@ partial class Program {
                 if(ready()){Check(true,label);return;}
                 Thread.Sleep(12);
             }while(timer.Elapsed<TimeSpan.FromSeconds(10));
-            throw new Exception($"{label} · {action.Content} / {note.Text} / {current.Text} / {grid.Items.Count} 集");
+            throw new Exception($"{label} · {action.Content} / {note.Text} / {current.Text} / {grid.Items.Count} 集 / 账号 {Field<long>("account")} / 选集 {(grid.SelectedItem as LiveEpisodeLine)?.Episode}");
         }
         void Click(Button button){
             if(!button.IsVisible||!button.IsEnabled)throw new Exception("按钮不可操作 "+button.Content);
@@ -97,33 +97,43 @@ partial class Program {
         // or a blocker for a show tracked for downloads only.
         const long account=77301;
         var directory=new CreatorDirectory(DateTimeOffset.UtcNow,[],[],1);
-        live.SetAccount(account,directory);
-        Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:1,Review:true}&&Ready("优先下载此集"),
-            "仅下载且未绑定投稿合集，登录后保留合集提示和单集优先入口");
-        Click(action);
-        Wait(()=>Ready("取消优先")&&store.GetWatchPriority()?.Matches(first,aId,1,1)==true,
-            "未绑定合集的纯下载作品仍按准确的作品、季、集保存优先");
-        Click(action);
-        Wait(()=>Ready("优先下载此集")&&store.GetWatchPriority()==null,"登录后仍能取消本集优先");
-        var observed=new DirectoryVideo(67501,"BV0000067501",$"『{a}』第1话【繁中字幕】",0,"");
-        live.SetAccount(account,directory with{Videos=[observed]});
-        Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:1}&&!action.IsEnabled&&note.Text.Contains("待核对"),
-            "未绑定合集也不能越过同名同集的在投稿件");
-        grid.SelectedIndex=1;
-        Wait(()=>Ready("优先下载此集"),"其他集的同名稿件不阻断本集");
-        live.SetAccount(account,directory with{Videos=[observed with{Title=$"『{b}』第2话【简中字幕】"}]});
-        Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:2}&&Ready("优先下载此集"),
-            "同集号但不同作品的稿件不影响优先下载");
-        store.NativePosts(account);
-        using(var testDb=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+RuntimePaths.Database)){
-            testDb.Open();
-            try{
-                Sql(testDb,"INSERT INTO native_posts VALUES(77301,6702,2,'『雨夜邮局』第2话【简中字幕】','priority-hold',0,'','提交待核','2026-12-01T00:00:00Z')");
-                Click(action);
-                Wait(()=>!action.IsEnabled&&note.Text.Contains("提交记录")&&store.GetWatchPriority()==null,
-                    "按钮显示后出现的旧合集同集回执亦须阻断，不根据未绑定状态重投或认领");
-            }finally{Sql(testDb,"DELETE FROM native_posts WHERE uid=77301 AND digest='priority-hold'");}
-        }
+        // Only this panel is given the synthetic account. A normal tick from the
+        // signed-out host would log it out and change the selected episode.
+        var hostTimer=(DispatcherTimer)typeof(MainWindow).GetField("timer",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(w)!;
+        var ticking=hostTimer.IsEnabled;
+        hostTimer.Stop();
+        try{
+            live.SetAccount(account,directory);
+            Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:1,Review:true}&&Ready("优先下载此集"),
+                "仅下载且未绑定投稿合集，登录后保留合集提示和单集优先入口");
+            Click(action);
+            Wait(()=>Ready("取消优先")&&store.GetWatchPriority()?.Matches(first,aId,1,1)==true,
+                "未绑定合集的纯下载作品仍按准确的作品、季、集保存优先");
+            Click(action);
+            Wait(()=>Ready("优先下载此集")&&store.GetWatchPriority()==null,"登录后仍能取消本集优先");
+            var observed=new DirectoryVideo(67501,"BV0000067501",$"『{a}』第1话【繁中字幕】",0,"");
+            live.SetAccount(account,directory with{Videos=[observed]});
+            Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:1}&&!action.IsEnabled&&note.Text.Contains("待核对"),
+                "未绑定合集也不能越过同名同集的在投稿件");
+            grid.SelectedIndex=1;
+            Wait(()=>Ready("优先下载此集"),"其他集的同名稿件不阻断本集");
+            live.SetAccount(account,directory with{Videos=[observed with{Title=$"『{b}』第2话【简中字幕】"}]});
+            Wait(()=>grid.SelectedItem is LiveEpisodeLine{Episode:2}&&Ready("优先下载此集"),
+                "同集号但不同作品的稿件不影响优先下载");
+            store.NativePosts(account);
+            using(var testDb=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+RuntimePaths.Database)){
+                testDb.Open();
+                try{
+                    Sql(testDb,"INSERT INTO native_posts VALUES(77301,6702,2,'『雨夜邮局』第2话【简中字幕】','priority-hold',0,'','提交待核','2026-12-01T00:00:00Z')");
+                    var pending=store.CheckWatchPriority(first,aId,1,2);
+                    Check(!pending.CanRequest&&pending.Reason.Contains("提交记录")&&Field<long>("account")==account&&
+                        grid.SelectedItem is LiveEpisodeLine{Episode:2},"点击前确认第 2 集的旧回执已在本地生效，账号和选集保持不变");
+                    Click(action);
+                    Wait(()=>!action.IsEnabled&&note.Text.Contains("提交记录")&&store.GetWatchPriority()==null,
+                        "按钮显示后出现的旧合集同集回执亦须阻断，不根据未绑定状态重投或认领");
+                }finally{Sql(testDb,"DELETE FROM native_posts WHERE uid=77301 AND digest='priority-hold'");}
+            }
+        }finally{if(ticking)hostTimer.Start();}
         live.SetAccount(0,null);
         Wait(()=>grid.Items.Count==3&&Ready("优先下载此集"),"退出登录后纯下载行也可正常选择");
         var originalRows=grid.ItemsSource;

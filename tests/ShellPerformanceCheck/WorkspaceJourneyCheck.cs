@@ -63,6 +63,7 @@ partial class Program {
         foreach(var (query,key) in new[]{
             ("马赛克","Review"),("停投","Holds"),("分Ｐ","Parts"),("分批上传","Parts"),
             ("缺原片","Progress"),("选源","Progress"),("优先下载","Progress"),("取消优先","Progress"),
+            ("取消优先下载","Progress"),("取消优先上传","Plan"),("取消上传优先","Plan"),("整部优先","Plan"),
             ("断点","PartReceipts"),("分 P 进度","PartReceipts"),("分 P 明细","PartReceipts"),("合并待核","PartReceipts"),("分 P 上传","Parts"),("原稿保护","Protected"),("删除后修订","RemovedRevision"),
             ("片尾","Tails"),("上传顺序","Plan"),("封面设置","Presets"),("合集封面","CollectionCovers"),("字幕标注","CaptionLabels"),("简繁不一致","CaptionLabels"),("广告","Inspect"),
             ("受限站点","Sources"),("缓存","Space"),("搜番","Add"),("本机回执","Receipts"),
@@ -73,6 +74,8 @@ partial class Program {
             Search(query);
             Check(results.Children.OfType<Button>().FirstOrDefault()?.Name=="Direct_"+key,"首个直达匹配 "+query);
         }
+        Search("取消优先");
+        Check(results.Children.OfType<Button>().Any(b=>b.Name=="Direct_Plan"),"通用取消优先同时列出上传顺序入口");
         Check(ReferenceEquals(originalCreator,holder.Content)&&ReferenceEquals(originalSource,sourceHost.Content),
             "搜索只展示入口，未实例化业务页面");
         PressKey(Key.Escape);

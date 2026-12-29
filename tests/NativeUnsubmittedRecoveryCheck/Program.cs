@@ -37,6 +37,7 @@ static NativePost Multi(Store db,int head,bool split=false){
     return post;
 }
 try{
+    await BoundPrefixChecks.Run(Path.Combine(root,"bound-prefix.db"),Check);
     await DeletedReceiptChecks.Run(Path.Combine(root,"removed.db"),Check);
     NativePost first;
     using(var seed=new Store(path)){

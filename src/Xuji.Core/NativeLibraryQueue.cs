@@ -30,7 +30,8 @@ internal sealed record NativeQueuePlan(CreatorAutoSnapshot Snapshot,LocalQueueEn
         var now=DateTimeOffset.UtcNow;
         if(permit!=null&&!permit.ValidAt(now))return [];
         var eligible=Pending.Where(x=>permit==null||permit.IncludesLocal&&permit.OriginReady(x.Subject,now)&&
-            permit.LocalInputReady(x,now)&&permit.EpisodeReady(x.Collection.ToString(CultureInfo.InvariantCulture),x.Raw.Episode,now)&&
+            permit.LocalInputReady(x,now)&&permit.PriorityPreparationReady(x,now)&&
+            permit.EpisodeReady(x.Collection.ToString(CultureInfo.InvariantCulture),x.Raw.Episode,now)&&
             permit.SynopsisReady(x.Collection.ToString(CultureInfo.InvariantCulture),x.Raw.Episode,now)&&permit.CoversFresh(x));
         var order=permit?.PriorityTurn.Order;
         return eligible.OrderBy(x=>order?.Rank(x.Collection,x.Raw.Episode)??int.MaxValue)

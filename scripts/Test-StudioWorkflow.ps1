@@ -67,6 +67,7 @@ $extended=@(
     'MediaDurationCheck'
     'RepairPlanUiCheck'
     'ReviewCacheCheck'
+    'StorageSummaryCheck'
     'StoreReadIndexCheck'
     'TrackingCleanupCheck'
     'QualityCacheCheck'

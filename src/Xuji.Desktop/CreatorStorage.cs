@@ -74,109 +74,80 @@ public sealed partial class CreatorWorkspace {
         }
     }
 
-    static long MeasureFolder(string path,CancellationToken token,string? skip=null){
-        if(!Directory.Exists(path))return 0;
-        MediaEngine.RejectLinks(path);
-        long total=0;
-        var options=new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint};
-        foreach(var info in new DirectoryInfo(path).EnumerateFileSystemInfos("*",options)){
-            token.ThrowIfCancellationRequested();
-            if(string.Equals(info.FullName,skip,StringComparison.OrdinalIgnoreCase))continue;
-            try{total+=info is FileInfo file?file.Length:MeasureFolder(info.FullName,token);}
-            catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or InvalidDataException){}
-        }
-        return total;
-    }
-    static (long Ordinary,long Revisions,long Approved) OutputSizes(string output,string work,CancellationToken token){
-        if(!Directory.Exists(output))return default;
-        MediaEngine.RejectLinks(output);
-        long regular=0,staged=0,saved=0;
-        var opts=new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint};
-        foreach(var show in new DirectoryInfo(output).EnumerateFileSystemInfos("*",opts)){
-            token.ThrowIfCancellationRequested();
-            if(show.FullName.Equals(work,StringComparison.OrdinalIgnoreCase))continue;
-            try{
-                if(show is FileInfo rootFile){regular+=rootFile.Length;continue;}
-                MediaEngine.RejectLinks(show.FullName);
-                foreach(var entry in ((DirectoryInfo)show).EnumerateFileSystemInfos("*",opts)){
-                    token.ThrowIfCancellationRequested();
-                    if(entry is FileInfo file){regular+=file.Length;continue;}
-                    long size=MeasureFolder(entry.FullName,token);
-                    if(entry.Name=="投稿修订")staged+=size;
-                    else if(entry.Name=="已通过")saved+=size;
-                    else regular+=size;
-                }
-            }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException){}
-        }
-        return (regular,staged,saved);
-    }
     internal void OpenStorage(){
         if(closed)return;
-        if(storageWindow!=null){storageWindow.Activate();return;}
+        if(storageWindow!=null){
+            if(storageWindow.WindowState==WindowState.Minimized)storageWindow.WindowState=WindowState.Normal;
+            storageWindow.Activate();return;
+        }
+        var area=SystemParameters.WorkArea;
         var host=new Window{Title="空间管理",Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,
-            Width=Math.Min(720,SystemParameters.WorkArea.Width),Height=Math.Min(570,SystemParameters.WorkArea.Height),MinWidth=440,MinHeight=320};
+            Width=Math.Min(858,area.Width),Height=Math.Min(704,area.Height),MinWidth=Math.Min(352,area.Width),MinHeight=Math.Min(320,area.Height)};
         storageWindow=host;
         CreatorVisual.WindowStyle(host);
-        var list=new StackPanel();
+        var identity=client?.Account;
+        long owner=identity?.Uid??0;
+        var dashboard=new StorageDashboard();
         var refresh=HoldAction("RefreshStorage","刷新占用");
         var scan=HoldAction("SweepStorage","立即检查缓存");
-        var body=new StackPanel{Margin=new(18),Children={
-            CreatorVisual.Text("空间管理",CreatorVisual.Ink,21,true),
-            CreatorVisual.Text("登录后自动运行。每 15 分钟查漏，审核通过后提前检查。"),
-            sweepText,new WrapPanel{Margin=new(0,8,0,8),Children={refresh,scan}},list,
+        refresh.ToolTip="只读取下载和出片目录的文件信息，不会启动清理。";
+        bool Current()=>!closed&&ReferenceEquals(storageWindow,host)&&ReferenceEquals(identity,client?.Account);
+        bool CanSweep()=>Current()&&owner>0&&cacheOwner==owner&&RuntimePaths.IsInstalled;
+        scan.IsEnabled=CanSweep();
+        scan.ToolTip=scan.IsEnabled?"提前唤起自动清理，按下方规则核实后回收。":"请登录已安装的工作台后使用自动清理。";
+        ToolTipService.SetShowOnDisabled(scan,true);
+        scan.Click+=(_,_)=>{if(CanSweep()&&scanSoon.CurrentCount==0)scanSoon.Release();};
+        var header=CreatorVisual.Heading("\uE7F1","空间管理",refresh);
+        var policy=new StackPanel{Children={
             CreatorVisual.Text("每集优先保留最短的已通过版本，分 P 按整组保留。重复出片和明确失效的旧档自动回收。取消追踪后另行清理该剧受管文件。"),
             CreatorVisual.Text("在用文件、待核稿、待审阅副本、手动素材和独立备份会保留。目录用量包含仍有用途的文件。")}};
-        var life=new CancellationTokenSource();
-        host.Closed+=(_,_)=>{life.Cancel();body.Children.Clear();storageWindow=null;};
-        var ct=life.Token;
+        var rules=new Expander{Name="StoragePolicy",Header="自动清理与保留规则",Content=policy,Margin=new(0,4,0,0)};
+        var footer=new StackPanel{Children={new WrapPanel{Children={scan,
+            CreatorVisual.Text("登录后每 15 分钟检查，审核通过后提前检查。")}},sweepText,rules}};
+        var body=new StackPanel{Margin=new(15,12,15,12),Children={header,dashboard,CreatorVisual.Card(footer,10)}};
+        host.Content=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=body};
+        CancellationTokenSource? reading=null;
+        host.Closed+=(_,_)=>{
+            reading?.Cancel();
+            footer.Children.Remove(sweepText);
+            if(ReferenceEquals(storageWindow,host))storageWindow=null;
+        };
         async Task Measure(){
+            if(!Current()||reading!=null)return;
+            using var life=reading=new CancellationTokenSource();
+            var ct=life.Token;
             refresh.IsEnabled=false;
-            list.Children.Clear();
-            list.Children.Add(CreatorVisual.Text("正在统计本机文件…"));
+            dashboard.Reset("正在统计下载和出片目录，可继续使用工作台。");
             try{
-                var owner=client?.Account?.Uid??0;
-                var totals=await Task.Run(()=>{
-                    var paths=MediaLibraryPaths.ReadForEdit();
-                    var root=MediaLibraryPaths.MediaWorkRoot;
-                    var lines=new List<(string Name,string Size)>();
-                    void Add(string title,string folder,string? exclude=null)=>lines.Add((title,SpaceSize(MeasureFolder(folder,ct,exclude))));
-                    Add("下载原片",paths.Download);
-                    var sizes=OutputSizes(paths.Output,root,ct);
-                    lines.Add(("普通出片",SpaceSize(sizes.Ordinary)));
-                    lines.Add(("正式修订与整组分 P",SpaceSize(sizes.Revisions)));
-                    lines.Add(("已通过的修订成片",SpaceSize(sizes.Approved)));
-                    if(Directory.Exists(root)){
-                        MediaEngine.RejectLinks(root);
-                        foreach(var folder in Directory.EnumerateDirectories(root,"*",new EnumerationOptions{IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint}).Order())Add(Path.GetFileName(folder),folder);
-                    }
-                    if(owner>0&&RuntimePaths.IsInstalled){
-                        using var store=new Store(RuntimePaths.Database);
-                        var same=store.SweepDuplicateCache(owner,false,ct,int.MaxValue);
-                        var approved=store.SweepReviewCache(owner,false,ct,int.MaxValue);
-                        var parts=store.SweepApprovedPartCache(owner,false,ct,int.MaxValue);
-                        var cuts=store.SweepInterruptedCuts(owner,false,ct,int.MaxValue);
-                        lines.Add(("待逐份核实的可回收量",SpaceSize(same.Bytes+approved.Bytes+parts.Bytes+cuts.Bytes)));
-                        string last=store.LatestCacheSweep();
-                        if(last.Length>0)lines.Add((last,""));
-                    }
-                    return lines;
+                var database=RuntimePaths.Database;
+                var result=await Task.Run(()=>{
+                    ct.ThrowIfCancellationRequested();
+                    var paths=MediaLibraryPaths.Normalize(MediaLibraryPaths.ReadForEdit());
+                    var summary=StorageSummary.Measure(database,owner,paths,ct);
+                    var report=StorageDisplay.Build(summary,ct);
+                    ct.ThrowIfCancellationRequested();
+                    return (paths,report);
                 },ct);
-                if(ct.IsCancellationRequested)return;
-                list.Children.Clear();
-                foreach(var row in totals){
-                    if(row.Size.Length==0){list.Children.Add(CreatorVisual.Text(row.Name));continue;}
-                    var value=CreatorVisual.Text(row.Size,CreatorVisual.Accent,14,true);
-                    DockPanel.SetDock(value,Dock.Right);
-                    list.Children.Add(new DockPanel{Margin=new(0,3,0,3),Children={value,CreatorVisual.Text(row.Name,CreatorVisual.Ink,14)}});
-                }
-            }catch(Exception e)when(e is not OutOfMemoryException){
-                list.Children.Clear();list.Children.Add(CreatorVisual.Text("本次统计未完成。"+e.Message));
-            }finally{refresh.IsEnabled=true;}
+                if(!Current()||ct.IsCancellationRequested)return;
+                // The dispatcher may have been busy changing the media folders
+                // while the worker finished. Validate once it has yielded.
+                bool same=await Task.Run(()=>database==RuntimePaths.Database&&
+                    result.paths==MediaLibraryPaths.Normalize(MediaLibraryPaths.ReadForEdit()),ct);
+                if(!Current()||ct.IsCancellationRequested)return;
+                if(!same||database!=RuntimePaths.Database)
+                    dashboard.Reset("统计期间目录设置已变化，请刷新占用。");
+                else dashboard.Display(result.report);
+            }catch(OperationCanceledException)when(ct.IsCancellationRequested){}
+            catch(Exception error)when(error is not OutOfMemoryException){
+                if(Current()&&!ct.IsCancellationRequested)
+                    dashboard.Reset("本次统计未完成。请核对下载与出片目录能否访问，稍后刷新。");
+            }finally{
+                reading=null;
+                if(Current())refresh.IsEnabled=true;
+            }
         }
         refresh.Click+=async(_,_)=>await Measure();
-        scan.Click+=(_,_)=>{if(scanSoon.CurrentCount==0)scanSoon.Release();};
-        scan.IsEnabled=cacheOwner>0&&RuntimePaths.IsInstalled;
-        host.Content=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=body};
         host.Show();
         _=Measure();
     }

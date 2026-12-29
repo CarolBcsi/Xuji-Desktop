@@ -7,6 +7,7 @@ public sealed partial class CreatorWorkspace {
     sealed class ParallelSeries(NativeAutoSlot grant,NativeSeriesTransfer transfer){
         internal readonly NativeAutoSlot Grant=grant;
         internal readonly NativeSeriesTransfer Transfer=transfer;
+        internal readonly SeriesRefreshGate Refresh=new();
         internal readonly CancellationTokenSource Source=new();
         internal AutoQueuePanel.TransferObservation? Observation;
         internal Task Work=Task.CompletedTask;
@@ -91,6 +92,22 @@ public sealed partial class CreatorWorkspace {
             System.Diagnostics.Trace.TraceError("分 P 运行记录失败 "+logging.GetType().Name);
         }
     }
+    internal static DateTimeOffset? DeferSeriesTransfer(Store db,NativeAutoSlot grant,CreatorQueueItem item,
+        NativePost? receipt,Exception error,DateTimeOffset now){
+        var recheck=NativeAutoSlot.RefusalRecheck(db,receipt);
+        // A longer platform hold still applies. A confirmed 406 does not
+        // also start the local transport retry, even at its exact deadline.
+        if(receipt!=null&&db.PartRefusalUntil(receipt) is {} retry&&retry>now)
+            grant.HoldEpisode(item.Collection,item.Episode,retry);
+        if(receipt?.Stage=="提交待核")grant.HoldPendingSubmission(db,item.Collection,receipt);
+        else if(recheck==null&&(receipt?.Aid is null or 0)){
+            var retryAt=error is EpisodeSynopsisException?now.AddMinutes(10):now.AddMinutes(2);
+            grant.HoldEpisode(item.Collection,item.Episode,retryAt);
+            if(error is PreSubmitInterruption||NativeCreator.RecoverablePreSubmit(error))
+                grant.RememberInterruptedTransfer(receipt,item,retryAt);
+        }
+        return recheck;
+    }
     async Task ProcessParallelSeries(NativeCreator active,NativeIdentity user,NativeCategory category,
         ParallelSeries run,PreparedSeriesParts batch,Func<VideoCoverFrame[],byte[]> selectCover){
         await Task.Yield();
@@ -100,15 +117,20 @@ public sealed partial class CreatorWorkspace {
         var original=request.Item;
         var token=run.Source.Token;
         NativePost? observedReceipt=null;
+        bool returned=false;
         bool Current()=>!closed&&parallelSeries==run&&client==active&&ReferenceEquals(active.Account,user)&&slot==grant;
         void Guard(){
             token.ThrowIfCancellationRequested();
             if(!Current()||flowOwner?.PreparingFlow!=true||CreatorProfile.Paused||uploadScopePaused||
-               rights.SelectedIndex!=0||follow.IsChecked!=true||tid.SelectedItem as NativeCategory!=category||
+               rights.SelectedIndex!=0||follow.IsChecked!=true||VerificationPending||
                !grant.ValidAt(DateTimeOffset.UtcNow))
                 throw new InvalidDataException("分 P 授权已变化，未继续投稿。");
+            if(grant.SelectedCategory!=category||tid.SelectedItem as NativeCategory!=category||
+               SeriesRefreshGate.ExactCategory(active.Categories,category)==null)
+                throw new InvalidDataException("分 P 原授权分区已变化，未继续投稿。");
         }
         try{
+            if(!await run.Refresh.WaitAsync(active,user,grant,category,token))throw new ReadDeferredException();
             Guard();
             var digest=transfer.Item.Parts![0].Sha256;
             // Never replace the ordinary foreground video's selected cover.
@@ -122,6 +144,7 @@ public sealed partial class CreatorWorkspace {
                 var frames=await VideoCoverFrames.SampleAsync(encoder,file,token,seconds).ConfigureAwait(false);
                 return selectCover(frames);
             },token);
+            if(!await run.Refresh.WaitAsync(active,user,grant,category,token))throw new ReadDeferredException();
             Guard();
             using(var db=new Store(RuntimePaths.Database)){
                 if(!grant.SameScope(db,user.Uid,DateTimeOffset.UtcNow)||db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)||
@@ -150,6 +173,16 @@ public sealed partial class CreatorWorkspace {
             result.Text=$"分 P 稿已受理 · {post.Title} · {post.Bvid}";
             queue.ShowReceipt(lastAccepted);
             Handoff($"分 P 稿已受理 · {post.Title} · 继续排片和独立回查。");
+        }catch(ReadDeferredException){
+            if(Current()){
+                fullReadRequired=true;
+                // Only unclaimed, still-pinned files can return to the original grant's empty buffer.
+                // The next dispatch rechecks the directory, source, permissions and all file proofs.
+                if(!token.IsCancellationRequested&&grant.ValidAt(DateTimeOffset.UtcNow)&&grant.SelectedCategory==category&&
+                   !CreatorProfile.Paused&&!uploadScopePaused&&rights.SelectedIndex==0&&follow.IsChecked==true&&
+                   flowOwner?.PreparingFlow==true)
+                    returned=grant.PreparedSeries.Offer(batch);
+            }
         }catch(OperationCanceledException)when(token.IsCancellationRequested){
             if(Current())fullReadRequired=true;
         }catch(Exception error)when(error is not OutOfMemoryException){
@@ -176,12 +209,8 @@ public sealed partial class CreatorWorkspace {
                 }
                 if(error is SeriesPostingStopped)grant.DropStoppedShows(db,user.Uid,now);
                 fullReadRequired|=receipt!=null||error is PreSubmitInterruption{RequiresDirectoryRefresh:true};
-                if(receipt!=null&&db.PartRefusalUntil(receipt) is {} retry&&retry>now)
-                    grant.HoldEpisode(original.Collection,original.Episode,retry);
-                if(uncertain)grant.HoldPendingSubmission(db,original.Collection,receipt!);
-                else if(receipt?.Aid is null or 0)
-                    grant.HoldEpisode(original.Collection,original.Episode,
-                        error is EpisodeSynopsisException?now.AddMinutes(10):now.AddMinutes(2));
+                if(DeferSeriesTransfer(db,grant,transfer.Item,receipt,error,now) is {} due)
+                    ScheduleUnsubmittedCheck(grant,receipt,due);
                 RecordSeriesFailure(original,error,uncertain?"分 P 提交结果待核":"分 P 预检或传输中断");
                 if(run.Transfer.Committing)Handoff(original.Title+(uncertain?
                     " · 分 P 已登记提交，先查回执，不重复投稿。":" · 分 P 暂缓，继续核对其他任务。"));
@@ -192,7 +221,7 @@ public sealed partial class CreatorWorkspace {
         }finally{
             grant.EndSeries(transfer);
             queue.EndTransferObservation(run.Observation,observedReceipt,checkMissing:token.IsCancellationRequested);
-            batch.Dispose();
+            if(!returned)batch.Dispose();
             if(parallelSeries==run)parallelSeries=null;
             run.Source.Dispose();
             WakeSeries(run);

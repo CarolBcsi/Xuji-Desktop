@@ -244,6 +244,8 @@ public sealed partial class NativeCreator {
         var name=Escape(Path.GetFileName(stream.Name));
         guard();
         async Task<JsonElement> SendTicket(){
+            ct.ThrowIfCancellationRequested();
+            progress.Report(new("正在向平台申请上传地址"));
             var preupload=new HttpRequestMessage(HttpMethod.Get,
                 Member+$"/preupload?r=upos&profile={Escape(UploadProfile)}&ssl=0&name={name}&size={total}&version={UploadClientVersion}&build={UploadClientBuild}");
             preupload.Headers.Referrer=new Uri(Member+"/");
@@ -253,17 +255,17 @@ public sealed partial class NativeCreator {
             if(N(result,"code") is long status&&status!=0)Data(result,"/preupload");
             return result;
         }
+        void VerifyTicket(){
+            guard();
+            if(!ReferenceEquals(identity,Account))throw new InvalidDataException("上传期间账号已变化，未继续传输。");
+            checkFirstClaim?.Invoke();
+            checkCompletedPrefix?.Invoke();
+        }
         Task<JsonElement> ReadTicket(){
             if(preuploadStore==null&&transport.InjectedPeers)return SendTicket();
             if(preuploadStore==null||identity is not {Uid:>0})throw new InvalidDataException("预上传缺少本账号的持久化核对。");
-            void Verify(){
-                guard();
-                if(!ReferenceEquals(identity,Account))throw new InvalidDataException("上传期间账号已变化，未继续传输。");
-                checkFirstClaim?.Invoke();
-                checkCompletedPrefix?.Invoke();
-            }
             var schedule=(transport.InjectedPeers?FixtureSchedule:null)??NativePreuploadSchedule.Shared;
-            return schedule.Request(preuploadStore,identity.Uid,Verify,SendTicket,progress,ct);
+            return schedule.Request(preuploadStore,identity.Uid,VerifyTicket,SendTicket,progress,ct);
         }
         JsonElement ticket;
         try{ticket=await ReadTicket();}
@@ -287,17 +289,23 @@ public sealed partial class NativeCreator {
             msg.Headers.Add("X-Upos-Auth",auth);
             return msg;
         }
+        ct.ThrowIfCancellationRequested();
+        // Sign-in, claims and permissions may have changed while the ticket GET
+        // was in flight. Do not create a storage session for the old identity.
+        if(preuploadStore!=null)VerifyTicket();
+        ct.ThrowIfCancellationRequested();
+        progress.Report(new("已取得上传地址，正在建立传输"));
         var start=await TransferReply(storage,Part(HttpMethod.Post,
             $"uploads=&output=json&profile={Escape(UploadProfile)}&filesize={total}&partsize={block}&biz_id={biz}"),
             NativeTransferFailure.UploadStartNotConfirmed,ct);
         var upload=S(start,"upload_id");
         if(upload.Length is <1 or >2048)throw new NativeTransferException(NativeTransferFailure.MissingUploadId);
         var id=Escape(upload);
-        // A gateway status can also wrap a platform refusal. Only an empty
-        // response or a recognizable gateway page permits a range replay.
+        // A server error can also wrap a platform refusal. Only replay an
+        // idempotent range with an empty or clearly generic error response.
         // Never inspect a POST here, and never log the response or upload URL.
-        static async Task<bool> Gateway(HttpResponseMessage response,CancellationToken ct){
-            if((int)response.StatusCode is not (502 or 504)||
+        static async Task<bool> TemporaryRangeError(HttpResponseMessage response,CancellationToken ct){
+            if((int)response.StatusCode is not (500 or 502 or 504)||
                 response.Headers.Contains("Retry-After")||response.Headers.Contains("WWW-Authenticate")||
                 response.Headers.Contains("Proxy-Authenticate")||response.Headers.Contains("Location")||
                 response.Headers.Contains("cf-mitigated")||response.Headers.Contains("X-Bili-Status-Code")||
@@ -319,6 +327,10 @@ public sealed partial class NativeCreator {
                 var body=(await response.Content.ReadAsStringAsync(read.Token).ConfigureAwait(false)).Trim();
                 if(body.Length==0)return true;
                 if(body[0] is '{' or '['||Refusal(body))return false;
+                if((int)response.StatusCode==500)
+                    return body.Equals("Internal Server Error",StringComparison.OrdinalIgnoreCase)||
+                        body.Equals("500 Internal Server Error",StringComparison.OrdinalIgnoreCase)||
+                        body.Equals("HTTP 500 Internal Server Error",StringComparison.OrdinalIgnoreCase);
                 return body.Contains("Bad Gateway",StringComparison.OrdinalIgnoreCase)||
                     body.Contains("Gateway Timeout",StringComparison.OrdinalIgnoreCase)||
                     body.Contains("Gateway Time-out",StringComparison.OrdinalIgnoreCase)||
@@ -360,14 +372,14 @@ public sealed partial class NativeCreator {
                 using(response){
                     ct.ThrowIfCancellationRequested();
                     if(Challenge(response))throw VerificationResponse(response);
-                    if((int)response.StatusCode is 502 or 504&&retry<2&&identity!=null&&ReferenceEquals(identity,Account)&&!content.SourceFailed&&!stream.CanWrite&&
-                        await Gateway(response,ct)){
+                    if((int)response.StatusCode is 500 or 502 or 504&&retry<2&&identity!=null&&ReferenceEquals(identity,Account)&&!content.SourceFailed&&!stream.CanWrite&&
+                        await TemporaryRangeError(response,ct)){
                         int statusCode=(int)response.StatusCode;
                         response.Dispose();
                         ct.ThrowIfCancellationRequested();
                         guard();
                         progress.Report(new($"第 {i+1} / {chunks} 分片 HTTP {statusCode}，重试 {retry+1} / 2",offset,total));
-                        await Task.Delay(retry==0?350:1000,ct);
+                        await Task.Delay(statusCode==500?(retry==0?1000:3000):(retry==0?350:1000),ct);
                         continue;
                     }
                     if(!response.IsSuccessStatusCode)throw new NativeTransferException(NativeTransferFailure.ChunkNotConfirmed,(int)response.StatusCode,i+1);

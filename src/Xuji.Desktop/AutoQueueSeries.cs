@@ -12,6 +12,7 @@ public sealed partial class AutoQueuePanel {
         (SeriesPartRequest Earlier,SeriesPartRequest Later,string Origin)? yielding;
         SeriesPartRequest? preparing;
         (CreatorQueueItem Item,DateTimeOffset Expires)? resume;
+        DateTimeOffset? preparationExpires;
         internal bool PrioritizeResume{get;private set;}
         internal SeriesPartRequest? Request(CreatorQueueItem item)=>requests.GetValueOrDefault(item.Index);
         internal bool Waiting(CreatorQueueItem item)=>pending.Contains(item.Index);
@@ -22,7 +23,10 @@ public sealed partial class AutoQueuePanel {
             if(!complete)pending.Add(request.Item.Index);
         }
         internal SeriesPartRequest[] PreparationOrder(CreatorPick pick)=>
-            Ordered(pick.Choices.Where(Waiting)).OrderByDescending(x=>ReferenceEquals(x,preparing)).ToArray();
+            Ordered(pick.Choices.Where(Waiting)).OrderByDescending(x=>ReferenceEquals(x,preparing)&&
+                (preparationExpires==null||preparationExpires>DateTimeOffset.UtcNow)).ToArray();
+        internal CreatorQueueItem? VerifiedResume(CreatorQueueItem[] choices)=>
+            resume is {} turn&&turn.Expires>DateTimeOffset.UtcNow&&choices.Any(x=>ReferenceEquals(x,turn.Item))?turn.Item:null;
         // Show the one-turn override in both the grid and the execution
         // sequence. Keep waiting rows visible and never persist a new order.
         internal CreatorPick WithVisibleOrder(CreatorPick selected,CreatorQueueItem[] all){
@@ -33,6 +37,7 @@ public sealed partial class AutoQueuePanel {
         }
         internal void ManualOrderChanged(){
             preparing=null;
+            preparationExpires=null;
             resume=null;
             PrioritizeResume=false;
         }
@@ -47,10 +52,22 @@ public sealed partial class AutoQueuePanel {
             yielding=(series[0],later,origin);
             pending.Add(later.Item.Index);
         }
-        internal void ApplyResume(NativeAutoSlot permit){
+        internal void ApplyResume(NativeAutoSlot permit,CreatorPick? current=null){
+            var now=DateTimeOffset.UtcNow;
+            bool Eligible(SeriesPartRequest request)=>permit.PriorityTurn.Allows(request.Item)&&
+                !permit.IsClaiming(request.Collection,request.Item.Episode)&&
+                permit.EpisodeReady(request.Item.Collection,request.Item.Episode,now)&&
+                permit.SynopsisReady(request.Item.Collection,request.Item.Episode,now)&&
+                (current==null||current.Choices.Any(x=>ReferenceEquals(x,request.Item)));
+            if(preparing!=null&&(preparationExpires<=now||!Eligible(preparing))){
+                if(yielding is {} stale)pending.Remove(stale.Later.Item.Index);
+                yielding=null;
+                ManualOrderChanged();
+                return;
+            }
             if(yielding is not {} pair)return;
             yielding=null;
-            if(permit.IsClaiming(pair.Later.Collection,pair.Later.Item.Episode)||
+            if(!Eligible(pair.Later)||
                !permit.PreparedSeries.YieldToEarlierResume(pair.Later,pair.Earlier,pair.Origin)){
                 pending.Remove(pair.Later.Item.Index);
                 ManualOrderChanged();
@@ -58,33 +75,40 @@ public sealed partial class AutoQueuePanel {
         }
         internal void ScheduleResume(CreatorPick pick,IReadOnlyDictionary<string,int> manual,DateTimeOffset now,
             Func<SeriesPartRequest,SeriesContinuation?> lookup,Func<SeriesPartRequest,SeriesContinuation,bool> due,
-            Func<SeriesPartRequest,SeriesContinuation,bool> verified){
+            Func<SeriesPartRequest,SeriesContinuation,bool> verified,UploadPriorityOrder? priorities=null){
+            // A continuation may move only within this pass's highest
+            // priority group. Include ordinary rows when computing the group.
+            var turn=UploadPriorityTurn.For(priorities??UploadPriorityOrder.Empty,pick.Choices,[]);
+            var group=turn.Active?pick.Choices.Where(turn.Allows).ToArray():pick.Choices;
             bool Explicit(CreatorQueueItem item)=>manual.ContainsKey(QueueKey(item.Collection,item.Episode))||
+                priorities?.Contains(item.Collection,item.Episode)==true||
                 item.Fresh?.Local?.HeldSplit!=null||item.Revision?.SingleSplit!=null;
-            var series=Ordered(pick.Choices).ToArray();
+            var series=Ordered(group).ToArray();
             if(series.Length==0)return;
             var hints=series.Select(x=>(Request:x,Hint:lookup(x))).Where(x=>x.Hint!=null&&x.Hint.Expires>now)
-                .OrderBy(x=>Waiting(x.Request.Item)).ThenBy(x=>x.Hint!.Expires).ToArray();
+                .OrderBy(x=>x.Hint!.Expires).ThenBy(x=>Waiting(x.Request.Item)).ToArray();
             foreach(var (request,hint) in hints){
                 var item=request.Item;
-                bool manualBefore=pick.Choices.TakeWhile(x=>!ReferenceEquals(x,item)).Any(Explicit);
+                bool manualBefore=group.TakeWhile(x=>!ReferenceEquals(x,item)).Any(Explicit);
+                if(manualBefore||!due(request,hint!))continue;
                 if(!Waiting(item)){
-                    if(!manualBefore&&!Explicit(item)&&due(request,hint!)&&verified(request,hint!)){
+                    if(!Explicit(item)&&verified(request,hint!)){
                         resume=(item,hint!.Expires);
                         return;
                     }
                     continue;
                 }
-                if(!ReferenceEquals(request,series[0])&&(Explicit(item)||manualBefore))continue;
+                if(!ReferenceEquals(request,series[0])&&Explicit(item))continue;
                 // Keep the actual editable order intact. Change only which
                 // batch is locally verified before the next foreground pick.
-                var local=pick with{Choices=[item,..pick.Choices.Where(i=>!ReferenceEquals(i,item))]};
+                var local=pick with{Choices=[item,..group.Where(i=>!ReferenceEquals(i,item))]};
                 PlanResume(local,_=>hint!.Origin);
+                preparationExpires=hint!.Expires;
                 return;
             }
         }
         internal static SeriesQueue Build(Store db,long uid,NativeAutoSlot permit,ref CreatorPick pick,CancellationToken ct,
-            CreatorAutoSnapshot snapshot,IReadOnlyDictionary<string,int> manual,bool automatic){
+            CreatorAutoSnapshot snapshot,IReadOnlyDictionary<string,int> manual,bool automatic,UploadPriorityOrder? priorities=null){
             var result=new SeriesQueue();
             var policies=db.SeriesSplitSettings(uid).Where(s=>s.Collection>0).Select(s=>s.Collection.ToString()).ToHashSet();
             var blocked=new HashSet<int>();
@@ -113,8 +137,9 @@ public sealed partial class AutoQueuePanel {
                     var current=snapshot.ApplyLibrary(db).Queue.Items.SingleOrDefault(x=>x.Index==item.Index);
                     return current is {Enabled:true,Review:false}&&request.Allowed(db,permit);
                 }
-                result.ScheduleResume(pick,manual,now,Lookup,(request,hint)=>
-                    hint.Due(now,accepted??=db.OrdinaryAcceptances(uid,permit.AcceptedThisRun),request),Verified);
+                var candidates=blocked.Count==0?pick:pick with{Choices=pick.Choices.Where(i=>!blocked.Contains(i.Index)).ToArray()};
+                result.ScheduleResume(candidates,manual,now,Lookup,(request,hint)=>
+                    hint.Due(now,accepted??=db.OrdinaryAcceptances(uid,permit.AcceptedThisRun),request),Verified,priorities);
             }
             // Pick originally verified only the head. A waiting multipart
             // job must not let an unverified alternate jump that check.
@@ -141,8 +166,8 @@ public sealed partial class AutoQueuePanel {
             var choices=pick.Choices.Where(x=>!Waiting(x)).ToArray();
             var next=choices.FirstOrDefault();
             var result=pick with{Choices=choices,Eligible=choices.Length};
-            if(resume is {} turn&&turn.Expires>DateTimeOffset.UtcNow&&choices.Any(x=>ReferenceEquals(x,turn.Item)))
-                return result with{Next=turn.Item,Kind=pick.KindsByIndex.GetValueOrDefault(turn.Item.Index,"新增"),
+            if(VerifiedResume(choices) is {} verified)
+                return result with{Next=verified,Kind=pick.KindsByIndex.GetValueOrDefault(verified.Index,"新增"),
                     Basis="已核验分 P 断点，优先接续剩余分段。"};
             if(ReferenceEquals(next,pick.Next))return result;
             return result with{Next=next,Kind=next==null?"":next.Revision!=null||next.HistoricalCandidate!=null?
@@ -158,12 +183,18 @@ public sealed partial class AutoQueuePanel {
     // Whole-series cuts have their own transfer lane. Prefer a ready
     // ordinary row on the foreground lane even if a cut ranks first.
     // Keep the complete visible order and all per-row priority reasons.
+    static CreatorQueueItem? LaneHead(SeriesQueue series,CreatorQueueItem[] choices,UploadPriorityTurn turn)=>
+        turn.Active?series.VerifiedResume(choices)??choices.FirstOrDefault():
+            choices.FirstOrDefault(x=>series.Request(x)==null)??series.VerifiedResume(choices)??choices.FirstOrDefault();
     internal static CreatorPick ForegroundPick(SeriesQueue series,CreatorPick available,NativeAutoSlot permit){
-        bool Free(CreatorQueueItem row)=>!long.TryParse(row.Collection,out long id)||!permit.IsClaiming(id,row.Episode);
+        var now=DateTimeOffset.UtcNow;
+        bool Free(CreatorQueueItem row)=>DispatchReady(permit,row,now)&&
+            (!long.TryParse(row.Collection,out long id)||!permit.IsClaiming(id,row.Episode));
         var turn=permit.PriorityTurn;
         var choices=available.Choices.Where(x=>Free(x)&&turn.Allows(x)).ToArray();
-        var next=turn.Active?choices.FirstOrDefault():choices.FirstOrDefault(x=>series.Request(x)==null)??choices.FirstOrDefault();
-        if(ReferenceEquals(next,available.Next)&&choices.Length==available.Choices.Length)return available;
+        var next=LaneHead(series,choices,turn);
+        if(ReferenceEquals(next,available.Next))return choices.Length==available.Choices.Length?available:
+            available with{Choices=choices,Eligible=choices.Length};
         return available with{Next=next,Choices=choices,Eligible=choices.Length,
             Kind=next==null?"":next.Revision!=null?"补档":available.KindsByIndex.GetValueOrDefault(next.Index,"新增"),
             Basis=next==null?"等待可投稿件。":"分 P 独立传输，继续处理已就绪的其他稿件。"};

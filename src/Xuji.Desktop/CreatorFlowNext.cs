@@ -59,7 +59,7 @@ public sealed partial class CreatorWorkspace {
         // Ready repairs are ranked with ordinary uploads in AutoQueuePanel.
         // Do not override the user's saved order or re-render synchronously.
         if(queue.Current!=null||db.ManualUploadPaused())return true;
-        if(rank>DispatchSettings.Rank(priority,"新增")&&permit.Pending.Count>0){
+        if(!permit.PriorityTurn.Active&&rank>DispatchSettings.Rank(priority,"新增")&&permit.Pending.Count>0){
             var missing=permit.Pending;
             if(db.Intakes().Any(j=>missing.Contains(j.Show)&&j.State=="ready"&&!j.Bind)){
                 status.Text="正在核对首集成片、线上同名合集与 Bangumi 封面…";

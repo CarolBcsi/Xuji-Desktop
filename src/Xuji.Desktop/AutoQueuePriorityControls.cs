@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Input;
 using Xuji.Core;
 
 namespace Xuji.Desktop;
@@ -17,20 +16,14 @@ public sealed partial class AutoQueuePanel {
     };
     readonly Button prioritySeries=PriorityButton("PrioritizeUploadSeries","整部优先"),
         priorityEpisode=PriorityButton("PrioritizeUploadEpisode","这集优先"),
-        priorityCancel=PriorityButton("CancelUploadPriority","取消优先…"),
-        priorityRemoveSeries=PriorityButton("RemoveUploadSeriesPriority","取消整部"),
-        priorityRemoveEpisode=PriorityButton("RemoveUploadEpisodePriority","取消这集"),
-        priorityClear=PriorityButton("ClearUploadPriority","清空优先"),
-        priorityBack=PriorityButton("BackFromUploadPriority","返回");
+        priorityCancel=PriorityButton("CancelUploadPriority","管理优先…");
 
     readonly record struct PriorityTarget(long Owner,string Collection,int Episode,string Show,bool Single);
-    (PriorityTarget Target,UploadPriorityOrder Order)? removingPriority;
     bool changingUploadPriority;
     (PriorityTarget Target,string Message)? priorityError;
 
     void BuildPriorityControls(){
-        foreach(var button in new[]{prioritySeries,priorityEpisode,priorityCancel,priorityRemoveSeries,
-            priorityRemoveEpisode,priorityClear,priorityBack}){
+        foreach(var button in new[]{prioritySeries,priorityEpisode,priorityCancel}){
             ToolTipService.SetShowOnDisabled(button,true);
             priorityActions.Children.Add(button);
         }
@@ -41,25 +34,9 @@ public sealed partial class AutoQueuePanel {
         AutomationProperties.SetLiveSetting(priorityNote,AutomationLiveSetting.Polite);
         prioritySeries.Click+=async(_,_)=>await ChangePriority(prioritySeries);
         priorityEpisode.Click+=async(_,_)=>await ChangePriority(priorityEpisode);
-        priorityRemoveSeries.Click+=async(_,_)=>await ChangePriority(priorityRemoveSeries);
-        priorityRemoveEpisode.Click+=async(_,_)=>await ChangePriority(priorityRemoveEpisode);
-        priorityClear.Click+=async(_,_)=>await ChangePriority(priorityClear);
-        priorityCancel.Click+=(_,_)=>{
-            if(!priorityCancel.IsEnabled||changingUploadPriority)return;
-            removingPriority=(SelectedPriorityTarget(),uploadOrder);
-            priorityError=null;
-            RefreshPriorityControls();
-            priorityBack.Focus();
-        };
-        void Back(){
-            removingPriority=null;
-            RefreshPriorityControls();
-            priorityCancel.Focus();
-        }
-        priorityBack.Click+=(_,_)=>Back();
-        priorityBar.PreviewKeyDown+=(_,e)=>{
-            if(e.Key==Key.Escape&&removingPriority!=null){Back();e.Handled=true;}
-        };
+        priorityCancel.Click+=(_,_)=>OpenPriorityManager();
+        priorityBar.Unloaded+=(_,_)=>ClosePriorityManager();
+        priorityCancel.IsVisibleChanged+=(_,_)=>{if(!priorityCancel.IsVisible)ClosePriorityManager();};
         RefreshPriorityControls();
     }
 
@@ -72,7 +49,9 @@ public sealed partial class AutoQueuePanel {
         }
         if(planPane.Visibility==Visibility.Visible&&planRows.SelectedItem is PlanRow row){
             bool queued=!row.Active&&!row.ReceiptOnly&&!row.ScheduleOnly&&row.RemovedSequence==null&&
-                !row.HasReceipt&&!row.Review&&(row.Sequence>0||seriesQueue.Waiting(row.Item));
+                !row.HasReceipt&&!row.Review&&(row.Stage==PriorityWaitStage?
+                    visibleQueueRows.Any(q=>q.Item.Collection==row.Collection&&q.Item.Episode==row.Episode&&!IsCurrentTask(q.Item)):
+                    row.Sequence>0||seriesQueue.Waiting(row.Item));
             return Target(row.Item,row.Collection,row.Episode,row.Show,queued);
         }
         if(orderPane.Visibility==Visibility.Visible&&uploadRows.SelectedItem is QueueRow selected)
@@ -90,9 +69,8 @@ public sealed partial class AutoQueuePanel {
         bool selected=target.Collection.Length>0;
         bool series=selected&&IsPriorityUpload(target.Collection,0);
         bool episode=selected&&target.Episode>0&&IsPriorityUpload(target.Collection,target.Episode);
-        if(!ready||active.Length==0||removingPriority!=(target,uploadOrder))removingPriority=null;
+        if(prioritySession!=null&&(!ready||!CurrentPrioritySession()))ClosePriorityManager();
         if(!ready||priorityError?.Target!=target)priorityError=null;
-        bool cancelling=removingPriority!=null;
         string name=selected?$"《{target.Show}》":"";
         string one=target.Episode>0?$"{name}第 {target.Episode} 集":name;
         void Action(Button button,bool show,bool enabled,string label,string help){
@@ -103,17 +81,12 @@ public sealed partial class AutoQueuePanel {
             AutomationProperties.SetHelpText(button,detail);
             button.ToolTip=detail;
         }
-        Action(prioritySeries,!cancelling,selected&&!series,"整部优先 "+name,
-            !selected?"先选中一部作品。":series?"整部已优先，可在「取消优先」中移除。":name+" 整部可投集优先。"+PriorityRule);
-        Action(priorityEpisode,!cancelling,target.Single&&!episode,"这集优先 "+one,
-            episode?"这集已优先，可在「取消优先」中移除。":!target.Single?"请选择未移出、未领取的可排片单集。":one+" 优先。"+PriorityRule);
-        Action(priorityCancel,!cancelling,active.Length>0,"取消优先",active.Length>0?"可取消所选项或清空本账号的全部优先。":"当前没有优先项。");
-        Action(priorityRemoveSeries,cancelling&&series,true,"取消整部优先 "+name,"仅取消"+name+"的整部优先。");
-        Action(priorityRemoveEpisode,cancelling&&episode,true,"取消这集优先 "+one,"仅取消"+one+"的单集优先。");
-        Action(priorityClear,cancelling,true,"清空当前账号的全部优先","清空当前账号的全部优先，保留原手动顺序。");
-        Action(priorityBack,cancelling,true,"返回优先设置","返回，不改动优先项。");
-        priorityNote.Text=priorityError?.Message??(cancelling?"清空会取消本账号全部优先，保留原顺序。":
-            changingUploadPriority?block:active.Length>0?"优先  "+active:
+        Action(prioritySeries,true,selected&&!series,"整部优先 "+name,
+            !selected?"先选中一部作品。":series?"整部已优先，可在「管理优先」中置顶或取消。":name+" 整部可投集优先。"+PriorityRule);
+        Action(priorityEpisode,true,target.Single&&!episode,"这集优先 "+one,
+            episode?"这集已优先，可在「管理优先」中置顶或取消。":!target.Single?"请选择未移出、未领取的可排片单集。":one+" 优先。"+PriorityRule);
+        Action(priorityCancel,active.Length>0,true,"管理优先","查看本账号全部优先项，可移到首位、单独取消或清空。");
+        priorityNote.Text=priorityError?.Message??(changingUploadPriority?block:active.Length>0?"优先  "+active:
             !selected?"选一行设优先，投完后恢复原排片。":"暂停仍有效，在途不变，投完恢复原顺序。");
         priorityNote.Foreground=priorityError!=null?CreatorVisual.Danger:active.Length>0?CreatorVisual.Success:CreatorVisual.Muted;
         priorityNote.ToolTip=priorityNote.Text+"\n"+PriorityRule;
@@ -122,21 +95,23 @@ public sealed partial class AutoQueuePanel {
     async Task ChangePriority(Button action){
         if(changingUploadPriority||action.Visibility!=Visibility.Visible||!action.IsEnabled)return;
         var target=SelectedPriorityTarget();
-        bool all=action==priorityClear;
-        bool clear=all||action==priorityRemoveEpisode||action==priorityRemoveSeries;
-        bool single=action==priorityEpisode||action==priorityRemoveEpisode;
+        bool single=action==priorityEpisode;
         int episode=single?target.Episode:0;
-        if(QueueEditBlock().Length!=0||RankingFailed||(!all&&target.Collection.Length==0)||
-            (clear?removingPriority!=(target,uploadOrder):single&&!target.Single)||
-            (!all&&IsPriorityUpload(target.Collection,episode)!=clear)){
+        if(QueueEditBlock().Length!=0||RankingFailed||target.Collection.Length==0||
+            single&&!target.Single||IsPriorityUpload(target.Collection,episode)){
             RefreshPriorityControls();return;
         }
-        bool focused=priorityBar.IsKeyboardFocusWithin;
+        await SavePriorityChange(target.Collection,episode,false,priorityBar.IsKeyboardFocusWithin);
+    }
+
+    async Task SavePriorityChange(string collection,int episode,bool clear,bool focused){
+        var target=SelectedPriorityTarget();
         changingUploadPriority=true;
+        ClosePriorityManager();
         priorityError=null;
         RefreshPriorityControls();
         try{
-            var result=await PrioritizeUploadAsync(all?"":target.Collection,episode,clear);
+            var result=await PrioritizeUploadAsync(collection,episode,clear);
             if(!result.Ok&&target.Owner==uid)priorityError=(SelectedPriorityTarget(),result.Message);
         }catch(Exception error)when(error is not OutOfMemoryException){
             if(target.Owner==uid)priorityError=(SelectedPriorityTarget(),"未能确认优先设置，请重新读取当前账号的排片。");

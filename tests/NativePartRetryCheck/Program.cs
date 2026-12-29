@@ -110,6 +110,11 @@ sealed class Fixture(string scenario,byte[] expected):HttpMessageHandler,IProgre
     internal byte[]? Buffer;
     internal Action? Change,Backoff;
     public void Report(NativeProgress value){
+        if(value.Step is "正在向平台申请上传地址" or "已取得上传地址，正在建立传输"){
+            if(Progress.Count!=0||value.Total!=0||value.Bytes!=0||value.ReusedBytes!=0)
+                throw new Exception("建立传输前不可虚增进度或倒退");
+            return;
+        }
         Progress.Add(value.Bytes);
         if(value.Step.Contains("重试"))Backoff?.Invoke();
     }

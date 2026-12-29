@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Xuji.Core;
 using Xuji.Desktop;
@@ -29,6 +30,7 @@ static partial class Program {
             var panel=new AutoQueuePanel{ConfigurationLocked=true,Scope=permit};
             Set(panel,"uid",account);
             Set(panel,"directory",data);
+            Set(panel,"workNames",WorkNames.Read(db,data));
             var upload=Read<DataGrid>(panel,"uploadRows");
             var plan=Read<DataGrid>(panel,"planRows");
             var bar=Read<DockPanel>(panel,"priorityBar");
@@ -45,10 +47,11 @@ static partial class Program {
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(!Read<bool>(panel,"changingUploadPriority"),"优先操作结束 "+button);
             }
-            void Rows(){
+            void Rows(bool omitEight=false){
                 var a=Item(7);var b=Item(8);
-                var pick=new CreatorPick(a,"新增",2,new()){Choices=[a,b]};
-                var index=new CreatorQueueIndex([a,b]);
+                CreatorQueueItem[] ready=omitEight?[a]:[a,b];
+                var pick=new CreatorPick(a,"新增",ready.Length,new()){Choices=ready};
+                var index=new CreatorQueueIndex(ready);
                 var native=new NativeQueuePlan(new(DateTimeOffset.UtcNow,index,new([],[])),[],2,0,1,[]){
                     Holds=[new(collection,owner,show,9,"原稿待复核","等待核验原稿","")],
                     Notices=[new(collection,owner,show,"等待元数据","等待重新读取条目")]
@@ -63,12 +66,13 @@ static partial class Program {
             var series=ButtonFor("prioritySeries");
             var single=ButtonFor("priorityEpisode");
             var cancel=ButtonFor("priorityCancel");
-            Check(!series.IsEnabled&&!single.IsEnabled&&!cancel.IsEnabled,"没有选中行和优先项时不误操作");
+            Check(!series.IsEnabled&&!single.IsEnabled&&!cancel.IsEnabled&&cancel.Visibility==Visibility.Collapsed,
+                "未选中行不误操作，没有优先项时隐藏管理入口");
             Select(upload,8);
             Check(series.IsEnabled&&single.IsEnabled&&AutomationProperties.GetName(single).Contains("第 8 集"),
                 "运行中上传顺序按选中集操作，辅助名称带集号");
             bar.Measure(new Size(296,double.PositiveInfinity));bar.Arrange(new Rect(0,0,296,bar.DesiredSize.Height));
-            Check(bar.DesiredSize.Height<=76&&series.ActualWidth>=54&&single.ActualWidth>=54&&cancel.ActualWidth>=54,
+            Check(bar.DesiredSize.Height<=76&&series.ActualWidth>=54&&single.ActualWidth>=54,
                 "窄栏下按钮可读，操作区不挤占列表");
             Click("planTab");Select(plan,9);
             Check(series.IsEnabled&&!single.IsEnabled&&AutomationProperties.GetName(series).Contains(show),
@@ -85,6 +89,27 @@ static partial class Program {
             Check(panel.IsPriorityUpload(collection,0)&&panel.IsPriorityUpload(collection,8)&&
                 db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([8,0]),
                 "同一部的单集可再提前，整部优先仍保留");
+            var list=PriorityList();
+            DataGrid PriorityList(){
+                Click("priorityCancel");
+                return Read<DataGrid>(panel,"priorityList");
+            }
+            int[] Episodes()=>list.Items.Cast<object>().Select(x=>Cell<int>(x,"Episode")).ToArray();
+            var top=ButtonFor("priorityFirst");
+            Check(Episodes().SequenceEqual([8,0])&&!top.IsEnabled&&
+                Cell<string>(list.Items[0],"ScopeLabel").Contains("8")&&Cell<string>(list.Items[1],"ScopeLabel")=="整部"&&
+                Read<TextBlock>(panel,"priorityNow").Text.Contains("第 8 集"),
+                "管理优先显示完整名单、首位和范围，首位不可重复置顶");
+            var card=(Border)Read<Popup>(panel,"priorityPopup").Child;
+            card.Width=296;
+            card.Measure(new Size(296,double.PositiveInfinity));card.Arrange(new Rect(0,0,296,card.DesiredSize.Height));
+            Check(list.ActualWidth>=240&&list.ActualHeight>=95&&top.ActualWidth>=54&&
+                ButtonFor("priorityClear").ActualWidth>=54,"窄弹层可读且置顶和清空可达");
+            Select(list,0);
+            Check(top.IsEnabled&&ButtonFor("priorityRemoveSeries").IsEnabled,"弹层选择整部独立于下方的单集选择");
+            await Apply("priorityFirst");
+            Check(db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([0,8])&&
+                db.ManualUploadQueue(account).SequenceEqual(manual),"整部可移回首位，原手动顺序不变");
             Rows();Click("orderTab");Select(upload,8);Click("priorityCancel");
             await Apply("priorityRemoveEpisode");
             Check(panel.IsPriorityUpload(collection,0)&&!panel.IsPriorityUpload(collection,8),
@@ -109,6 +134,55 @@ static partial class Program {
             Click("priorityCancel");await Apply("priorityClear");
             Check(panel.PrioritySummary.Length==0&&db.ManualUploadQueue(account).SequenceEqual(manual)&&db.NativePosts(account).Length==0,
                 "未选行仍可清空本账号优先，保留原手动顺序，不产生任何投稿");
+            Rows();Select(upload,8);await Apply("priorityEpisode");
+            Rows();Click("planTab");Select(plan,7);
+            Check(Cell<string>(plan.SelectedItem,"Stage")=="等待优先项目"&&Cell<int?>(plan.SelectedItem,"Sequence")==null&&
+                single.IsEnabled,"普通集等待优先项时没有执行顺位，但仍可从完整计划设置单集优先");
+            var currentRows=Read<Array>(panel,"visibleQueueRows");
+            var onlyEight=Array.CreateInstance(currentRows.GetType().GetElementType()!,1);
+            onlyEight.SetValue(currentRows.Cast<object>().Single(x=>Cell<int>(x,"Episode")==8),0);
+            Set(panel,"visibleQueueRows",onlyEight);Invoke(panel,"UpdateQueueEditControls");
+            Check(!single.IsEnabled,"等待优先字样不能代替本机排片，另一集仍在也不可沿用先前资格");
+            Set(panel,"visibleQueueRows",currentRows);Invoke(panel,"UpdateQueueEditControls");
+            await Apply("priorityEpisode");
+            Click("orderTab");
+            Rows(true);Select(upload,7);PriorityList();Select(list,8);
+            Check(Episodes().SequenceEqual([7,8])&&Cell<string>(list.SelectedItem,"State").Contains("未就绪")&&
+                !top.IsEnabled&&ButtonFor("priorityRemoveEpisode").IsEnabled,
+                "单集已离开上传顺序时仍可查到和单独取消，不可置顶");
+            Click("priorityBack");Rows();Select(upload,7);PriorityList();Select(list,8);
+            Check(top.IsEnabled,"单集重新进入上传顺序后恢复置顶操作");
+            var eighth=Cell<CreatorQueueItem>(upload.Items.Cast<object>().Single(x=>Cell<int>(x,"Episode")==8),"Item");
+            typeof(AutoQueuePanel).GetProperty("Current",Flags)!.SetValue(panel,eighth);
+            panel.SetClaimedItem(eighth);
+            if(top.IsEnabled)await Apply("priorityFirst");
+            Check(db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([7,8]),
+                "打开弹层后另一集被领取，旧按钮不能抢占在途单集");
+            panel.ReleaseClaimedItem(eighth);
+            Rows();Select(upload,7);PriorityList();Select(list,8);await Apply("priorityFirst");
+            Check(db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([8,7]),
+                "单集可重新置顶，保留同一部的其他优先项");
+            permit.PriorityTurn=new(db.UploadPriorities(account),1);
+            Rows(true);Select(upload,7);PriorityList();Select(list,8);
+            Check(Episodes().SequenceEqual([8,7])&&Read<TextBlock>(panel,"priorityNow").Text.Contains("第 7 集")&&
+                Cell<string>(list.SelectedItem,"State").Contains("未就绪"),
+                "名单首位暂不可用时，本轮优先明确显示实际处理的另一集");
+            await Apply("priorityRemoveEpisode");
+            Check(db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([7]),
+                "精确取消的对象来自管理名单，不误删下方选中的其他集");
+            Rows();PriorityList();
+            Set(panel,"uid",account+1);
+            await Apply("priorityClear");
+            Check(db.UploadPriorities(account).Targets.Single().Episode==7&&!db.UploadPriorities(account+1).Any&&
+                list.Items.Count==0,"切换账号后旧弹层不可改动任何账号，释放旧行");
+            Set(panel,"uid",account);Rows();PriorityList();
+            Set(panel,"directory",data with{});
+            await Apply("priorityRemoveEpisode");
+            Check(db.UploadPriorities(account).Targets.Single().Episode==7&&list.Items.Count==0,
+                "同账号同步替换目录后旧选择作废，即使目录值相同");
+            Set(panel,"directory",data);Rows();PriorityList();Click("priorityBack");
+            Check(list.Items.Count==0&&db.UploadPriorities(account).Targets.Count==1,"关闭管理层不改优先，清空界面缓存");
+            PriorityList();await Apply("priorityClear");
             Rows();Click("parkedTab");
             Check(bar.Visibility==Visibility.Collapsed,"已移出页不提供绕过暂停的优先操作");
             Click("planTab");Select(plan,9);panel.BeginRecheck();
