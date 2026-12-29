@@ -25,6 +25,11 @@ static partial class Program {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.DispatcherUnhandledException+=(_,e)=>{Console.Error.WriteLine(e.Exception);e.Handled=true;app.Shutdown(2);};
         app.Startup+=async (_,_)=>{
+            if(args is ["--upload-priority-mcp"]){
+                try{await UploadPriorityMcpChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
             if(args is ["--ranking-read"]){
                 try{await RankingReadChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
                 catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
@@ -170,6 +175,7 @@ static partial class Program {
             var nativeTools=tools.Where(x=>accepted.Contains(x.GetProperty("name").GetString()!))
                 .ToDictionary(x=>x.GetProperty("name").GetString()!,x=>x,StringComparer.Ordinal);
             var expectedProperties=new Dictionary<string,string[]>(StringComparer.Ordinal){
+                ["get_upload_priority_targets"]=[],["set_upload_priority_target"]=["collection","episode","clear"],
                 ["get_desktop_info"]=[],["stop_all_work"]=["expected_instance_id","expected_revision"],
                 ["shutdown_desktop"]=["expected_instance_id","expected_revision"],
                 ["list_desktop_pages"]=[],["navigate_desktop_page"]=["page_key"],["get_desktop_preferences"]=[],

@@ -135,6 +135,9 @@ internal static class CreatorMcpServer {
         inputSchema=tool.Schema
     }).ToArray();
     static DesktopTool[] NativeDesktopToolSpecs()=>[
+        new("get_upload_priority_targets","Read the signed-in desktop queue's local upload priorities. Episode 0 covers a whole collection. Does not start a workflow or contact the platform.",true,ObjectSchema(),"account"),
+        new("set_upload_priority_target","Change only the signed-in desktop queue's local selection order. Use the positive decimal collection ID as a string. Episode 0 means the whole collection. Set clear=true to remove that exact target. Only collection=\"\", episode=0, clear=true clears all local targets. Does not authorize, start or submit uploads.",false,
+            ObjectSchema(Props(("collection",StringSchema(0,16,"^(?:[1-9][0-9]{0,15})?$")),("episode",IntegerSchema(0,100000)),("clear",BoolSchema())),"collection","episode","clear"),"account"),
         new("get_desktop_info","Read the actual loaded desktop identity, native local task observations and persisted control with a revision. Does not create a workspace or start login.",true,ObjectSchema()),
         new("stop_all_work","Request native stop of local work and the Worker using a fresh desktop instance and revision. Returns observed stop boundaries; cancellation does not prove in-flight I/O or remote receipt completion.",false,LifecycleMutationSchema()),
         new("shutdown_desktop","Request native stop and exit after the reply is flushed. Requires a fresh desktop instance and revision; accepted is distinct from observed process exit. Never kills a process.",false,LifecycleMutationSchema(),Destructive:true),

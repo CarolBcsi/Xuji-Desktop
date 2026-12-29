@@ -27,6 +27,7 @@ $pipeline=@(
     'CreatorNetworkCheck --transfer-review'
     'CreatorNetworkCheck --parallel-preparation'
     'CreatorNetworkCheck --mcp-operations'
+    'CreatorNetworkCheck --upload-priority-mcp'
     'CreatorNamesCheck'
     'SeasonTrialReceiptCheck'
     'NativeUnsubmittedRecoveryCheck'

@@ -79,8 +79,12 @@ public sealed partial class NativeCreator {
         DateTimeOffset At,IReadOnlySet<long> Collections);
     readonly object membershipGate=new();
     MembershipReadback? membershipReadback;
-    MembershipReadback? CurrentReadback=>Volatile.Read(ref membershipReadback) is {} read&&
-        ReferenceEquals(read.Owner,Account)&&ReferenceEquals(read.Source,Directory)?read:null;
+    MembershipReadback? CurrentReadback {
+        get{
+            lock(membershipGate)return Volatile.Read(ref membershipReadback) is {} read&&
+                ReferenceEquals(read.Owner,Account)&&ReferenceEquals(read.Source,Directory)?read:null;
+        }
+    }
     internal CreatorDirectory? ObservedDirectory=>CurrentReadback?.View??Directory;
     internal IReadOnlySet<long> ObservedCollections=>CurrentReadback?.Collections??System.Collections.Immutable.ImmutableHashSet<long>.Empty;
     void ObserveMembers(CreatorDirectory source,long uid,long collection,long[] observed)=>
@@ -259,6 +263,28 @@ public sealed partial class NativeCreator {
             Guard();
         }
         var current=saved;
+        // A receipt reader may see the SQLite commit on another connection
+        // before the transfer task resumes. Publish its checked member order
+        // under the same gate that protects the observer's snapshot. Acquire
+        // only after BEGIN IMMEDIATE so waiting for a writer never holds the
+        // gate. No async call or network request is made inside this section.
+        void CommitReadback(string stage,long[] observedOrder,long? added=null,bool recovered=false){
+            bool entered=false;
+            void Enter(){
+                Monitor.Enter(membershipGate,ref entered);
+                if(Account?.Uid!=saved.Uid||!ReferenceEquals(Directory,original)||!CurrentMembers()||
+                   focused!=null&&!focused.Session.Current)
+                    throw new InvalidDataException("核实期间账号或目录已变化，保留回执等待复查。");
+            }
+            try{
+                db.AdvancePost(current,stage,beforeAdvance:Enter);
+                if(!recovered)focused?.Confirm(observedOrder,added);
+                if(!recovered||focused!=null)
+                    ObserveReceiptMembers(original,saved.Uid,saved.Collection,observedOrder,focused==null?null:record);
+            }finally{
+                if(entered)Monitor.Exit(membershipGate);
+            }
+        }
         var member=group.Members.Contains(saved.Aid);
         if(member&&current.Stage is "等待排序" or "排序待核"&&
             observed.Any(p=>p.Stage is "已受理" or "入集待核"&&group.Members.Contains(p.Aid)))
@@ -291,9 +317,7 @@ public sealed partial class NativeCreator {
                verify.Members.Length!=group.Members.Length+1||!verify.Members.Contains(saved.Aid)||
                !verify.Members.Where(a=>a!=saved.Aid).SequenceEqual(group.Members))return "已请求入集，等待回读。";
             Guard();
-            db.AdvancePost(current,"等待排序");
-            focused?.Confirm(verify.Members,saved.Aid);
-            ObserveReceiptMembers(original,saved.Uid,saved.Collection,verify.Members,focused==null?null:record);
+            CommitReadback("等待排序",verify.Members,saved.Aid);
             return "已核实入集，下次独立回读后核对顺序。";
         }
         long? memberCid=null;
@@ -305,8 +329,7 @@ public sealed partial class NativeCreator {
         if(current.Stage is "已受理" or "入集待核"){
             // A delayed acknowledgement is verified now, not at submission time.
             Guard();
-            db.AdvancePost(current,"等待排序");
-            if(focused!=null)ObserveReceiptMembers(original,saved.Uid,saved.Collection,group.Members,record);
+            CommitReadback("等待排序",group.Members,recovered:true);
             return "已回读核实入集，下次独立回读后核对顺序。";
         }
         // Membership is independently re-read above and the section below must
@@ -340,9 +363,7 @@ public sealed partial class NativeCreator {
                 return "排序回读不一致，暂停复核。";
         }
         Guard();
-        db.AdvancePost(current,"已公开入集并核序");
-        focused?.Confirm(readback,null);
-        ObserveReceiptMembers(original,saved.Uid,saved.Collection,readback,focused==null?null:record);
+        CommitReadback("已公开入集并核序",readback);
         return "公开、入集与集号顺序均已回读。";
     }
     static string ValidateSection(JsonElement detail,long section,long collection){

@@ -57,7 +57,7 @@ public sealed partial class AutoQueuePanel {
             if(preserveResume&&prior.Contains("断点",StringComparison.Ordinal))continue;
             var automatic=item.Revision!=null?OrderScheme+" · 补档 · "+item.Revision.Action:
                 pick.AutomaticReasons.GetValueOrDefault(item.Index,OrderScheme+" · "+pick.KindsByIndex.GetValueOrDefault(item.Index,"新增"));
-            reasons[item.Index]=(manual.Contains((item.Collection,item.Episode))?"手动排序 · ":"")+automatic;
+            reasons[item.Index]=PriorityReason(item,(manual.Contains((item.Collection,item.Episode))?"手动排序 · ":"")+automatic);
         }
         return pick with{PriorityReasonsByIndex=reasons};
     }
@@ -270,7 +270,8 @@ public sealed partial class AutoQueuePanel {
         planPane.Children.Add(CreatorVisual.Table(planRows,"当前没有符合条件的计划项目"));
         CreatorVisual.HideEmpty(rowInfo,TextBlock.TextProperty);
         setPostingTarget.Click+=(_,_)=>SelectViewedChoice();
-        foreach(var view in new UIElement[]{links,orderPane,parkedPane,planPane,setPostingTarget,rowInfo,queueEditHint})
+        BuildPriorityControls();
+        foreach(var view in new UIElement[]{links,priorityBar,orderPane,parkedPane,planPane,setPostingTarget,rowInfo,queueEditHint})
             manualQueuePanel.Children.Add(view);
         manualQueuePanel.Margin=new(0,0,0,6);
     }
@@ -293,6 +294,7 @@ public sealed partial class AutoQueuePanel {
     }
     void ShowOrderDetails(){
         UpdateViewedChoice();
+        RefreshPriorityControls();
         if(planPane.Visibility==Visibility.Visible){
             rowInfo.ToolTip=planRows.SelectedItem is PlanRow detail?$"{detail.Title}\n合集编号 {detail.Collection}":null;
             rowInfo.Text=planRows.SelectedItem is PlanRow row

@@ -51,7 +51,7 @@ public static class CreatorSelection
                                    Dictionary<string,string[]>? byCollection=null,NativePost[]? receipts=null,
                                    bool ascending=false,CreatorQueueItem? requested=null,
                                    IReadOnlyDictionary<string,int>? manualOrder=null,IReadOnlySet<string>? removed=null,
-                                   PriorityMode? priorityMode=null)
+                                   PriorityMode? priorityMode=null,Func<CreatorQueueItem,int>? priorityTarget=null)
     {
         if (index?.Items == null || index.Items.Any(x => x == null) ||
             plans == null || plans.Any(x => x == null) || history == null || history.Any(x => x == null))
@@ -151,7 +151,8 @@ public static class CreatorSelection
             &&removed?.Contains(QueueKey(item))!=true;
         Dictionary<int,string> PriorityReasons()=>allCandidates.ToDictionary(x=>x.Item.Index,
             x=>(Manual(x.Item)?"手动排序 · ":"")+reasons[x.Item.Index]);
-        CreatorQueueItem[] Choices()=>eligible.OrderBy(x=>manualOrder?.GetValueOrDefault(QueueKey(x.Item),int.MaxValue)??int.MaxValue)
+        CreatorQueueItem[] Choices()=>eligible.OrderBy(x=>priorityTarget?.Invoke(x.Item)??int.MaxValue)
+            .ThenBy(x=>manualOrder?.GetValueOrDefault(QueueKey(x.Item),int.MaxValue)??int.MaxValue)
             .ThenBy(x=>automatic[x.Item.Index]).Select(x=>x.Item).ToArray();
         CreatorPick Unavailable()=>new(null,"手选集的文件、回执或资格已变，请重新选择。不会改投其他集。",
             eligible.Count,excluded){Choices=Choices(),ParkedChoices=parked,ExcludedByIndex=excludedByIndex,

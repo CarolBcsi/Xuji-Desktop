@@ -112,7 +112,8 @@ public sealed partial class CreatorWorkspace {
             r.Restricted&&r.Output.Length>0&&(r.Action==NativeReview.First&&r.Edit==null||r.CanSubmitLinked)&&
             !deferred.Contains(r.Aid)&&
             Store.TrafficDirectoryMatches(r,directory,now))
-            .OrderBy(r=>positions.GetValueOrDefault((r.Collection.ToString(),r.Episode))?.Position??int.MaxValue)
+            .OrderBy(r=>permit.PriorityTurn.Order.Rank(r.Collection,r.Episode))
+            .ThenBy(r=>positions.GetValueOrDefault((r.Collection.ToString(),r.Episode))?.Position??int.MaxValue)
             .ThenByDescending(r=>r.Edit!=null)
             .ThenBy(r=>primary!=null&&r.Collection.ToString()==primary.Collection)
             .ThenBy(r=>posts[r.Aid].Updated).ThenBy(r=>r.Episode).ToArray();
@@ -150,6 +151,7 @@ public sealed partial class CreatorWorkspace {
         var deferred=trafficDeferred.Where(p=>p.Key.Owner==user.Uid&&p.Value>now).Select(p=>p.Key.Aid).ToHashSet();
         var rows=TrafficCandidates(db,user.Uid,directory,permit,now,deferred,parallel?.Primary);
         foreach(var (row,post) in rows){
+            if(!permit.PriorityTurn.Allows(row.Collection,row.Episode))continue;
             // A side transfer can only stage an original edit. A linked new
             // submission must always go back through the main account queue.
             if(parallel!=null&&(!CanStageTrafficEdit(row)||parallel.TargetAid>0&&parallel.TargetAid!=row.Aid))continue;

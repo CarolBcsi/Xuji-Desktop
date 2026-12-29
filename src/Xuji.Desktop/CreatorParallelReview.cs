@@ -191,7 +191,7 @@ public sealed partial class CreatorWorkspace {
                     task=plan.Next(priority,ascending,permit);
                 }
                 var preserved=read.ProtectedForCleanup(owner.Uid);
-                foreach(var row in read.ReviewCandidates(owner.Uid,allowed).OrderByDescending(Selected)){
+                foreach(var row in read.ReviewCandidates(owner.Uid,allowed).OrderBy(x=>permit.PriorityTurn.Order.Rank(x.Collection,x.Episode)).ThenByDescending(Selected)){
                     if(LaneFor(row)!=work.Lane||!Available(row.Collection,row.Episode)||!permit.AllowsReview(row)||!read.CurrentRevisionMode(row)||
                        preserved.Contains(row.Aid))continue;
                     if(task!=null&&!Selected(row)&&DispatchSettings.Rank(priority,task.Kind)<=

@@ -26,13 +26,15 @@ internal sealed record NativeQueuePlan(CreatorAutoSnapshot Snapshot,LocalQueueEn
     internal NativeQueueHold[] Holds {get;init;}=[];
     internal NativeQueueNotice[] Notices {get;init;}=[];
     internal NativePlannedEpisode[] Schedule {get;init;}=[];
-    IEnumerable<LocalQueueEntry> Candidates(PriorityMode priority,bool ascending,NativeAutoSlot? permit){
+    internal IEnumerable<LocalQueueEntry> Candidates(PriorityMode priority,bool ascending,NativeAutoSlot? permit){
         var now=DateTimeOffset.UtcNow;
         if(permit!=null&&!permit.ValidAt(now))return [];
         var eligible=Pending.Where(x=>permit==null||permit.IncludesLocal&&permit.OriginReady(x.Subject,now)&&
             permit.LocalInputReady(x,now)&&permit.EpisodeReady(x.Collection.ToString(CultureInfo.InvariantCulture),x.Raw.Episode,now)&&
             permit.SynopsisReady(x.Collection.ToString(CultureInfo.InvariantCulture),x.Raw.Episode,now)&&permit.CoversFresh(x));
-        return eligible.OrderByDescending(x=>x.HeldSplit!=null).ThenBy(x=>DispatchSettings.Rank(priority,x.Kind))
+        var order=permit?.PriorityTurn.Order;
+        return eligible.OrderBy(x=>order?.Rank(x.Collection,x.Raw.Episode)??int.MaxValue)
+            .ThenByDescending(x=>x.HeldSplit!=null).ThenBy(x=>DispatchSettings.Rank(priority,x.Kind))
             .ThenBy(x=>x.Name,StringComparer.Ordinal).ThenBy(x=>ascending?x.Raw.Episode:-x.Raw.Episode);
     }
     internal LocalQueueEntry? Next(PriorityMode priority,bool ascending,NativeAutoSlot? permit=null)=>

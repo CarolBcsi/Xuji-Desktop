@@ -502,7 +502,10 @@ public sealed partial class CreatorWorkspace {
                 if(queue.RankingFailed){Disarm("held","排片失败，请核对原因。");return;}
                 if(permit.Continuous){
                     if(queue.ReadySeries is {} ready)TryStartParallelSeries(permit,account,ready);
-                    if(queue.Current is {} chosen&&queue.SeriesRequest(chosen)!=null){
+                    // A second prepared episode can use the foreground transfer while
+                    // the first owns the split lane. Commits remain serialized.
+                    if(queue.Current is {} chosen&&queue.SeriesRequest(chosen)!=null&&
+                       !UseSecondSeriesLane(permit,chosen,parallelSeries?.Transfer)){
                         autoState="waiting";
                         if(parallelSeries!=null){
                             automaticHint.Text=flowHint.Text=status.Text=ParallelSeriesLabel;
@@ -585,6 +588,10 @@ public sealed partial class CreatorWorkspace {
                             return;
                         }
                     }
+                }
+                if(permit.Continuous&&!permit.PriorityTurn.Allows(item)){
+                    Handoff("优先顺序已变化，正在核对本轮下一集。");
+                    return;
                 }
                 queue.SetClaimedItem(item);
                 claimed=item;

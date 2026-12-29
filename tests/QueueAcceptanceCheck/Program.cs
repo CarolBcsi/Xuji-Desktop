@@ -28,6 +28,7 @@ static partial class Program {
                 if(args is [] or ["--live-order"])await LiveOrder();
                 if(args is [] or ["--revision-order"])await RevisionOrder();
                 if(args is [] or ["--schedule"])SchedulePlan();
+                if(args is [] or ["--priority-controls"])await PriorityControls();
                 Console.WriteLine($"PASS queue acceptance {passed} assertions; no window, worker, network or account session started");
                 app.Shutdown(0);
             }catch(Exception error){Console.Error.WriteLine(error);app.Shutdown(1);}

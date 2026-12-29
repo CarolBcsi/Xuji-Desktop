@@ -136,6 +136,7 @@ static partial class Program {
             Check(!series.PrioritizeResume&&series.Executable(pick).Next==head,
                 "缓存已被领取或失效，不撤掉原排片");
             SeriesResumeQueueChecks(head,listed);
+            PriorityLaneChecks(permit,head,listed,local,extension);
             Check(CreatorWorkspace.UploadingEpisode(head with{PartOrigins=[head with{Episode=12}]},71,12)&&
                 !CreatorWorkspace.UploadingEpisode(head,72,9),"传输中的分 P 每集均保留，不误拦其他合集");
             typeof(AutoQueuePanel).GetProperty("NativePlan",Flags)!.SetValue(queue,

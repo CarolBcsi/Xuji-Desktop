@@ -87,7 +87,7 @@ public sealed partial class Store {
     // generic "any receipt means duplicate" filter a second time.
     internal static (CreatorQueueIndex Index,CreatorPick Pick) MergeRevisions(CreatorQueueIndex index,
         CreatorPick ordinary, CreatorQueueItem[] revisions, PriorityMode mode,bool ascending,
-        IReadOnlyDictionary<string,int> order,IReadOnlySet<string> removed){
+        IReadOnlyDictionary<string,int> order,IReadOnlySet<string> removed,UploadPriorityOrder? priorityTarget=null){
         if(revisions.Length==0)return (index,ordinary);
         static string Key(CreatorQueueItem item)=>item.Collection+"/"+item.Episode;
         var keys=revisions.Select(Key).ToHashSet();
@@ -96,7 +96,8 @@ public sealed partial class Store {
             .Concat(revisions.OrderBy(i=>ascending?i.Episode:-i.Episode)).ToArray();
         string Kind(CreatorQueueItem i)=>i.Revision!=null?"补档":ordinary.KindsByIndex.GetValueOrDefault(i.Index,ordinary.Kind);
         int Rank(CreatorQueueItem i)=>DispatchSettings.Rank(mode,Kind(i));
-        var sorted=sequence.OrderBy(i=>order.GetValueOrDefault(Key(i),int.MaxValue)).ThenBy(Rank).ToArray();
+        var sorted=sequence.OrderBy(i=>priorityTarget?.Rank(i)??int.MaxValue)
+            .ThenBy(i=>order.GetValueOrDefault(Key(i),int.MaxValue)).ThenBy(Rank).ToArray();
         var choices=sorted.Where(i=>!removed.Contains(Key(i))).ToArray();
         var parked=sorted.Where(i=>removed.Contains(Key(i))).ToArray();
         var next=choices.FirstOrDefault();

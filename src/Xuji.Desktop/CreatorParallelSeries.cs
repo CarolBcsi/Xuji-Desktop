@@ -17,6 +17,11 @@ public sealed partial class CreatorWorkspace {
         }
     }
     ParallelSeries? parallelSeries;
+    internal static bool UseSecondSeriesLane(NativeAutoSlot permit,CreatorQueueItem item,NativeSeriesTransfer? other){
+        var turn=permit.PriorityTurn;
+        return turn.Active&&turn.Allows(item)&&other is {Committing:false,Waiting:false}&&
+            !other.Conflicts(item)&&long.TryParse(item.Collection,out var id)&&!permit.IsClaiming(id,item.Episode);
+    }
     string ParallelSeriesLabel=>parallelSeries?.Label??"";
     void CancelParallelSeries()=>parallelSeries?.Cancel();
     void WakeSeries(ParallelSeries run){
@@ -35,7 +40,7 @@ public sealed partial class CreatorWorkspace {
     // Can start on a queue refresh or when a render finishes mid-upload.
     // A preparation lease is not a submission. Recheck it before claiming.
     void TryStartParallelSeries(NativeAutoSlot permit,NativeIdentity user,SeriesPartRequest request){
-        if(parallelSeries!=null||closed||VerificationPending||slot!=permit||!permit.Continuous||
+        if(parallelSeries!=null||closed||VerificationPending||slot!=permit||!permit.Continuous||!permit.PriorityTurn.Allows(request.Item)||
            request.Uid!=user.Uid||client is not {} active||!ReferenceEquals(active.Account,user)||
            flowOwner?.PreparingFlow!=true||CreatorProfile.Paused||uploadScopePaused||rights.SelectedIndex!=0||
            follow.IsChecked!=true||queue.RankingFailed||active.RefreshingDirectory||active.Directory is not {} data||

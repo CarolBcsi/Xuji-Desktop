@@ -66,10 +66,10 @@ public sealed partial class Store {
             if(post.Aid<=0||post.Updated==default||post.Updated>DateTimeOffset.UtcNow||
                post.Stage is not ("已受理" or "已公开入集并核序" or "入集待核" or "等待排序" or "排序待核")||
                !rows.TryGetValue(post.Aid,out var row)||!ReceiptIdentityMatches(post,row)||
-               row.PendingEdit!=null||
+                row.PendingEdit!=null||row.Reason==null||
                row.Edit is {Phase:not NativeTrafficEdit.Restored}||keep.Contains(post.Aid)||
                NativeReview.TrafficAffected(0,row.Reason)||NativeReview.SubmissionForbidden(row.Reason)||
-               NativeReview.SexualReason(row.Reason,true))continue;
+                NativeReview.SexualReason(row.Reason,true)||NativeTrafficEdit.StillProcessing(row.Reason))continue;
             bool accepted=row is {Action:NativeReview.Public,Passed:true,Output:"",Digest:""};
             // A later "under review", a missing record or an older return cannot
             // dispose of a pending edit. Only a verified new generation qualifies.

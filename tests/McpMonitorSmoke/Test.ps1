@@ -20,6 +20,7 @@ $cases = @(
     @{ Name = 'protocol-ignored'; Match = 'FAIL unsupported modern protocol rejected' },
     @{ Name = 'native-allowlist-missing'; Match = 'FAIL direct creator operations match the exact native-control allowlist' },
     @{ Name = 'native-direct-missing'; Match = 'FAIL direct creator operations match the exact native-control allowlist' },
+    @{ Name = 'priority-implicit-clear'; Match = 'FAIL upload priority reads and local targeting require explicit scopes' },
     @{ Name = 'shutdown-unguarded'; Match = 'FAIL desktop lifecycle tools separate reads' },
     @{ Name = 'preferences-duplicates'; Match = 'FAIL desktop preferences expose a guarded partial update' },
     @{ Name = 'unbound-required'; Match = 'FAIL unbound season pagination and native creation expose exact candidate identity schemas' },

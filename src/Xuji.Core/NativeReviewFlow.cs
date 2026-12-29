@@ -333,7 +333,7 @@ public sealed partial class Store {
     }
 
     internal void ObserveReviews(long uid,CreatorDirectory directory,NativePost? confirmed=null,bool previouslyPublic=false,
-        IReadOnlySet<long>? checkedAids=null,IReadOnlyList<NativePost>? transferTargets=null){
+        IReadOnlySet<long>? checkedAids=null,IReadOnlyList<NativePost>? transferTargets=null,NativeCreator? reader=null){
         if(uid<=0||directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50)||
             directory.Captured>DateTimeOffset.UtcNow||directory.Captured<DateTimeOffset.UtcNow.AddMinutes(-40))
             throw new InvalidDataException("请刷新账号目录后再核对审核状态。");
@@ -361,6 +361,18 @@ public sealed partial class Store {
                     p.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核","待回查","");
                 if(current.Bvid!=p.Bvid||current.Title!=p.Title||current.Collection!=p.Collection||current.Episode!=p.Episode)continue;
                 if(current.PendingEdit!=null)continue;
+                // The same AID, BV and title survive a CID replacement. A cached
+                // rejection from before that edit must not retire the new file.
+                // A focused read advances only the verified AID, never the age
+                // of the entire directory. A caller's ID list is not evidence.
+                if(p.Updated>directory.Captured&&(current.Action=="编辑已受理"||RevisionEditSequence(current)>0)&&
+                   (checkedAids==null||reader?.Account?.Uid!=uid||
+                    !reader.VerifiedSince(directory,p.Aid,p.Updated,p.Collection)))continue;
+                if(current is {Action:"编辑已受理",SeriesRound:null,Split:null,Edit:null}&&
+                   videos.TryGetValue(p.Aid,out var pending)&&pending.Bvid==p.Bvid&&pending.Title==p.Title&&
+                   pending.State is 0 or -2 or -4&&NativeTrafficEdit.StillProcessing(pending.Reason)&&
+                   !NativeReview.SexualReason(pending.Reason,current.HadPublicReceipt)&&
+                   !NativeReview.SubmissionForbidden(pending.Reason))continue;
                 if(!current.HadPublicReceipt&&p.Stage=="已受理"&&
                    (current.Replaces!=null||current.Attempt>0||current.Action=="编辑已受理")&&
                    VerifiedPublicHistory(current,p,old,history??=PreviousForCleanup(uid)))

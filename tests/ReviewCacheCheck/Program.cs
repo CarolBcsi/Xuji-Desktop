@@ -59,8 +59,42 @@ var ready=Render(11);
 Check(Sweep(true).Files==0&&File.Exists(ready.Output),"出片在队列中，保留");
 var sent=Send(ready);
 Check(Sweep(true).Files==0&&File.Exists(ready.Output),"已受理尚未核对新 CID，保留");
+CreatorDirectory Snapshot(NativeReview row,DateTimeOffset at,int state,string reason)=>
+    new(at,[new(row.Aid,row.Bvid,row.Title,state,reason)],[new(row.Collection,"测试",0,0,[],true)],1);
+var oldReturn=Snapshot(sent,DateTimeOffset.UtcNow.AddSeconds(-1),-2,"退回仅自见 · 请修改");
 Confirm(sent);
 Check(Sweep(true).Files==0&&File.Exists(ready.Output),"新 CID 回读成功但待审，保留");
+var underReview=Review(11);
+void PreserveNewEdit(CreatorDirectory view,string reason,bool focused=false){
+    db.ObserveReviews(uid,view,checkedAids:focused?new HashSet<long>{11}:null);
+    var sweep=Sweep(true);
+    Check(Review(11)==underReview&&sweep is {Files:0,Archived:0,Rejected:0}&&File.Exists(ready.Output),reason);
+}
+PreserveNewEdit(oldReturn,"换源前的同名退回目录不能作废新 CID 的成片");
+PreserveNewEdit(oldReturn,"只有定点名单而没有新读证据同样不回写",true);
+PreserveNewEdit(Snapshot(sent,oldReturn.Captured,0,"开放浏览"),"旧目录中的公开状态也不能归档新 CID");
+PreserveNewEdit(Snapshot(sent,DateTimeOffset.UtcNow,-2,"退回仅自见 · 正在复审中"),"退回和审核中的混合状态不能清理");
+PreserveNewEdit(Snapshot(sent,DateTimeOffset.UtcNow,0,"开放浏览 · 修改内容待审核"),"旧稿仍公开而新内容待审核时不归档");
+// Adopt an isolated focused read. Its own clock can advance while the full
+// directory remains older than the edit. No account or service is contacted.
+using(var focus=new NativeCreator(new OfflineOnly(),new OfflineOnly())){
+    var account=new NativeIdentity(uid,"fixture");
+    var type=typeof(NativeCreator);
+    type.GetProperty(nameof(NativeCreator.Account))!.SetValue(focus,account);
+    type.GetProperty(nameof(NativeCreator.Directory))!.SetValue(focus,oldReturn);
+    var owner=type.GetField("prefetchOwner",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(focus)!;
+    var detail=new NativeDetail(11,sent.Bvid,sent.Title,0,"开放浏览","",null,"",null,120,null,null,null,1,null,null,"");
+    var patch=new NativeDirectoryPrefetch(owner,account,oldReturn,oldReturn,
+        Snapshot(sent,oldReturn.Captured,0,"开放浏览"),DateTimeOffset.UtcNow,default,
+        new(){[11]=(detail,72,1)},new(){[72]=new(72,"测试",0,[],null)},[],"");
+    if(!focus.AdoptPrefetch(patch,default))throw new Exception("模拟定点目录未被接收");
+    var fresh=focus.Directory!;
+    db.ObserveReviews(uid,fresh,checkedAids:new HashSet<long>{11},reader:focus);
+    Check(fresh.Captured==oldReturn.Captured&&Review(11) is {Action:NativeReview.Public,Passed:true},
+        "新核实的本账号单稿及所属合集可独立更新，无需全量刷新");
+    db.ObserveReviews(uid,oldReturn,checkedAids:new HashSet<long>{11},reader:focus);
+    Check(Review(11) is {Action:NativeReview.Public,Passed:true},"旧目录不能借用其他快照的定点核验结果");
+}
 Observe(11,0);
 var preview=Sweep();
 Check(preview is {Files:0,Archived:1,Bytes:0}&&File.Exists(ready.Output),"通过后只预览，不修改文件");
@@ -161,8 +195,28 @@ using(var hold=File.OpenRead(inUse)){
 using(var sql=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
     DataSource=RuntimePaths.Database,Pooling=false}.ToString())){
     sql.Open();
-    var spare=Twin();
     using var cmd=sql.CreateCommand();
+    var legacy=Render(51);
+    Confirm(Send(legacy));
+    var latest=Review(51);
+    foreach(var mixed in new[]{
+        latest with{Action=NativeReview.Public,Passed=true,Reason=null!},
+        latest with{Action=NativeReview.Second,Reason="退回仅自见 · 审核中"},
+        latest with{Action=NativeReview.Public,Passed=true,Reason="开放浏览 · 正在转码中"}
+    }){
+        cmd.Parameters.Clear();
+        cmd.CommandText="UPDATE native_reviews SET record=$body WHERE uid=$uid AND aid=$aid";
+        cmd.Parameters.AddWithValue("$body",System.Text.Json.JsonSerializer.Serialize(mixed));
+        cmd.Parameters.AddWithValue("$uid",uid);
+        cmd.Parameters.AddWithValue("$aid",mixed.Aid);
+        if(cmd.ExecuteNonQuery()!=1)throw new Exception("未写入模拟旧回执");
+        Check(Sweep(true) is {Files:0,Archived:0}&&File.Exists(legacy.Output),
+            "旧库审核说明缺失或状态冲突时不能回收或归档 · "+(mixed.Reason??"缺失"));
+    }
+    Observe(51,0);
+    Check(Sweep(true).Archived==1&&!File.Exists(legacy.Output),"同代次明确通过后仍可归档");
+    var spare=Twin();
+    cmd.Parameters.Clear();
     cmd.CommandText="CREATE TABLE IF NOT EXISTS native_held_episode_split(uid INTEGER,record TEXT);";
     cmd.ExecuteNonQuery();
     cmd.CommandText="INSERT INTO native_held_episode_split(uid,record) VALUES(1000,$body)";
@@ -173,4 +227,8 @@ using(var sql=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqli
 }
 sealed class InlineProgress(Action<string> report):IProgress<string>{
     public void Report(string text)=>report(text);
+}
+sealed class OfflineOnly:HttpMessageHandler{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)=>
+        throw new InvalidOperationException("隔离测试禁止网络请求");
 }

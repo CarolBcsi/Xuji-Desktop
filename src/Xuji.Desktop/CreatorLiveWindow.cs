@@ -85,6 +85,11 @@ public sealed partial class CreatorWorkspace:UserControl {
         covers.Prefer(queue.SelectedPreferences.Cover);
         queue.CoverChanged+=_=>ChooseQueueCover(queue.Current);
         BuildCollectionCovers();
+        queue.PriorityTargetsChanged+=()=>{
+            renderReady=true;
+            if(running==null&&!controlling&&slot is {Continuous:true})
+                ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
+        };
         queue.TransmittingEdit=()=>parallelEdit is {State:"transmitting"} run?run.Row:null;
         queue.DeferredEdits=uid=>trafficDeferred.Where(x=>x.Key.Owner==uid&&x.Value>DateTimeOffset.UtcNow)
             .Select(x=>x.Key.Aid).ToHashSet();

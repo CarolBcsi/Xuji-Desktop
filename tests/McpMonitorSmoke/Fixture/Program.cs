@@ -25,6 +25,8 @@ object Schema(object? properties = null, string[]? required = null) =>
 object Tool(string name, bool readOnly, object? schema = null, bool destructive = false, bool openWorld = false) =>
     new { name, annotations = new { readOnlyHint = readOnly, destructiveHint = destructive, openWorldHint = openWorld }, inputSchema = schema ?? Schema() };
 string[] nativeNames = [
+    "use_all_adapted_sources", "list_source_lines", "list_replacement_cleanup", "set_replacement_cleanup", "request_mosaic_redo",
+    "get_upload_priority_targets", "set_upload_priority_target",
     "list_sources", "refresh_animeflow_sources", "set_source_network", "set_download_parallelism", "refresh_animeko_sources", "inspect_animeko_catalog", "review_source_hold", "set_source_download", "set_source_enabled", "move_source", "pin_source", "list_blocked_lines", "replace_blocked_lines",
     "get_render_preferences", "set_render_preferences", "get_auto_tail_recipes", "set_auto_tail_recipes", "list_watchlist", "track_bangumi_subject", "set_watch_permission",
     "list_scope_pauses", "set_scope_pause", "set_creator_pause",
@@ -59,6 +61,11 @@ object preferences = new {
     }
 };
 object NativeTool(string name) => name switch {
+    "set_upload_priority_target" => Tool(name, false, Schema(new {
+        collection = new { type = "string", minLength = 0, maxLength = 16, pattern = "^(?:[1-9][0-9]{0,15})?$" },
+        episode = new { type = "integer", minimum = 0, maximum = 100000 },
+        clear = new { type = "boolean" }
+    }, scenario == "priority-implicit-clear" ? ["collection", "episode"] : ["collection", "episode", "clear"])),
     "list_unbound_creator_seasons" => Tool(name,true,unboundSchema),
     "manage_creator_season" => Tool(name,false,Schema(new{action=new{@enum=new[]{"add","dissolve","release"}}}),destructive:true),
     "create_creator_season" => Tool(name,false,createSchema,destructive:scenario=="create-destructive"),

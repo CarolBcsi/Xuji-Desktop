@@ -381,7 +381,8 @@ internal sealed partial class NativeAutoSlot {
         if(uid<=0||allowed.Count+splits.Count==0||db.Control()!=state)
             throw new InvalidOperationException("未找到当前账号可用的 Bangumi 三开名单或队列代次已变化。");
         return new(uid,allowed,state,continuous?DateTimeOffset.MaxValue:now.AddHours(4),category,newOnly,continuous,splits){
-            AllowCleanup=continuous&&allowCleanup};
+            AllowCleanup=continuous&&allowCleanup,
+            PriorityTurn=continuous?new(db.UploadPriorities(uid),int.MaxValue):UploadPriorityTurn.None};
     }
     internal bool Includes(CreatorQueueItem item){
         if(item.Collection==""||!SynopsisReady(item.Collection,item.Episode,DateTimeOffset.UtcNow)||

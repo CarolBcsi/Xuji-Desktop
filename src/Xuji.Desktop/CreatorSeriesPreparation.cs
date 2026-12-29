@@ -14,20 +14,21 @@ public sealed partial class CreatorWorkspace {
         var policies=db.SeriesSplitSettings(uid).Where(s=>s.Collection>0).Select(s=>s.Collection.ToString()).ToHashSet();
         if(policies.Count==0)return null;
         var snapshot=NativeLibraryQueue.Build(db,directory,uid,ct,transmitting).Snapshot;
-        var queue=new CreatorQueueIndex(snapshot.Queue.Items.Select(x=>policies.Contains(x.Collection)&&
+        var order=permit.PriorityTurn;
+        var queue=new CreatorQueueIndex(snapshot.Queue.Items.Select(x=>order.Allows(x)&&policies.Contains(x.Collection)&&
             x.Fresh!=null&&x.Fresh.Local?.HeldSplit==null&&permit.Includes(x)&&long.TryParse(x.Collection,out long id)&&
             !UploadingEpisode(transmitting,id,x.Episode)&&!permit.IsClaiming(id,x.Episode)?x:x with{Enabled=false}).ToArray());
         var manual=db.ManualUploadQueue(uid);
         var pick=CreatorSelection.Pick(queue,snapshot.Titles.Plans,snapshot.Titles.History,DateTimeOffset.Now,
             directory:directory,cancellation:ct,byCollection:NativeAlias.Index(db,directory),receipts:db.NativePosts(uid),
             ascending:ascending,manualOrder:manual.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position),
-            removed:manual.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(),priorityMode:priority);
+            removed:manual.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(),priorityMode:priority,priorityTarget:order.Order.Rank);
         return pick.Next==null?null:SeriesPartRequest.For(db,uid,pick.Next);
     }
     async Task<bool> PrepareSeriesCandidate(NativeAutoSlot permit,NativeIdentity owner,RenderWork work,
         Func<bool> current,Func<RenderTarget,Task<bool>> reserve,IProgress<string> progress,CancellationToken ct){
         if(!work.Split||!current()||!permit.PreparedSeries.Empty)return false;
-        async Task<bool> Reserve(SeriesPartRequest candidate)=>candidate.Uid==owner.Uid&&permit.Includes(candidate.Item)&&
+        async Task<bool> Reserve(SeriesPartRequest candidate)=>candidate.Uid==owner.Uid&&permit.PriorityTurn.Allows(candidate.Item)&&permit.Includes(candidate.Item)&&
             permit.EpisodeReady(candidate.Item.Collection,candidate.Item.Episode,DateTimeOffset.UtcNow)&&
             await reserve(new(candidate.Collection,candidate.Item.Episode,
                 candidate.Item.Fresh!.Local?.Raw.Path??candidate.Item.File,candidate.Item.File));
@@ -77,7 +78,7 @@ public sealed partial class CreatorWorkspace {
             },ct);
             if(!current())return false;
             using var latest=new Store(database);
-            if(!request.Allowed(latest,permit)||!permit.PreparedSeries.Offer(batch))return false;
+            if(!permit.PriorityTurn.Allows(row)||!request.Allowed(latest,permit)||!permit.PreparedSeries.Offer(batch))return false;
             offered=true;
             renderReady=true;
             splitReviewTurn=true;

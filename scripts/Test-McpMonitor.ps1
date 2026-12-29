@@ -106,6 +106,7 @@ try{
         'list_render_tasks','cancel_render_task','retry_render_task','get_creator_account','list_creator_collections','list_creator_receipts','inspect_creator_receipt','inspect_creator_processing',
         'list_unbound_creator_seasons','manage_creator_season','create_creator_season',
         'get_media_paths','set_media_paths','list_creator_collection_members','list_membership_audit','list_edit_receipts',
+        'get_upload_priority_targets','set_upload_priority_target',
         'list_posting_holds','check_posting_source','resume_posting_hold','request_mosaic_redo',
         'list_desktop_pages','navigate_desktop_page','get_desktop_preferences','set_desktop_preferences',
         'get_desktop_info','stop_all_work','shutdown_desktop')
@@ -113,6 +114,19 @@ try{
     $directNativeNames=@($toolNames | Where-Object {$_ -cin $expectedNativeNames})
     Check ($declaredNativeNames.Count -eq $expectedNativeNames.Count -and (SameNames $declaredNativeNames $expectedNativeNames) -and
         (SameNames $directNativeNames $expectedNativeNames)) 'direct creator operations match the exact native-control allowlist'
+    $priorityRead=$tools | Where-Object name -CEQ 'get_upload_priority_targets'
+    $priorityWrite=$tools | Where-Object name -CEQ 'set_upload_priority_target'
+    Check ($priorityRead.annotations.readOnlyHint -eq $true -and $priorityRead.annotations.openWorldHint -eq $false -and
+        $priorityRead.inputSchema.additionalProperties -eq $false -and @($priorityRead.inputSchema.properties.PSObject.Properties).Count -eq 0 -and
+        $priorityWrite.annotations.readOnlyHint -eq $false -and $priorityWrite.annotations.openWorldHint -eq $false -and
+        $priorityWrite.annotations.destructiveHint -eq $false -and $priorityWrite.inputSchema.additionalProperties -eq $false -and
+        (SameNames @($priorityWrite.inputSchema.properties.PSObject.Properties.Name) @('collection','episode','clear')) -and
+        (SameNames @($priorityWrite.inputSchema.required) @('collection','episode','clear')) -and
+        $priorityWrite.inputSchema.properties.collection.type -ceq 'string' -and
+        $priorityWrite.inputSchema.properties.collection.pattern -ceq '^(?:[1-9][0-9]{0,15})?$' -and
+        $priorityWrite.inputSchema.properties.episode.type -ceq 'integer' -and
+        $priorityWrite.inputSchema.properties.episode.minimum -eq 0 -and $priorityWrite.inputSchema.properties.episode.maximum -eq 100000 -and
+        $priorityWrite.inputSchema.properties.clear.type -ceq 'boolean') 'upload priority reads and local targeting require explicit scopes'
     $infoTool=$tools | Where-Object name -CEQ 'get_desktop_info'
     $stopTool=$tools | Where-Object name -CEQ 'stop_all_work'
     $shutdownTool=$tools | Where-Object name -CEQ 'shutdown_desktop'

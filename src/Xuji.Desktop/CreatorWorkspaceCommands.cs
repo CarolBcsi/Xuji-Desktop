@@ -43,6 +43,8 @@ public sealed partial class CreatorWorkspace
 
     async Task<CreatorReply> HandleMcpControlAsync(CreatorControlRequest request)
     {
+        if(request.Operation is "get_upload_priority_targets" or "set_upload_priority_target")
+            return await HandleMcpUploadPriorityAsync(request);
         var mediaPaths=HandleMcpMediaPathControl(request);
         if(mediaPaths is not null)return mediaPaths;
         var members=HandleMcpCollectionMembersControl(request);

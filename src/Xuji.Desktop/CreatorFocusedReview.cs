@@ -258,7 +258,7 @@ public sealed partial class CreatorWorkspace {
     void ApplyReviewChanges(NativeCreator active,NativeIdentity user,NativeAutoSlot grant,HashSet<long> ids){
         using var db=new Store(RuntimePaths.Database);
         if(ids.Count>0){
-            db.ObserveReviews(user.Uid,active.Directory!,checkedAids:ids);
+            db.ObserveReviews(user.Uid,active.Directory!,checkedAids:ids,reader:active);
             grant.DropStoppedShows(db,user.Uid,DateTimeOffset.UtcNow);
             // A final decision must verify the entire prior submission chain.
             if(db.NativeReviews(user.Uid).Any(r=>ids.Contains(r.Aid)&&r.Action=="同集历史稿件待核"))

@@ -154,21 +154,22 @@ public sealed partial class AutoQueuePanel {
     internal bool PrioritizeSeriesResume=>seriesQueue.PrioritizeResume;
     internal SeriesPartRequest? SeriesRequest(CreatorQueueItem item)=>seriesQueue.Request(item);
     internal SeriesPartRequest? ReadySeries=>workflowPick==null?null:seriesQueue.Ordered(workflowPick.Choices)
-        .FirstOrDefault(x=>!seriesQueue.Waiting(x.Item)&&Scope?.PreparedSeries.Has(x)==true);
+        .FirstOrDefault(x=>!seriesQueue.Waiting(x.Item)&&Scope is {} grant&&grant.PriorityTurn.Allows(x.Item)&&grant.PreparedSeries.Has(x));
     // Whole-series cuts have their own transfer lane. Prefer a ready
     // ordinary row on the foreground lane even if a cut ranks first.
     // Keep the complete visible order and all per-row priority reasons.
     internal static CreatorPick ForegroundPick(SeriesQueue series,CreatorPick available,NativeAutoSlot permit){
         bool Free(CreatorQueueItem row)=>!long.TryParse(row.Collection,out long id)||!permit.IsClaiming(id,row.Episode);
-        var choices=available.Choices.Where(Free).ToArray();
-        var next=choices.FirstOrDefault(x=>series.Request(x)==null)??choices.FirstOrDefault();
+        var turn=permit.PriorityTurn;
+        var choices=available.Choices.Where(x=>Free(x)&&turn.Allows(x)).ToArray();
+        var next=turn.Active?choices.FirstOrDefault():choices.FirstOrDefault(x=>series.Request(x)==null)??choices.FirstOrDefault();
         if(ReferenceEquals(next,available.Next)&&choices.Length==available.Choices.Length)return available;
         return available with{Next=next,Choices=choices,Eligible=choices.Length,
             Kind=next==null?"":next.Revision!=null?"补档":available.KindsByIndex.GetValueOrDefault(next.Index,"新增"),
             Basis=next==null?"等待可投稿件。":"分 P 独立传输，继续处理已就绪的其他稿件。"};
     }
     internal SeriesPartRequest[] PendingSeries=>workflowPick==null?[]:
-        seriesQueue.PreparationOrder(workflowPick);
+        seriesQueue.PreparationOrder(workflowPick).Where(x=>Scope?.PriorityTurn.Allows(x.Item)!=false).ToArray();
     internal SeriesPartRequest? RenderingSeries;
     const string SeriesStage="整部名单分 P";
     const string SeriesWait="等待分 P 切片并核验全部分段，完成后按原顺序排片。";
