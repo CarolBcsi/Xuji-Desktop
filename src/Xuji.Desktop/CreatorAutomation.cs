@@ -111,6 +111,7 @@ public sealed partial class CreatorWorkspace {
         if(grant!=slot||!grant.Continuous||post is not {Stage:"未提交，待复核",Aid:0,Bvid:""}||
            due<=post.Updated||post.Uid!=client?.Account?.Uid)return;
         if(nextPartSnapshot==null||due<nextPartSnapshot)nextPartSnapshot=due;
+        priorityReadClock?.Wake();
         if(grant.PriorityTurn.Order.Rank(post.Collection,post.Episode)==int.MaxValue)return;
         fullReadRequired=renderReady=true;
     }

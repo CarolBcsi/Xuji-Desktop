@@ -36,7 +36,11 @@ public sealed partial class CreatorWorkspace {
             await reserve(new(candidate.Collection,candidate.Item.Episode,
                 candidate.Item.Fresh!.Local?.Raw.Path??candidate.Item.File,candidate.Item.File));
         SeriesPartRequest? request=null;
-        foreach(var candidate in queue.PendingSeries){
+        // A private read released a reservation that the foreground plan
+        // still shows as pending. Do not consume an older candidate first.
+        bool rebuild=recheckSeriesFirst;
+        recheckSeriesFirst=false;
+        if(!rebuild)foreach(var candidate in queue.PendingSeries){
             if(!current()||!permit.PreparedSeries.Empty)return false;
             if(await Reserve(candidate)){request=candidate;break;}
         }

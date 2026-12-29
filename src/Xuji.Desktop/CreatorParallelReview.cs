@@ -49,11 +49,11 @@ public sealed partial class CreatorWorkspace {
     bool ParallelReviewRunning=>concurrentRender!=null;
     bool refreshRenderPlan;
     NativeQueuePlan? supersededRenderPlan;
-    string ParallelReviewLabel=>focusedLabel+(ParallelReviewRunning?" · 后台出片"+concurrentEpisode:"")+ParallelEditLabel+
+    string ParallelReviewLabel=>focusedLabel+priorityReadLabel+(ParallelReviewRunning?" · 后台出片"+concurrentEpisode:"")+ParallelEditLabel+
         (parallelSeries==null?"":" · 分 P "+ParallelSeriesLabel);
 
     void CancelParallelReview(){
-        splitReviewTurn=refreshSeriesPreparation=false;
+        splitReviewTurn=refreshSeriesPreparation=recheckSeriesFirst=false;
         refreshRenderPlan=false;
         supersededRenderPlan=null;
         renderOrigins.Clear();
@@ -147,7 +147,7 @@ public sealed partial class CreatorWorkspace {
                 work.Encoding=true;
                 reviewNote.Text=work.Status=$"正在后台出片 · {row.Title} · {Label(row)}，投稿队列独立运行。";
             });
-            bool reviewFirst=work.Split&&splitReviewTurn&&!queue.PrioritizeSeriesResume;
+            bool reviewFirst=work.Split&&splitReviewTurn&&!queue.PrioritizeSeriesResume&&!recheckSeriesFirst;
             if(work.Split&&!reviewFirst&&await PrepareSeriesCandidate(permit,owner,work,Current,Reserve,splitProgress,token)){
                 prepared=true;return;
             }

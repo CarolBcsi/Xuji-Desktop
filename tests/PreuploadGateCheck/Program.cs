@@ -200,6 +200,7 @@ var day=new Peer(clock){Ticket=_=>Task.FromResult(Peer.Json(new{code=-1,message=
 var daily=await Refused<InvalidDataException>(Upload(80,left,day,clock,token));
 Check(NativeCreator.DailyQuotaReached(daily)&&right.UploadQuotaUntil(80,DateTimeOffset.UtcNow)!=null&&
     right.PreuploadUntil(80,DateTimeOffset.UtcNow)==null,"预上传回复明确日限时先持久化，不混作 406");
+await PreuploadEvidenceChecks.Run(left,Upload,Check,token);
 LeaseChecks.Run(root,Check,token);
 
 sealed class BrokenBody:HttpContent {
@@ -221,6 +222,8 @@ sealed class Peer(VirtualPreuploadSchedule clock):HttpMessageHandler {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
         var uri=request.RequestUri!;
         if(uri.AbsolutePath=="/preupload"&&request.Method==HttpMethod.Get){
+            if(request.Headers.UserAgent.ToString()!=$"XujiStudio/{typeof(NativeCreator).Assembly.GetName().Version?.ToString(3)}")
+                throw new Exception("取址使用当前程序版本标识");
             Starts.Add(clock.Now);
             if(LoseFirst&&Starts.Count==1)throw new HttpRequestException(HttpRequestError.ConnectionError,"offline",
                 new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset));

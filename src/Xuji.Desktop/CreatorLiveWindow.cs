@@ -86,6 +86,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         queue.CoverChanged+=_=>ChooseQueueCover(queue.Current);
         BuildCollectionCovers();
         queue.PriorityTargetsChanged+=()=>{
+            priorityReadClock?.Wake();
             renderReady=true;
             if(running==null&&!controlling&&slot is {Continuous:true})
                 ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
@@ -776,6 +777,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             if(x.Total>0){
                 if(!signalled&&x.NewBytes>0&&slot is {Continuous:true} permit&&autoState=="transferring"){
                     signalled=true;
+                    priorityReadClock?.Started(row);
                     BeginParallelReview(permit,user,row);
                     BeginParallelEdit(permit,user,row);
                 }

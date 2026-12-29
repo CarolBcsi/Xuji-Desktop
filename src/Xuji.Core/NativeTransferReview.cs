@@ -20,8 +20,16 @@ public sealed partial class NativeCreator {
         readonly SemaphoreSlim lane=new(1,1);
         int closing;
         long[]? verified;
-        public void Dispose(){
+        CancellationTokenSource? priorityRead;
+        PriorityProof? verifiedPriority;
+        void CloseReads(){
             Interlocked.Exchange(ref closing,1);
+            // Never join a directory request on the foreground submission path.
+            try{_ = Volatile.Read(ref priorityRead)?.CancelAsync();}
+            catch(ObjectDisposedException){ /* The read just returned. */ }
+        }
+        public void Dispose(){
+            CloseReads();
             Interlocked.CompareExchange(ref client.inFlightMembership,null,this);
         }
         internal bool Current=>ReferenceEquals(client.Account,owner)&&ReferenceEquals(client.Directory,source)&&
@@ -29,10 +37,69 @@ public sealed partial class NativeCreator {
         bool SameCollection(long id)=>id.ToString(System.Globalization.CultureInfo.InvariantCulture)==uploading.Collection;
         internal bool SameUpload(CreatorQueueItem item)=>Current&&grant.OwnsClaim(item)&&
             item.Collection==uploading.Collection&&item.Episode==uploading.Episode&&item.Title==uploading.Title;
+        // Only this session can install a proof, and only while synchronously
+        // clearing its previously identified interrupted reservations. Neither
+        // the foreground publisher nor a later session can adopt this view.
+        internal sealed record PriorityProof(TransferMembership Session,NativeAutoSlot Grant,long Uid,
+            CreatorQueueItem Foreground,UploadPriorityTurn Turn,CreatorDirectory Directory,CancellationToken Token){
+            internal bool Valid=>!Token.IsCancellationRequested&&ReferenceEquals(Session.verifiedPriority,this)&&
+                Session.CanReadPriority(Turn);
+        }
+        bool CanReadPriority(UploadPriorityTurn turn)=>Current&&Volatile.Read(ref closing)==0&&
+            !client.RefreshingDirectory&&owner.Uid>0&&grant.OwnsOrdinaryTransfer(uploading)&&
+            grant.ValidAt(DateTimeOffset.UtcNow)&&turn.Active&&turn.First>=0&&turn.First<turn.Order.Targets.Count&&
+            ReferenceEquals(grant.PriorityTurn,turn)&&grant.SelectedCategory is {Animation:true} selected&&
+            client.Categories.Where(x=>x.Tid==selected.Tid).Take(2).ToArray() is [var actual]&&actual==selected;
+
+        internal async Task<int> RecheckPriorityPartsAsync(string database,CancellationToken ct){
+            ct.ThrowIfCancellationRequested();
+            var turn=grant.PriorityTurn;
+            if(!CanReadPriority(turn)||uploading.Fresh is not {} proof||!File.Exists(database)||
+               !string.Equals(Path.GetFullPath(database),Path.GetFullPath(proof.Database),StringComparison.OrdinalIgnoreCase))
+                return 0;
+            using var read=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if(Interlocked.CompareExchange(ref priorityRead,read,null)!=null)return 0;
+            var token=read.Token;
+            try{
+                if(!CanReadPriority(turn))return 0;
+                using var db=new Store(database);
+                var now=DateTimeOffset.UtcNow;
+                var planned=db.PriorityPartTargets(owner.Uid,grant,uploading,turn,
+                    NativeRepairPlan.CurrentTimestamp(source.Captured,now)?source:null,now);
+                if(planned.Length==0)return 0;
+                // A full private scan reads both lists twice and each group once.
+                // No reuse, active directory reset, detail cache or membership write.
+                var clock=new DirectoryClock();
+                void Check(){
+                    token.ThrowIfCancellationRequested();
+                    if(CanReadPriority(turn)&&!db.PostingHoldActive(owner.Uid,DateTimeOffset.UtcNow))return;
+                    read.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+                Check();
+                await client.Identity(token).ConfigureAwait(false);
+                Check();
+                var fresh=await CreatorDirectory.ReadAsync((kind,page,id,cancellation)=>{
+                    Check();
+                    return client.Page(kind,page,id,cancellation,clock:clock,cache:false);
+                },token:token).ConfigureAwait(false);
+                Check();
+                await client.Identity(token).ConfigureAwait(false);
+                Check();
+                if(fresh.Captured<=source.Captured||!NativeRepairPlan.Complete(fresh))return 0;
+                verifiedPriority=new(this,grant,owner.Uid,uploading,turn,fresh,token);
+                return db.RecoverPriorityParts(verifiedPriority,planned);
+            }catch(OperationCanceledException)when(read.IsCancellationRequested&&!ct.IsCancellationRequested){
+                return 0;
+            }finally{
+                verifiedPriority=null;
+                Interlocked.CompareExchange(ref priorityRead,null,read);
+            }
+        }
         internal async Task<long[]> Seal(long[] expected,CancellationToken ct){
             // Stop before the final read, then let an already issued request
             // finish its independent acknowledgement. Other seasons have no lock.
-            Interlocked.Exchange(ref closing,1);
+            CloseReads();
             await lane.WaitAsync(ct).ConfigureAwait(false);
             try{return Current&&verified!=null?[..verified]:expected;}
             finally{lane.Release();}

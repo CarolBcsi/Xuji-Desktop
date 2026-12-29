@@ -6,7 +6,7 @@ namespace Xuji.Core;
 // A local wait is never a second platform refusal. Do not attach this
 // exception to a final POST or use it to release an edit reservation.
 internal sealed class NativePreuploadWait(long uid,DateTimeOffset until,NativeTransferException? refusal=null,bool episodeOnly=false)
-    : IOException($"预上传 HTTP 406，{(episodeOnly?"仅本集暂缓":"等待平台允许")}，{until.ToLocalTime():MM-dd HH:mm:ss} 后重新核对。",refusal){
+    : IOException($"{refusal?.SafeReason??"预上传 HTTP 406"}，{(episodeOnly?"仅本集暂缓":"等待平台允许")}，{until.ToLocalTime():MM-dd HH:mm:ss} 后重新核对。",refusal){
     internal long Uid=>uid;
     internal DateTimeOffset Until=>until;
     internal bool EpisodeOnly=>episodeOnly;
@@ -56,6 +56,16 @@ public sealed partial class Store {
         if(UploadQuotaUntil(uid,now) is {} day)throw new UploadQuotaWaitException(uid,day);
         if(SubmissionFrequencyUntil(uid,now) is {} frequency)throw NativeCreator.LocalFrequencyWait(frequency);
         if(ManualUploadPaused())throw new InvalidDataException("投稿已暂停，未发起预上传。");
+        if(MigrationTable("native_ticket_slow")){
+            using var slow=Cmd("SELECT observed FROM native_ticket_slow WHERE uid=$0",uid);
+            if(slow.ExecuteScalar() is long observed){
+                if(observed<=0||observed>DateTimeOffset.MaxValue.UtcTicks)
+                    throw new InvalidDataException("上传限速时间异常，未发起传输。");
+                var since=now-new DateTimeOffset(observed,TimeSpan.Zero);
+                if(since<TimeSpan.FromSeconds(-30))throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
+                if(since<NativePreuploadSchedule.SpeedGap)return NativePreuploadSchedule.SpeedGap-since;
+            }
+        }
         Exec("CREATE TABLE IF NOT EXISTS native_preupload_start(uid INTEGER PRIMARY KEY,started INTEGER NOT NULL)");
         Exec("""
             CREATE TABLE IF NOT EXISTS native_ticket_recent(
@@ -101,6 +111,7 @@ public sealed partial class Store {
 internal class NativePreuploadSchedule {
     internal static readonly NativePreuploadSchedule Shared=new();
     internal static readonly TimeSpan Gap=TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan SpeedGap=TimeSpan.FromMinutes(5);
     // Local smoothing, not a platform quota or a shared refusal. Sparse
     // transfers retain their normal cadence. Retry-After always takes precedence.
     internal static TimeSpan Spacing(long recent,long refused)=>
@@ -109,7 +120,7 @@ internal class NativePreuploadSchedule {
         refused>0?TimeSpan.FromSeconds(90):Gap;
     sealed class Lane {
         internal readonly SemaphoreSlim Turn=new(1,1);
-        internal long? Last;
+        internal long? Last,SpeedWarning;
     }
     readonly ConcurrentDictionary<long,Lane> lanes=new();
     protected virtual DateTimeOffset UtcNow()=>DateTimeOffset.UtcNow;
@@ -129,18 +140,31 @@ internal class NativePreuploadSchedule {
                 guard();
                 NativePreuploadGate.Check(db,uid);
                 var delay=lane.Last is {} last?Gap-Stopwatch.GetElapsedTime(last,Timestamp()):TimeSpan.Zero;
+                if(lane.SpeedWarning is {} warning){
+                    var remaining=SpeedGap-Stopwatch.GetElapsedTime(warning,Timestamp());
+                    if(remaining>delay)delay=remaining;
+                }
                 if(delay<=TimeSpan.Zero)delay=db.ReservePreuploadStart(uid,UtcNow,ct);
                 if(delay<=TimeSpan.Zero)break;
-                if(delay>TimeSpan.FromSeconds(150))throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
+                if(delay>SpeedGap+Gap)throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
                 progress.Report(new($"账号预上传间隔，预计 {Math.Ceiling(delay.TotalSeconds)} 秒后再次申请"));
                 // No lock on the database or the transfer itself while waiting.
                 await Delay(delay>Gap?Gap:delay,ct).ConfigureAwait(false);
             }
             ct.ThrowIfCancellationRequested();
+            void SlowTickets(bool refused){
+                lane.SpeedWarning=Timestamp();
+                db.RecordPreuploadSpeed(uid,UtcNow(),refused);
+            }
             lane.Last=Timestamp();
             try{return await send().ConfigureAwait(false);}
             catch(NativeTransferException refusal)when(refusal.PreuploadRefused406){
                 db.HoldPreupload(uid,DateTimeOffset.UtcNow,refusal.RetryAfter);
+                if(refusal.PreuploadTooFast)SlowTickets(true);
+                throw;
+            }
+            catch(Exception error)when(NativeCreator.PreuploadSpeedWait(error)){
+                SlowTickets(false);
                 throw;
             }
             catch(Exception error)when(NativeCreator.DailyQuotaReached(error)){

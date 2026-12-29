@@ -100,6 +100,39 @@ static partial class Program {
         Check(current.Committing&&notifications==2,"已取消和已放行的分 P 均不可再次排队或重复唤醒");
     }
 
+    static async Task PriorityReadClockChecks(CreatorQueueItem row){
+        using var clock=new CreatorWorkspace.PriorityReadClock(row);
+        var turn=new UploadPriorityTurn(new([new("74",0,"priority",101)]),0);
+        var due=DateTimeOffset.UtcNow;
+        var next=due.AddSeconds(30);
+        var idle=TimeSpan.FromMinutes(5);
+        var zero=TimeSpan.Zero;
+        Check(clock.Delay(turn,due,due,null,null)==idle,"未开始传文件时不抢在普通稿占位前读目录");
+        clock.Started(row with{});
+        Check(clock.Delay(turn,due,due,null,null)==idle,"别的窗口或同名记录的进度不能唤醒本次复核");
+        var signal=clock.Wait(TimeSpan.FromMinutes(1),default);
+        clock.Started(row);
+        await signal.WaitAsync(TimeSpan.FromSeconds(1));
+        Check(clock.Delay(turn,due.AddSeconds(-1),due,next,null)==TimeSpan.FromSeconds(1)&&
+            clock.Delay(turn,due,next,due,null)==zero&&clock.Delay(turn,due,due,next,next)==TimeSpan.FromSeconds(30),
+            "普通传输中取最早到点的优先分 P，但不越过读退避");
+        clock.Checked(due,next);
+        Check(clock.Delay(turn,due,due,due,null)==TimeSpan.FromSeconds(30)&&
+            clock.Delay(turn,next,due,null,null)==zero,"已经完整复核的旧值不反复唤醒，第二话到点仍可触发");
+        clock.Failed(next);
+        Check(clock.Delay(turn,next,due,next,null)==TimeSpan.FromMinutes(2)&&
+            clock.Delay(UploadPriorityTurn.None,next,due,next,null)==idle,"只读失败有退避，取消优先不再扫账号");
+        var later=next.AddMinutes(2);
+        Check(clock.Delay(turn,later,due,next,null)==zero,"传输中重新指定同一优先目标需再查本次证据");
+        clock.Checked(later,null);
+        Check(clock.Delay(turn,later,due,next,null)==idle,"完成后不轮询已核销任务");
+        using var stop=new CancellationTokenSource();
+        var pending=clock.Wait(TimeSpan.FromMinutes(5),stop.Token);
+        stop.Cancel();
+        try{await pending;throw new Exception("优先回查未结束");}
+        catch(OperationCanceledException){Check(true,"前台结束能立即唤醒并释放在途回查");}
+    }
+
     static async Task TransferReviewChecks(){
         ReviewHandoffChecks();
         var commit=new EditCommitTurn();
@@ -122,6 +155,7 @@ static partial class Program {
             catch(InvalidOperationException){}
         }
         var foreground=new CreatorQueueItem(1,"72","星港",3,"第3话【星港】","ordinary.mp4","done","pending",false,false,false,false,null,true);
+        await PriorityReadClockChecks(foreground);
         await SeriesCommitCancellationChecks(foreground);
         var edit=new NativeReview(99,72,2,17,"BV0000000017","第2话【星港】",0,true,NativeReview.First,"稿件流量受影响","repair.mp4",new string('B',64));
         var revision=foreground with{Revision=edit};

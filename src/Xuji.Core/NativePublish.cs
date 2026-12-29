@@ -214,10 +214,14 @@ public sealed partial class NativeCreator {
     // submission keeps Send and its durable uncertain-result fence unchanged.
     static async Task<JsonElement> TransferReply(NativeCreatorTransport.Endpoint client,HttpRequestMessage request,
         NativeTransferFailure stage,CancellationToken ct){
-        using(request)
-        using(var response=await client.SendAsync(request,ct).ConfigureAwait(false)){
-            if(stage!=NativeTransferFailure.PreuploadNotConfirmed||(int)response.StatusCode!=406)
-                ct.ThrowIfCancellationRequested();
+        using(request){
+            var response=await client.SendAsync(request,ct).ConfigureAwait(false);
+            if(stage==NativeTransferFailure.PreuploadNotConfirmed&&(int)response.StatusCode==406)
+                throw await TicketRefusal(response,ct).ConfigureAwait(false); // owns the refused response
+            using var owned=response;
+            ct.ThrowIfCancellationRequested();
+            if(stage==NativeTransferFailure.PreuploadNotConfirmed&&response.IsSuccessStatusCode)
+                return await PreuploadReply(response,ct).ConfigureAwait(false);
             if(Challenge(response))throw VerificationResponse(response);
             if(!response.IsSuccessStatusCode){
                 var wait=response.Headers.RetryAfter;
@@ -251,9 +255,7 @@ public sealed partial class NativeCreator {
             preupload.Headers.Referrer=new Uri(Member+"/");
             preupload.Headers.TryAddWithoutValidation("Origin",Member);
             preupload.Headers.Accept.ParseAdd("application/json, text/plain, */*");
-            var result=await TransferReply(site,preupload,NativeTransferFailure.PreuploadNotConfirmed,ct).ConfigureAwait(false);
-            if(N(result,"code") is long status&&status!=0)Data(result,"/preupload");
-            return result;
+            return await TransferReply(site,preupload,NativeTransferFailure.PreuploadNotConfirmed,ct).ConfigureAwait(false);
         }
         void VerifyTicket(){
             guard();

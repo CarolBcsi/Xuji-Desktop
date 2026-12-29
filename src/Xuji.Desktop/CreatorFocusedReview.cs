@@ -219,10 +219,14 @@ public sealed partial class CreatorWorkspace {
         using var side=CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var write=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var done=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        async Task Monitor(){
+        using var clock=grant.OwnsOrdinaryTransfer(row)?new PriorityReadClock(row):null;
+        using var priorityStop=CancellationTokenSource.CreateLinkedTokenSource(side.Token);
+        priorityReadClock=clock;
+        async Task Monitor(bool priority){
             try{
-                await MaintainCollectionsDuringUpload(active,user,grant,directory,row,session,done.Task,side.Token);
-            }catch(OperationCanceledException)when(side.IsCancellationRequested){}
+                if(priority)await WatchPriorityDuringUpload(active,user,grant,row,session,clock!,priorityStop.Token);
+                else await MaintainCollectionsDuringUpload(active,user,grant,directory,row,session,done.Task,side.Token);
+            }catch(OperationCanceledException)when(side.IsCancellationRequested||priority&&priorityStop.IsCancellationRequested){}
             catch(Exception ex)when(!ct.IsCancellationRequested&&IsPostingOnlyLimit(ex)&&
                 client==active&&active.Account==user&&slot==grant&&grant.Continuous){
                 // A read on this side task cannot undo a POST whose receipt may
@@ -239,12 +243,14 @@ public sealed partial class CreatorWorkspace {
                 write.Cancel();throw;
             }
         }
-        var watch=Monitor();
+        var watch=clock==null?Monitor(false):Task.WhenAll(Monitor(false),Monitor(true));
         try{return await send(write.Token);}
         finally{
             done.TrySetResult();
+            priorityReadClock=null;
+            priorityStop.Cancel();
             if(!watch.IsCompleted)side.CancelAfter(TimeSpan.FromSeconds(1));
-            try{await watch;}finally{focusedLabel="";}
+            try{await watch;}finally{focusedLabel=priorityReadLabel="";}
         }
     }
 

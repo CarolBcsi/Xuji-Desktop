@@ -97,28 +97,60 @@ static partial class Program {
     static void PriorityResumeChecks(NativeAutoSlot permit,UploadPriorityOrder order,CreatorQueueItem normal,SeriesPartRequest eleven){
         var now=DateTimeOffset.UtcNow;
         var nine=eleven with{Item=eleven.Item with{Episode=9,Index=23,Title="第9话",File="split-9.mp4"}};
-        var older=new SeriesContinuation("older",now.AddHours(-1),new string('A',64),null){Expires=now.AddMinutes(8)};
-        var later=older with{Origin="later",Expires=now.AddMinutes(22)};
+        var older=new SeriesContinuation("older",now.AddHours(-1),new string('A',64),null){Expires=now.AddMinutes(31)};
+        var later=older with{Origin="later",Expires=now.AddMinutes(40)};
         var pick=new CreatorPick(eleven.Item,"原顺序",3,[]){Choices=[eleven.Item,nine.Item,normal]};
         var manual=new Dictionary<string,int>{{"73/11",0}};
         var single=order.Change("73",11,order.Targets[0] with{Episode=11});
         AutoQueuePanel.SeriesQueue Plan(UploadPriorityOrder priorities,bool ready,bool verified=true,
-            Dictionary<string,int>? positions=null,bool due=true,CreatorPick? alternate=null){
+            Dictionary<string,int>? positions=null,CreatorPick? alternate=null,SeriesContinuation? earlier=null){
             var q=new AutoQueuePanel.SeriesQueue();
             q.Add(eleven,ready);q.Add(nine,ready);
-            q.ScheduleResume(alternate??pick,positions??[],now,x=>x==nine?older:later,(_,_)=>due,(_,_)=>verified,priorities);
+            q.ScheduleResume(alternate??pick,positions??[],now,x=>x==nine?(earlier??older):later,
+                (request,hint)=>hint.Due(now,[],request),(_,_)=>verified,priorities);
             return q;
         }
         permit.PriorityTurn=UploadPriorityTurn.For(order,pick.Choices,[]);
         var ready=Plan(order,true);
         var selected=AutoQueuePanel.ForegroundPick(ready,ready.Executable(pick),permit);
-        Check(selected.Next==nine.Item&&selected.Basis.Contains("断点")&&
-            ready.WithVisibleOrder(selected,pick.Choices).Choices.SequenceEqual([nine.Item,eleven.Item,normal]),
-            "同部两条已核验断点先接续较早到期的第 9 话，实际领取和可见队首一致");
+        var visible=ready.WithVisibleOrder(selected,pick.Choices);
+        Check(!older.Due(now,[],nine)&&!later.Due(now,[],eleven)&&selected.Next==nine.Item&&
+            selected.Basis.Contains("断点")&&visible.Choices.SequenceEqual([nine.Item,eleven.Item,normal])&&
+            pick.Choices.SequenceEqual([eleven.Item,nine.Item,normal]),
+            "整部优先无普通受理，已核验断点剩 31 分钟的第 9 话先于 40 分钟的第 11 话，保留原顺序");
+        var panel=new AutoQueuePanel{Scope=permit};
+        Set(panel,"seriesQueue",ready);
+        Set(panel,"uploadOrder",order);
+        typeof(AutoQueuePanel).GetProperty("NativePlan",Flags)!.SetValue(panel,new NativeQueuePlan(null!,[],0,0,0,[]));
+        typeof(AutoQueuePanel).GetMethod("ShowFullPlan",Flags)!.Invoke(panel,[new CreatorQueueIndex(pick.Choices),visible]);
+        typeof(AutoQueuePanel).GetMethod("ShowManualQueue",Flags)!.Invoke(panel,[visible]);
+        panel.PublishWorkflowSnapshot();
+        var diagnostic=panel.WorkflowSnapshot.Items.Where(x=>x.ExecutionSequence.HasValue).OrderBy(x=>x.ExecutionSequence).ToArray();
+        Check(diagnostic.Select(x=>x.Index).SequenceEqual([nine.Item.Index,eleven.Item.Index])&&
+            diagnostic[0].ExecutionSequence==1&&diagnostic[1].ExecutionSequence==2&&diagnostic[0].PriorityReason.Contains("断点")&&
+            panel.WorkflowSnapshot.Items.Any(x=>x.Index==normal.Index&&x.Stage==AutoQueuePanel.PriorityWaitStage),
+            "分 P 实际领取、上传顺序和完整计划诊断一致，普通稿继续等待优先项目");
+        var originalClaim=Read<CreatorQueueItem?>(permit,"claiming");
+        try{
+            Set(permit,"claiming",nine.Item);
+            var available=AutoQueuePanel.ForegroundPick(ready,ready.Executable(pick),permit);
+            Check(available.Next==eleven.Item&&available.Choices.SequenceEqual([eleven.Item])&&
+                permit.IsClaiming(nine.Collection,nine.Item.Episode),
+                "核验后第 9 话已在途，保留原领取并让空闲通道继续同部第 11 话");
+        }finally{Set(permit,"claiming",originalClaim);}
         var pending=Plan(order,false);
         Check(pending.PrioritizeResume&&pending.PreparationOrder(pick).First()==nine&&
-            !Plan(order,false,due:false).PrioritizeResume&&Plan(order,false,due:false).PreparationOrder(pick).First()==eleven,
-            "同级待切片按断点到期时间核对，未满足接续门槛时不提位");
+            pending.Executable(pick).Next==normal&&AutoQueuePanel.ForegroundPick(pending,pending.Executable(pick),permit).Next==null,
+            "整部优先先核对较早到期的断点，未就绪前既不续传也不提前领取普通稿");
+        var unfocused=Plan(UploadPriorityOrder.Empty,false);
+        Check(!unfocused.PrioritizeResume&&unfocused.PreparationOrder(pick).First()==eleven&&
+            Plan(UploadPriorityOrder.Empty,true).Executable(pick).Next==eleven.Item&&
+            Plan(UploadPriorityOrder.Empty,true,earlier:older with{Expires=now.AddMinutes(30)}).Executable(pick).Next==nine.Item,
+            "未开整部优先时仍须两次普通受理或剩余不超过 30 分钟才提位");
+        foreach(var invalid in new[]{older with{Expires=now},older with{Claimed=now.AddSeconds(1)}})
+            Check(Plan(order,true,earlier:invalid).Executable(pick).Next==eleven.Item&&
+                Plan(order,false,earlier:invalid).PreparationOrder(pick).First()==eleven,
+                invalid.Expires<=now?"整部优先不复用已过期凭据":"整部优先不复用尚未生效的凭据");
         Check(Plan(order,true,verified:false).Executable(pick).Next==eleven.Item&&
             Plan(order,true,positions:manual).Executable(pick).Next==eleven.Item&&
             Plan(order,false,positions:manual).PreparationOrder(pick).First()==eleven&&

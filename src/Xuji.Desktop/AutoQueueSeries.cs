@@ -80,17 +80,20 @@ public sealed partial class AutoQueuePanel {
             // priority group. Include ordinary rows when computing the group.
             var turn=UploadPriorityTurn.For(priorities??UploadPriorityOrder.Empty,pick.Choices,[]);
             var group=turn.Active?pick.Choices.Where(turn.Allows).ToArray():pick.Choices;
+            // Ordinary rows cannot run during a whole-series turn. Do not
+            // wait for their receipts to verify the earliest checkpoint.
+            var focusedSeries=turn.Active&&turn.Order.Targets[turn.First] is {Episode:0} target?target.Collection:null;
             bool Explicit(CreatorQueueItem item)=>manual.ContainsKey(QueueKey(item.Collection,item.Episode))||
                 priorities?.Contains(item.Collection,item.Episode)==true||
                 item.Fresh?.Local?.HeldSplit!=null||item.Revision?.SingleSplit!=null;
             var series=Ordered(group).ToArray();
             if(series.Length==0)return;
-            var hints=series.Select(x=>(Request:x,Hint:lookup(x))).Where(x=>x.Hint!=null&&x.Hint.Expires>now)
+            var hints=series.Select(x=>(Request:x,Hint:lookup(x))).Where(x=>x.Hint!=null&&x.Hint.Claimed<=now&&x.Hint.Expires>now)
                 .OrderBy(x=>x.Hint!.Expires).ThenBy(x=>Waiting(x.Request.Item)).ToArray();
             foreach(var (request,hint) in hints){
                 var item=request.Item;
                 bool manualBefore=group.TakeWhile(x=>!ReferenceEquals(x,item)).Any(Explicit);
-                if(manualBefore||!due(request,hint!))continue;
+                if(manualBefore||item.Collection!=focusedSeries&&!due(request,hint!))continue;
                 if(!Waiting(item)){
                     if(!Explicit(item)&&verified(request,hint!)){
                         resume=(item,hint!.Expires);

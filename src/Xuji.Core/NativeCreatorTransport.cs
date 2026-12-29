@@ -72,7 +72,8 @@ internal sealed class NativeCreatorTransport:IDisposable {
                 return handler;
             }
             Site=new(service??Handler(true)){Timeout=TimeSpan.FromSeconds(30),MaxResponseContentBufferSize=16*1024*1024};
-            Site.DefaultRequestHeaders.UserAgent.ParseAdd("XujiStudio/0.51.0");
+            var version=typeof(NativeCreatorTransport).Assembly.GetName().Version?.ToString(3)??"local";
+            Site.DefaultRequestHeaders.UserAgent.ParseAdd($"XujiStudio/{version}");
             Storage=new(upload??Handler(false)){Timeout=TimeSpan.FromMinutes(3),MaxResponseContentBufferSize=1024*1024};
         }
         public void Dispose(){Site.Dispose();Storage.Dispose();}

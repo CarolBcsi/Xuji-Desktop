@@ -10,8 +10,8 @@ internal enum NativeTransferFailure {
     ChunkInterrupted,ChunkRouteChanged
 }
 
-internal sealed class NativeTransferException(NativeTransferFailure failure,int? httpStatus=null,int? part=null)
-    : IOException(ReasonFor(failure,httpStatus,part)) {
+internal sealed class NativeTransferException(NativeTransferFailure failure,int? httpStatus=null,int? part=null,bool preuploadTooFast=false)
+    : IOException(ReasonFor(failure,httpStatus,part,preuploadTooFast)) {
     internal string DiagnosticCode=>failure switch{
         NativeTransferFailure.InvalidSource=>"invalidSource",
         NativeTransferFailure.InvalidStorageAddress=>"invalidStorageAddress",
@@ -26,18 +26,21 @@ internal sealed class NativeTransferException(NativeTransferFailure failure,int?
         _=>"missingMediaId"
     };
     internal bool PreuploadRefused406=>failure==NativeTransferFailure.PreuploadNotConfirmed&&httpStatus==406;
+    internal bool PreuploadTooFast=>PreuploadRefused406&&preuploadTooFast;
     internal DateTimeOffset? RetryAfter {get;init;}
     internal bool CanDefer=>failure==NativeTransferFailure.ChunkInterrupted||
         (failure is NativeTransferFailure.PreuploadNotConfirmed or NativeTransferFailure.UploadStartNotConfirmed or
         NativeTransferFailure.ChunkNotConfirmed or NativeTransferFailure.MergeNotConfirmed)&&httpStatus is 408 or 500 or 502 or 503 or 504;
     internal bool MediaSessionInterrupted=>CanDefer&&failure is NativeTransferFailure.UploadStartNotConfirmed or
         NativeTransferFailure.ChunkNotConfirmed or NativeTransferFailure.ChunkInterrupted or NativeTransferFailure.MergeNotConfirmed;
-    internal string SafeReason=>ReasonFor(failure,httpStatus,part);
-    static string ReasonFor(NativeTransferFailure failure,int? status,int? part)=>failure switch{
+    internal string SafeReason=>Message;
+    static string ReasonFor(NativeTransferFailure failure,int? status,int? part,bool tooFast)=>failure switch{
         NativeTransferFailure.InvalidSource=>"成片长度或起始位置异常，未提交",
         NativeTransferFailure.InvalidStorageAddress=>"平台返回的存储地址不符合要求，未提交",
         NativeTransferFailure.InvalidUploadParameters=>"平台未返回有效的上传分片参数，未提交",
         NativeTransferFailure.MissingUploadId=>"平台未返回分片任务编号，未提交",
+        NativeTransferFailure.PreuploadNotConfirmed when status==406=>tooFast?
+            "预上传 HTTP 406，平台明确提示上传视频过快，未提交":"预上传 HTTP 406，平台未提供明确原因，未提交",
         NativeTransferFailure.PreuploadNotConfirmed=>$"平台预上传未获确认（HTTP {status}），未提交",
         NativeTransferFailure.UploadStartNotConfirmed=>$"创建分片任务未获确认（HTTP {status}），未提交",
         NativeTransferFailure.ChunkNotConfirmed=>$"第 {part} 分片未获确认（HTTP {status}），未提交",

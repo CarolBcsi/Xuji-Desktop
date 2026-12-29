@@ -24,7 +24,7 @@ public sealed partial class Store {
 
     // Called in the same transaction as the exact, independently cleared
     // pre-POST reservation. Preserve no file paths for unrelated claims.
-    void KeepSeriesManifest(NativePost post){
+    void KeepSeriesManifest(NativePost post,bool purgeExpired=true){
         if(post.Stage!="未提交，待复核"||!MigrationTable("native_part_checkpoint")||
            !MigrationTable("native_part_manifest"))return;
         Exec("""
@@ -32,7 +32,7 @@ public sealed partial class Store {
                 uid INTEGER,season INTEGER,ep INTEGER,origin TEXT,expires INTEGER,parts TEXT,
                 PRIMARY KEY(uid,season,ep))
             """);
-        Exec("DELETE FROM native_series_resume_manifest WHERE expires<=$0",DateTimeOffset.UtcNow.UtcTicks);
+        if(purgeExpired)Exec("DELETE FROM native_series_resume_manifest WHERE expires<=$0",DateTimeOffset.UtcNow.UtcTicks);
         Exec("""
             INSERT OR REPLACE INTO native_series_resume_manifest
             SELECT c.uid,c.season,c.ep,c.origin,c.expires,m.parts FROM native_part_checkpoint c

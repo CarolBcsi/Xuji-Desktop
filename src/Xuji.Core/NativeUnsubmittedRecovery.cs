@@ -268,6 +268,27 @@ public sealed partial class Store {
         return ready;
     }
 
+    // Both recovery paths have already proved eligibility in their own
+    // transaction. Never release a manifest unless the exact receipt moved.
+    bool ReleaseVerifiedReservation(NativePost post,bool single,bool series,bool refused,bool structured,
+        bool purgeExpired=true){
+        using var remove=Cmd("""
+            DELETE FROM native_posts WHERE uid=$0 AND season=$1 AND ep=$2 AND title=$3 AND digest=$4
+              AND updated=$5 AND stage=$6 AND aid=0 AND bvid=''
+            """,post.Uid,post.Collection,post.Episode,post.Title,post.Sha256,post.Updated.ToString("O"),post.Stage);
+        if(remove.ExecuteNonQuery()!=1)return false;
+        if(structured&&refused)
+            Exec("DELETE FROM native_frequency_refusals WHERE uid=$0 AND season=$1 AND ep=$2 AND updated=$3",
+                post.Uid,post.Collection,post.Episode,post.Updated.ToString("O"));
+        if((single||series)&&!refused){
+            if(series)KeepSeriesManifest(post,purgeExpired);
+            AuthorizeMergedPrefix(post);
+        }
+        ReleaseParts(post);
+        string reason=refused?"平台明确拒绝投稿，频率等待已结束":"传输中断，未发起投稿";
+        Event("NATIVE_TRANSFER_RECOVERED",$"{post.Collection} E{post.Episode} · {reason}，完整核对无同集，已释放占位");
+        return true;
+    }
     // A missing AID or a timeout alone can never release a final POST claim.
     // Only a known pre-POST interruption or a proven refusal after its hold
     // can qualify, and both still require a complete new account readback.
@@ -290,21 +311,7 @@ public sealed partial class Store {
             foreach(var (post,single,series,refused,_,_,_) in
                 UnsubmittedMatches(uid,directory,grant,posts,structured,Due)){
                 if(!Current()||grant!=null&&!grant.ValidAt(DateTimeOffset.UtcNow))break;
-                using var remove=Cmd("""
-                    DELETE FROM native_posts WHERE uid=$0 AND season=$1 AND ep=$2 AND title=$3 AND digest=$4
-                      AND updated=$5 AND stage=$6 AND aid=0 AND bvid=''
-                    """,uid,post.Collection,post.Episode,post.Title,post.Sha256,post.Updated.ToString("O"),post.Stage);
-                if(remove.ExecuteNonQuery()!=1)continue;
-                if(structured&&refused)
-                    Exec("DELETE FROM native_frequency_refusals WHERE uid=$0 AND season=$1 AND ep=$2 AND updated=$3",
-                        uid,post.Collection,post.Episode,post.Updated.ToString("O"));
-                if((single||series)&&!refused){
-                    if(series)KeepSeriesManifest(post);
-                    AuthorizeMergedPrefix(post);
-                }
-                ReleaseParts(post);
-                string reason=refused?"平台明确拒绝投稿，频率等待已结束":"传输中断，未发起投稿";
-                Event("NATIVE_TRANSFER_RECOVERED",$"{post.Collection} E{post.Episode} · {reason}，完整核对无同集，已释放占位");
+                if(!ReleaseVerifiedReservation(post,single,series,refused,structured))continue;
                 if(refused&&grant!=null)(recoveredRefusals??=[]).Add(post);
                 if(!refused&&grant!=null)(recoveredInterruptions??=[]).Add(post);
                 released++;
