@@ -115,10 +115,44 @@ internal static class SeriesSourceChecks {
                 var resumedCopy=background.NativeReviews(uid).Single();
                 check(MediaEngine.Hash(backup)==oldHash&&MediaEngine.Hash(raw)==digest&&
                     background.AuthorizedSeriesRevision(resumedCopy)&&resumedCopy.Split==single&&
+                    resumedCopy.Reviewed is {Accepted:null} reviewed&&reviewed.Matches(resumedCopy)&&
+                    reviewed.File==raw&&reviewed.Previous==oldHash&&reviewed.Hash==digest&&reviewed.Backup==backup&&
+                    reviewed.OldCids==JsonSerializer.Serialize(old)&&reviewed.Token==selected.Policy!.Token&&
                     resumedCopy.Aid==post.Aid&&background.Control()==savedControl&&
                     gate.SameWorkflow(background,uid,DateTimeOffset.UtcNow),"已确认副本沿用本集原切点，保留备份和运行授权");
                 await Refuse(()=>background.ResumeMosaicInFlow(uid,selected,DirectoryFor(generic),gate,copy,
                     _=>{},ct.ThrowIfCancellationRequested,ct),"重复换片不得再次恢复");
+                // The same historical multipart submission without an active
+                // split policy must start a fresh ordinary round instead.
+                var ordinaryPath=Snapshot("取消分 P 后审阅");
+                using var ordinary=new Store(ordinaryPath);
+                var latest=DirectoryFor(generic);
+                var outdated=ordinary.MosaicPlan(uid,selected,latest);
+                ordinary.SetSeriesSplit(uid,"90312",100,72,latest,null);
+                var hold=ordinary.PostingHolds(uid).Single();
+                var plan=ordinary.MosaicPlan(uid,hold,latest);
+                check(outdated.Recipe==single&&plan is {Recipe:null,Selection:null,KeepRound:false}&&
+                    plan.Cids==JsonSerializer.Serialize(old)&&AnimeMosaic.SavedPreview(hold)==copy,
+                    "旧稿 12 P 已退出整部名单，只保留原稿编号，审阅默认普通");
+                File.Copy(original,raw,true);
+                await Refuse(()=>ordinary.ApplyReviewedMosaicAsync(uid,hold,latest,null,copy,outdated,
+                    _=>throw new Exception("旧选择不能换片"),ct.ThrowIfCancellationRequested,ct),
+                    "确认前分 P 选择变更不得沿用旧方案");
+                check(MediaEngine.Hash(raw)==oldHash,"旧选择保留原片");
+                string ordinaryBackup="";
+                await ordinary.ApplyReviewedMosaicAsync(uid,hold,latest,null,copy,plan,
+                    file=>ordinaryBackup=file,ct.ThrowIfCancellationRequested,ct);
+                using var reopened=new Store(ordinaryPath);
+                reopened.ObserveReviews(uid,DirectoryFor(generic));
+                var restart=reopened.NativeReviews(uid).Single();
+                check(restart is {ReviewedRestart:true,SeriesRound:null,Split:null,SeriesChoice:false,ManualSource:null,
+                    NextAttempt:0,BeforeRestart.SeriesRound:not null}&&reopened.CurrentRevisionMode(restart)&&
+                    reopened.ReviewedOriginalParts(post,restart)&&Store.ReviewedBeforePartCids(restart)==plan.Cids&&
+                    reopened.FindReviewMedia(restart,ct) is {} media&&media.Source==raw&&media.SourceDigest==digest&&
+                    MediaEngine.Hash(ordinaryBackup)==oldHash&&MediaEngine.Hash(raw)==digest,
+                    "取消整部后审阅走普通基础版，重开保留备份、核准原片和旧 12 P 身份");
+                ordinary.SetSeriesSplit(uid,"90312",100,72,DirectoryFor(generic),series);
+                check(!reopened.CurrentRevisionMode(restart),"已审阅后改模式，旧普通授权不能继续提交");
             }finally{
                 gate.Cancel();
                 if(MediaEngine.Hash(raw)!=digest)File.Copy(preview,raw,true);

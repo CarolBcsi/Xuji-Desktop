@@ -185,7 +185,10 @@ public sealed partial class CreatorWorkspace:UserControl {
             if(slot==null&&reconnectAt==null&&!CreatorProfile.Paused&&running==null&&!waitingForFlow&&!controlling&&client?.Account!=null)
                 await Run(Refresh);
         };
-        submit.Click+=async(_,_)=>await Run(Upload);
+        submit.Click+=async(_,_)=>{
+            if(slot!=null||ManualTransferBlock!=null)return;
+            await Run(Upload);
+        };
         leave.Click+=(_,_)=>Logout();
         cancel.Click+=(_,_)=>{RevokeInterruptedFlow();if(slot!=null||waitingForFlow||startRequested)CancelAutomation();running?.Cancel();};
         open.Click+=(_,_)=>new CreatorOpenWindow{Owner=Window.GetWindow(this)}.ShowDialog();
@@ -243,7 +246,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         var item=queue.Current;
         var original=rights.SelectedIndex==0;
         var block=CreatorProfile.Paused?"已暂停自动操作，暂不提交。":VerificationPending?VerificationLabel:!logged?"等待登录。":
-            CurrentQuota is {} due?QuotaLabel(due):
+            CurrentQuota is {} due?QuotaLabel(due):ManualTransferBlock is {} draining?draining:
             client!.SubmissionBlock(item,tid.SelectedItem as NativeCategory,item==null?null:media.Verified(item),original,origin.Text.Trim());
         var submitContent=original?"确认自制及发布权，公开投稿 1 条":"确认转载授权，公开投稿 1 条";
         if(!String.Equals(renderedSubmitContent,submitContent,StringComparison.Ordinal)){
@@ -506,7 +509,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         ct.ThrowIfCancellationRequested();
         if(closed||uid<=0||client?.Account?.Uid!=uid||!ReferenceEquals(client.Directory,data))
             throw new InvalidOperationException("账号或目录已变化，请重新同步。");
-        return repairPlan.LoadAsync(uid,data,ct);
+        return repairPlan.LoadAsync(uid,data,ct,MaintenanceGrant);
     }
     Task Refresh(CancellationToken ct)=>RefreshDirectory(ct,true);
     CreatorDirectory? recentlyChecked;

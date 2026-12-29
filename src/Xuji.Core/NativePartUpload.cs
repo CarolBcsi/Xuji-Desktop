@@ -127,33 +127,62 @@ internal sealed class NativePartUpload : IDisposable {
     }
     internal async Task<string[]> TransferAsync(NativeCreator creator,Action guard,IProgress<NativeProgress> progress,CancellationToken ct,
         NativePartJournal? journal=null){
+        var session=creator.Account;
+        void Check(){
+            ct.ThrowIfCancellationRequested();
+            guard();
+            if(!ReferenceEquals(session,creator.Account))
+                throw new InvalidDataException("本次上传的登录会话已经变化，未继续传输。");
+        }
         var result=new string[files.Count];
         long sent=0;
-        ct.ThrowIfCancellationRequested();
-        guard();
+        Check();
         int first=journal?.Restore(cids,result)??0;
         if(first>0){
             sent=files.Take(first).Sum(f=>f.Length);
             progress.Report(new($"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total){ReusedBytes=sent});
         }
         long reused=sent;
-        for(int i=first;i<files.Count;i++){
-            ct.ThrowIfCancellationRequested();
-            guard();
-            var reporter=files.Count==1?progress:new PartProgress(progress,total,sent,i+1,files.Count,reused);
-            try{
-                result[i]=await creator.Transfer(files[i],guard,reporter,ct,files.Count>1,cids.Add,
-                    journal==null?null:(cid,media,done)=>journal.Merge(i,cid,media,done),
-                    journal==null||i==0?null:()=>journal.CheckPrefix(i,cids,result),preuploadStore,
-                    journal!=null&&i==0?journal.CheckFirstClaim:null).ConfigureAwait(false);
-            }catch(NativeTransferException error)when(error.PreuploadRefused406){
-                journal?.Refused(i,error.RetryAfter);
-                throw;
+        var cadence=files.Count>1?new NativePartCadence():null;
+        NativeNextTicket? ahead=null;
+        try{
+            for(int i=first;i<files.Count;i++){
+                Check();
+                var reporter=files.Count==1?progress:new PartProgress(progress,total,sent,i+1,files.Count,reused);
+                var timing=new NativePartTiming();
+                await using var current=ahead;
+                ahead=null;
+                void Early(){
+                    if(i+1>=files.Count||session is not {} owner||cadence?.Following() is not {} sequence)return;
+                    // Reserve only if immediately eligible. No SQLite access
+                    // to the active connection after the GET has yielded.
+                    void BeforeNext(){
+                        Check();
+                        if(i==0)journal?.CheckFirstClaim();
+                        else journal?.CheckPrefix(i,cids,result);
+                    }
+                    ahead=new(creator,owner,files[i+1],preuploadStore,BeforeNext,sequence,reporter,ct);
+                }
+                try{
+                    result[i]=await creator.Transfer(files[i],Check,reporter,ct,files.Count>1,cids.Add,
+                        journal==null?null:(cid,media,done)=>journal.Merge(i,cid,media,done),
+                        journal==null||i==0?null:()=>journal.CheckPrefix(i,cids,result),preuploadStore,
+                        journal!=null&&i==0?journal.CheckFirstClaim:null,cadence,current,Early,timing).ConfigureAwait(false);
+                }catch(NativeTransferException error){
+                    error.Locate(i+1,files.Count);
+                    if(error.PreuploadRefused406)journal?.Refused(i,error.RetryAfter);
+                    throw;
+                }
+                Check();
+                if(Array.IndexOf(result,result[i])!=i)throw new InvalidDataException("分 P 媒体编号重复，未提交。");
+                cadence?.Confirmed();
+                sent+=files[i].Length;
+                journal?.RecordTiming(i,timing);
             }
-            if(Array.IndexOf(result,result[i])!=i)throw new InvalidDataException("分 P 媒体编号重复，未提交。");
-            sent+=files[i].Length;
+            return result;
+        }finally{
+            if(ahead!=null)await ahead.DisposeAsync().ConfigureAwait(false);
         }
-        return result;
     }
 }
 

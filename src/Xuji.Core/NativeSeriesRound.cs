@@ -10,6 +10,8 @@ internal sealed record NativeSeriesRound(Guid Token,string Show,int Subject,int 
     string SourceHash,EpisodeSplit Base,int Level,string Digest,string Cids){
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     internal bool SelectedForEpisode{get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal EpisodePostingChoice? AutoSplit{get;init;}
     internal static int Start(EpisodeSplit recipe)=>recipe.NoTail?0:1+(int)recipe.Tail;
     internal int NextLevel(bool passed)=>Level<3?Level+1:passed?Start(Base):-1;
     internal EpisodeSplit? Recipe(int level)=>level==Start(Base)?Base:
@@ -43,6 +45,7 @@ public sealed partial class Store {
                 earlier with{Level=accepted.Level,Digest=accepted.Digest,Cids=accepted.Cids};
             if(earlier.Base==null||earlier.Digest!=old.Sha256||prior.NextAttempt!=accepted.Level||target!=accepted)return false;
         }else if(!prior.SeriesChoice||prior.BeforeRestart==null||prior.SeriesToken!=accepted.Token||
+            prior.AutoSplit!=accepted.AutoSplit||prior.AutoSplit is {} choice&&!FallbackReceipt(prior.BeforeRestart,old,choice)||
             accepted.Level!=NativeSeriesRound.Start(accepted.Base))return false;
         if(prior.Aid!=post.Aid)return true; // Explicit Replaces is checked by the caller.
         try{
@@ -53,7 +56,7 @@ public sealed partial class Store {
             return query.ExecuteScalar() is string json&&
                 JsonSerializer.Deserialize<NativeReview>(json) is {PendingEdit:{} receipt} edit&&
                 (edit with{PendingEdit=null})==prior&&receipt.PartCids==accepted.Cids&&
-                receipt.BeforePartCids==prior.SeriesRound?.Cids&&receipt.TargetCids()!=null;
+                receipt.BeforePartCids==(prior.SeriesRound?.Cids??ReviewedBeforePartCids(prior))&&receipt.TargetCids()!=null;
         }catch(JsonException){return false;}
     }
     internal EpisodePart[]? PriorSeriesParts(NativePost post,NativeReview row){
@@ -84,7 +87,9 @@ public sealed partial class Store {
                    sent.Input.File!=prior.Source||sent.PartList!=JsonSerializer.Serialize(parts.Select(p=>p with{UploadedCid=0})))return null;
                 return prior with{Level=sent.NextAttempt,Digest=post.Sha256,Cids=ids};
             }
-            if(ReadSeriesSplitSettings(post.Uid,true,post.Collection) is not [var policy]||
+            var automatic=sent?.AutoSplit;
+            if(automatic!=null&&!AutomaticRoundCurrent(sent!,automatic))return null;
+            if((automatic?.Setting??CurrentEpisodeSetting(post.Uid,post.Collection,post.Episode)) is not {} policy||
                Shows().Where(s=>s.Season==post.Collection.ToString()).ToArray() is not [var owner]||
                owner.Id!=policy.Show||NativeSubjectsFor(post.Uid).GetValueOrDefault(owner.Id)!=policy.Subject||
                BangumiEntries().SingleOrDefault(x=>x.Id==policy.Subject) is not {} entry)return null;
@@ -123,7 +128,7 @@ public sealed partial class Store {
             }
             if(!ValidRevisionDigest(hash)||!Path.IsPathFullyQualified(source))return null;
             return new(policy.Token,owner.Id,policy.Subject,season,source,hash,recipe,NativeSeriesRound.Start(recipe),
-                post.Sha256,ids);
+                post.Sha256,ids){AutoSplit=automatic};
         }catch(Exception e)when(CreatorFreshProof.Rejected(e)){
             // Never make a successful POST unrecordable because a local
             // source or the optional automatic revision policy has changed.
@@ -140,10 +145,11 @@ public sealed partial class Store {
         return LocalOrdinal(owner,entry)==season;
     }
     bool SeriesPolicyMatches(NativeReview row,NativeSeriesRound round){
+        if(round.AutoSplit is {} automatic&&!AutomaticRoundCurrent(row,automatic))return false;
         if(round.Token==Guid.Empty||round.Level is <0 or >3||round.Subject<=0||round.Season<=0||
            !ValidRevisionDigest(round.SourceHash)||string.IsNullOrWhiteSpace(round.Source)||
            !Path.IsPathFullyQualified(round.Source)||round.Base==null||round.Level<NativeSeriesRound.Start(round.Base)||
-           ReadSeriesSplitSettings(row.Uid,true,row.Collection) is not [var policy]||
+           (round.AutoSplit?.Setting??CurrentEpisodeSetting(row.Uid,row.Collection,row.Episode)) is not {} policy||
            policy.Token!=round.Token||policy.Show!=round.Show||policy.Subject!=round.Subject||!round.SelectedForEpisode&&policy.Recipe!=round.Base||
            Shows().Where(s=>s.Season==row.Collection.ToString()).ToArray() is not
                [{Tracking:true,Download:true,Upload:true} owner]||owner.Id!=round.Show||
@@ -158,30 +164,33 @@ public sealed partial class Store {
         NativeReview.NormalReturn(reason,passed)&&!NativeTrafficEdit.RestrictedReason(reason)&&
         !NativeTrafficEdit.StillProcessing(reason);
 
-    internal bool SeriesRevisionPermission(NativeReview row){
-        if(row.ManualSource is {} manual)return ManualSourceAllowed(row,manual);
+    internal bool SeriesRevisionPermission(NativeReview row)=>SeriesRevisionScope(row,false);
+    bool SeriesRevisionScope(NativeReview row,bool preparing){
+        if(row.ManualSource is {} manual)return ManualSourceAllowed(row,manual,preparing);
         if(row is not {SeriesRound:{} round,Action:NativeReview.ReplacedAction,Attempt:-1,CanSubmitRevision:true,
             Split:not null,Input:{} input,BeforeRestart:null,SingleSplit:null,RemovedSource:null,PendingEdit:null,
             WebOrigin:null,Edit:null,Passed:false}||row.Aid!=row.RestartAid||row.Split!=round.Recipe(row.NextAttempt)||
            input.File!=round.Source||input.Digest!=round.SourceHash||!SafeSeriesReturn(row.Reason,row.HadPublicReceipt)||
            !SeriesPolicyMatches(row,round)||
-           Pauses().Any(p=>p.Paused&&(p.Scope=="upload"||p.Scope=="show"&&p.Key==round.Show)))return false;
+           Pauses().Any(p=>p.Paused&&(p.Scope==(preparing?"preparation":"upload")||p.Scope=="show"&&p.Key==round.Show)))return false;
         return true;
     }
-    internal bool AuthorizedSeriesRevision(NativeReview row)=>SeriesRevisionPermission(row)&&
+    internal bool AuthorizedSeriesRevision(NativeReview row)=>ValidSeriesRevision(row,false);
+    bool CanRenderSeriesRevision(NativeReview row)=>ValidSeriesRevision(row,true);
+    bool ValidSeriesRevision(NativeReview row,bool preparing)=>SeriesRevisionScope(row,preparing)&&
         NativeReviews(row.Uid).Contains(row)&&
         NativePosts(row.Uid).Where(p=>p.Aid==row.Aid||p.Bvid==row.Bvid).ToArray() is [var post]&&
         PriorSeriesParts(post,row)!=null;
 
     NativeReview? ObserveSeriesRound(NativePost post,NativeReview before,NativeReview observed,
-        DirectoryVideo video,CreatorDirectory directory){
+        DirectoryVideo video,CreatorDirectory directory,DateTimeOffset checkedAt){
         if(before.SingleSplit!=null||before.PendingEdit!=null)return null;
         if(before.ManualSource is {} approved&&before.BeforeRestart is {} held){
             // The same rejected CIDs can be read many times while rendering.
             // Only an accepted replacement consumes this one-episode grant.
             if(before==observed&&before.SameHeldReturn(video.State,video.Reason)&&
                approved.Matches(before)&&PriorSeriesParts(post,before)!=null&&
-               ReadSeriesSplitSettings(before.Uid,true,before.Collection) is [var current]&&
+                CurrentEpisodeSetting(before.Uid,before.Collection,before.Episode) is {} current&&
                current.Token==approved.PolicyToken&&current.Show==before.SeriesRound!.Show&&
                current.Subject==before.SeriesRound.Subject)return before;
             before=held;
@@ -200,7 +209,7 @@ public sealed partial class Store {
         bool passed=before.HadPublicReceipt||observed.HadPublicReceipt;
         NativeReview Hold(string status)=>observed with{Action=status,Attempt=round.Level,Passed=false,PreviouslyPublic=passed,
             SeriesRound=round,Output="",Digest="",Input=null,PartList=null,OutputCaption=null,SplitCaption=null,
-            BeforeRestart=null,RestartAid=0,Split=null,SeriesChoice=false,SeriesToken=null,ManualSource=null,Edit=null};
+            BeforeRestart=null,RestartAid=0,Split=null,SeriesChoice=false,SeriesToken=null,ManualSource=null,Edit=null,AutoSplit=null};
         if(video.State==0&&!NativeReview.TrafficAffected(0,video.Reason))
             return Hold(NativeReview.Public) with{Passed=true,PreviouslyPublic=before.PreviouslyPublic};
         if(video.State==0)return Hold("分 P 公开限流待核") with{Passed=true};
@@ -210,7 +219,7 @@ public sealed partial class Store {
         if(video.State!=-2||!SafeSeriesReturn(video.Reason,passed)||
            NativeTrafficEdit.RestrictedReason(before.Reason)||NativeReview.SexualReason(before.Reason,passed))
             return Hold("分 P 退回原因待核") with{Reason=NativeTrafficEdit.RestrictedReason(before.Reason)?before.Reason:video.Reason};
-        if(directory.Captured<=post.Updated)return before;
+        if(checkedAt<=post.Updated)return before;
         var receipt=before with{SeriesRound=round};
         if(!SeriesReceiptOwner(receipt,round.Show,round.Subject,round.Season))return Hold("分 P 名单或绑定待核");
         if(!NativeRepairPlan.Complete(directory)||directory.Seasons.Count(x=>x.Id==post.Collection&&x.State==0)!=1||

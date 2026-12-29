@@ -3,7 +3,10 @@ using System.Text.RegularExpressions;
 namespace Xuji.Core;
 
 public sealed partial class Store {
-    internal readonly record struct EpisodeConsensus(int? Total,bool Estimated,int Providers);
+    internal readonly record struct EpisodeConsensus(int? Total,bool Estimated,int Providers){
+        // A tie breaker is useful for display, but cannot prove completion.
+        internal bool Reliable {get;init;}
+    }
     internal readonly record struct EpisodeVote(string Source,int Count,bool Explicit=false);
 
     // One independent catalogue, one vote. Contradictory explicit figures
@@ -22,9 +25,13 @@ public sealed partial class Store {
         }
         var providers=counts.Count;
         if(bangumi is int standard)counts.Add(standard);
-        int? selected=counts.GroupBy(n=>n).OrderByDescending(g=>g.Count())
-            .ThenByDescending(g=>g.Key==bangumi).ThenBy(g=>g.Key).Select(g=>(int?)g.Key).FirstOrDefault();
-        return new(selected,selected!=bangumi,providers);
+        var ranked=counts.GroupBy(n=>n).OrderByDescending(g=>g.Count())
+            .ThenByDescending(g=>g.Key==bangumi).ThenBy(g=>g.Key).ToArray();
+        int? selected=ranked.FirstOrDefault()?.Key;
+        return new(selected,selected!=bangumi,providers){
+            Reliable=selected!=null&&(selected==bangumi||ranked[0].Count()>=2&&
+                (ranked.Length==1||ranked[0].Count()>ranked[1].Count()))
+        };
     }
 
     // Only an explicit total attached to the current work's page title.

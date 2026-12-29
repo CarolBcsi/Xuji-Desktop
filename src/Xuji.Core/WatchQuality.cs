@@ -37,8 +37,7 @@ public sealed partial class Store {
             var raw=new LocalEpisodeFile(owner.Id,r.Episode,saved.Source,file.Length,file.LastWriteTimeUtc);
             if(!LocalProgrammeQuality.TryGet(saved.Source,out int width,out int height)||!ProgrammeQuality.MeetsMinimum(width,height)||
                !CanWatch(LibraryCaption(raw,owner,r.Season,saved.Subject,evidence.SourceHash))||
-               !WatchRouteAllowed(r,saved.Subject,local:true)||owner.Season==""||
-               !NativeAutoSlot.Preview(this).Contains((owner.Id,saved.Subject,owner.Season)))
+               !WatchRouteAllowed(r,saved.Subject,local:true)||!WatchPreparationOwner(owner,saved.Subject))
                 return label+"已有排片记录，原片、字幕线路或合集绑定待核对。";
             return label+"已有本地成片，由本地排片队列核对，不重复收件。";
         }catch(Exception ex)when(ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException){

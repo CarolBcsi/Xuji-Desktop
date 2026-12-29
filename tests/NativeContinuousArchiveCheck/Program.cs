@@ -177,6 +177,7 @@ try{
         db,pending,item with{ContinuousReview=(other??grant,list)});
     await Verify(grant.AcceptedThisRun);
     Check(true,"已领取目标与同一授权回执均经本机台账核实");
+    await PendingLabelChecks.Run(db,pending,item with{ContinuousReview=(grant,grant.AcceptedThisRun)},shown,Check);
     var fourth=new DirectoryVideo(8104,"BV0000008104","第4话『脑洞学生会！』【简中字幕】",-1,"审核中");
     var full=baseline with{Videos=[fourth,shown,..original]};
     foreach(int index in new[]{0,1}){

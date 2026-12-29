@@ -36,6 +36,9 @@ internal sealed class NativePartJournal(Store db,NativePost claim,EpisodePart[] 
             db.RememberPartRefusal(claim,index+1,parts.Length,platformDue);
         }
     }
+    internal void RecordTiming(int index,NativePartTiming timing){
+        if(completed.Count==index+1)db.RecordPartTimings(claim.Collection,claim.Episode,index+1,parts.Length,timing.Summary());
+    }
     internal void CheckFirstClaim(){
         if(completed.Count!=0||!db.CurrentPartClaim(claim,parts))
             throw new InvalidDataException("分 P 首段的传输占位已变化，未发起预上传。");

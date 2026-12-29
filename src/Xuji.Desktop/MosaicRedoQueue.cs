@@ -218,7 +218,7 @@ public sealed partial class CreatorWorkspace {
                 if(CurrentMosaic(row) is not {} key||row.Receipt is not {} receipt||
                     receipt.Updated>directory.Captured||!holdRows.Contains(row)||
                     !mosaicCopies.TryGetValue(key,out var copy)||copy.Regions<=0||
-                    !string.Equals(copy.Source,row.Review?.SeriesRound?.Source,StringComparison.OrdinalIgnoreCase)||
+                    AnimeMosaic.SavedPreview(row)!=copy||
                     slot?.IsClaiming(row.Collection,row.Episode)==true||jobs.Any(job=>job.Key==key)){
                     message=HoldName(row)+"的回执或副本待核，整批未开始。";return false;
                 }

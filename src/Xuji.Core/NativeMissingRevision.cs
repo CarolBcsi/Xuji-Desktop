@@ -103,12 +103,12 @@ public sealed partial class Store {
                     var now=DateTimeOffset.UtcNow;
                     return directory.Captured<=now&&directory.Captured>=now.AddMinutes(-40)&&authorized(row)&&
                         NativePosts(uid).Contains(post)&&NativeReviews(uid).Contains(row)&&
-                        AutomaticReview(row,directory)&&CurrentRevisionMode(row)&&!ProtectedForCleanup(uid).Contains(row.Aid)&&
+                        AutomaticReview(row,directory)&&RevisionPreparationCurrent(row)&&!ProtectedForCleanup(uid).Contains(row.Aid)&&
                         !RevisionInFlight(row)&&!ManualUploadQueue(uid).Any(m=>m.Removed&&m.Collection==row.Collection.ToString()&&m.Episode==row.Episode)&&
                         Shows().Where(s=>s.Season==row.Collection.ToString()).ToArray() is [{Tracking:true,Download:true,Upload:true} owner]&&
                         !IsShowRemoved(owner.Id)&&!MigrationExcluded(owner.Id)&&!HasSeriesStop(uid,row.Collection)&&
                         !ReviewBlocks().Any(h=>h.Show==owner.Id&&(h.Episode==0||h.Episode==row.Episode))&&
-                        !Pauses().Any(p=>p.Paused&&(p.Scope=="upload"||p.Scope=="show"&&p.Key==owner.Id));
+                        !Pauses().Any(p=>p.Paused&&(p.Scope=="preparation"||p.Scope=="show"&&p.Key==owner.Id));
                 }
                 if(!Current()||MissingRevisionProof(row) is not {} expected)continue;
                 var missing=AbsentRevisionFiles(expected);

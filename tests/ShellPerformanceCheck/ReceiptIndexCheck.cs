@@ -86,6 +86,28 @@ partial class Program {
         var revisionIndex=new CreatorWorkspace.ReceiptReviewIndex(gone);
         var missingIndex=new NativeReceiptIndex(gone);
         var held=first with{Action=NativeReview.SexualHold,Reason="色情 · 私有审核原文"};
+        var pendingReason="审核退回 · 请调整画面后重新提交";
+        var pendingPost=post with{Sha256=new string('A',64)};
+        var splitCheck=first with{Action=NativeReview.Stop,Attempt=2,Reason=pendingReason,
+            AutoSplit=new("test",45,1,post.Collection,post.Episode,Guid.NewGuid(),EpisodeSplit.DefaultSeries,true){
+                OriginalAid=post.Aid,Uid=post.Uid,OriginalDigest=pendingPost.Sha256}};
+        var pendingView=rejected with{Videos=[returned with{Reason=pendingReason}]};
+        JsonElement PendingProjection(CreatorDirectory current,NativePost receipt)=>JsonSerializer.SerializeToElement(
+            lookup.Invoke(null,[receipt,current,new Dictionary<long,NativeReview>{{post.Aid,splitCheck}},null,null,null]))
+            .GetProperty("review");
+        var auto=PendingProjection(pendingView,pendingPost);
+        Check(CreatorLabels.Review(splitCheck).StartsWith("待转分 P")&&
+            auto.GetProperty("state").GetString()=="episode_split_pending"&&!auto.GetProperty("canSubmitRevision").GetBoolean()&&
+            !CreatorLabels.Review(splitCheck with{AutoSplit=null}).StartsWith("待转分 P"),
+            "普通末档待转与手动停投分开，待核授权不表示可立即提交");
+        Check(PendingProjection(gone,pendingPost).GetProperty("state").GetString()=="series_split_check"&&
+            PendingProjection(pendingView,post).GetProperty("state").GetString()=="series_split_check"&&
+            PendingProjection(single,pendingPost).GetProperty("state").GetString()=="series_split_check",
+            "原稿未见、回执摘要改变或已公开时不沿用待转结论");
+        var totals=JsonSerializer.SerializeToElement(CreatorWorkspace.CollectionRow(group,new NativeReceiptIndex(pendingView),
+            new[]{pendingPost}.ToLookup(p=>p.Collection),new[]{splitCheck}.ToLookup(x=>x.Collection))).GetProperty("review");
+        Check(totals.GetProperty("stopped").GetInt32()==0&&totals.GetProperty("pendingEpisodeSplit").GetInt32()==1,
+            "待转分 P 不重复计入单集停投");
         foreach(var bad in new[]{held with{Uid=post.Uid+1},held with{Collection=1+post.Collection},held with{Episode=post.Episode+1},
             held with{Aid=post.Aid+1},held with{Bvid=other.Bvid},held with{Title="旧标题"}}){
             var projected=WithReview(gone,bad).GetProperty("review");

@@ -210,7 +210,7 @@ public sealed partial class Store {
             var manifest=PartMembershipManifest(post);
             if(manifest==""||manifest==null&&(single||HasSeriesReservation(post))||
                manifest!=null&&single==series||
-               !single&&!series&&ReadSeriesSplitSettings(uid,true,post.Collection).Length!=0)continue;
+               !single&&!series&&EffectiveEpisodeSplit(uid,owner.Id,subject,season,post.Collection,post.Episode)!=null)continue;
             result[post]=waiting[post];
         }
         return result;
@@ -260,7 +260,7 @@ public sealed partial class Store {
             if(fresh.Local?.HeldSplit is {} single){
                 if(!grant.TracksFresh(single)||CheckSelectedSplit(directory,item,aliases,single).Action!="已匹配")continue;
             }else if(!grant.HasCollection(post.Collection)||HasSeriesStop(uid,post.Collection)||SeriesUploadHeld(proof.ShowId)||
-                ActiveSeriesSplit(uid,proof.ShowId,proof.Subject,post.Collection)?.Token!=wait.Token||
+                EffectiveEpisodeSplit(uid,proof.ShowId,proof.Subject,proof.Season,post.Collection,post.Episode)?.Token!=wait.Token||
                 CreatorDirectoryPlan.Evaluate(directory,item,aliases:names).Action!="已匹配")continue;
             ready[post]=wait.Until;
         }

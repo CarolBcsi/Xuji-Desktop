@@ -37,6 +37,8 @@ static NativePost Multi(Store db,int head,bool split=false){
     return post;
 }
 try{
+    EpisodeModeChecks.Run(Path.Combine(root,"episode-modes.db"),Check);
+    SeriesPolicyChecks.Run(Path.Combine(root,"series-policy.db"),Check);
     await BoundPrefixChecks.Run(Path.Combine(root,"bound-prefix.db"),Check);
     await PriorityTransferChecks.Run(Path.Combine(root,"priority-in-flight.db"),Check);
     await DeletedReceiptChecks.Run(Path.Combine(root,"removed.db"),Check);

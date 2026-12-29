@@ -201,6 +201,9 @@ var daily=await Refused<InvalidDataException>(Upload(80,left,day,clock,token));
 Check(NativeCreator.DailyQuotaReached(daily)&&right.UploadQuotaUntil(80,DateTimeOffset.UtcNow)!=null&&
     right.PreuploadUntil(80,DateTimeOffset.UtcNow)==null,"预上传回复明确日限时先持久化，不混作 406");
 await PreuploadEvidenceChecks.Run(left,Upload,Check,token);
+await CadenceChecks.Run(left,progress,Check,token);
+await MultipartModeChecks.Run(left,Check,token);
+await AheadChecks.Run(root,left,Check,token);
 LeaseChecks.Run(root,Check,token);
 
 sealed class BrokenBody:HttpContent {

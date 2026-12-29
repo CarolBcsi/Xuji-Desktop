@@ -145,7 +145,8 @@ public sealed partial class Store {
                 series?.Level??revision?.NextAttempt??0,false,unresolved?"整部分 P 回执待核":"待回查",""){
                     SeriesRound=series,SeriesChoice=unresolved,
                     SeriesToken=unresolved?revision?.SeriesRound?.Token??revision?.SeriesToken??SubmittedSeriesToken(saved):null,
-                    Replaces=replaces,RestartAid=revision?.RestartAid??0,
+                    Replaces=replaces,RestartAid=revision?.ReviewedRestart==true?0:revision?.RestartAid??0,
+                    Reviewed=revision is {Reviewed:{} approved}?approved.BindAccepted(revision,saved):null,
                     PreviouslyPublic=revision?.HadPublicReceipt==true||revision==null&&PublicBeforeRemoval(saved)});
         }
         Event("NATIVE_STATE",$"{post.Collection} E{post.Episode} · {next}");return saved;
@@ -240,7 +241,8 @@ public sealed partial class NativeCreator {
     internal async Task<string> Transfer(FileStream stream,Action guard,IProgress<NativeProgress> progress,CancellationToken ct,
         bool verifiedParts=false,Action<long>? transferredCid=null,
         Action<long,string,bool>? journalMerge=null,Action? checkCompletedPrefix=null,Store? preuploadStore=null,
-        Action? checkFirstClaim=null){
+        Action? checkFirstClaim=null,NativePartCadence? cadence=null,
+        NativeNextTicket? prepared=null,Action? prepareNext=null,NativePartTiming? timing=null){
         long total=stream.Length;
         if(total<=(verifiedParts?0:1024*1024)||stream.Position!=0)throw new NativeTransferException(NativeTransferFailure.InvalidSource);
         var identity=Account;
@@ -250,12 +252,8 @@ public sealed partial class NativeCreator {
         async Task<JsonElement> SendTicket(){
             ct.ThrowIfCancellationRequested();
             progress.Report(new("正在向平台申请上传地址"));
-            var preupload=new HttpRequestMessage(HttpMethod.Get,
-                Member+$"/preupload?r=upos&profile={Escape(UploadProfile)}&ssl=0&name={name}&size={total}&version={UploadClientVersion}&build={UploadClientBuild}");
-            preupload.Headers.Referrer=new Uri(Member+"/");
-            preupload.Headers.TryAddWithoutValidation("Origin",Member);
-            preupload.Headers.Accept.ParseAdd("application/json, text/plain, */*");
-            return await TransferReply(site,preupload,NativeTransferFailure.PreuploadNotConfirmed,ct).ConfigureAwait(false);
+            timing?.Requested();
+            return await RequestFileTicket(name,total,ct).ConfigureAwait(false);
         }
         void VerifyTicket(){
             guard();
@@ -267,10 +265,18 @@ public sealed partial class NativeCreator {
             if(preuploadStore==null&&transport.InjectedPeers)return SendTicket();
             if(preuploadStore==null||identity is not {Uid:>0})throw new InvalidDataException("预上传缺少本账号的持久化核对。");
             var schedule=(transport.InjectedPeers?FixtureSchedule:null)??NativePreuploadSchedule.Shared;
-            return schedule.Request(preuploadStore,identity.Uid,VerifyTicket,SendTicket,progress,ct);
+            return schedule.Request(preuploadStore,identity.Uid,VerifyTicket,SendTicket,progress,ct,verifiedParts,cadence);
         }
         JsonElement ticket;
-        try{ticket=await ReadTicket();}
+        try{
+            JsonElement? prefetched=prepared==null?null:await prepared.Take(stream,identity,cadence,VerifyTicket,ct).ConfigureAwait(false);
+            if(prefetched!=null){
+                if(preuploadStore==null||identity==null)throw new InvalidDataException("下一段取址缺少当前账号。");
+                preuploadStore.CheckTicketUse(identity.Uid);
+            }
+            ticket=prefetched??await ReadTicket();
+            timing?.Received(prefetched!=null);
+        }
         catch(HttpRequestException error)when(checkCompletedPrefix!=null&&identity!=null&&!ct.IsCancellationRequested&&
             error is {StatusCode:null,HttpRequestError:HttpRequestError.ConnectionError}&&NativePartRetry.Interrupted(error)){
             // Only the next GET on this live call. No prior P, storage POST,
@@ -278,6 +284,7 @@ public sealed partial class NativeCreator {
             progress.Report(new("预上传连接中断，保留已合并的 P，重新读取本段参数一次"));
             await Task.Delay(500,ct);
             ticket=await ReadTicket();
+            timing?.Received(false);
         }
         string address;
         try{address=DeliveryAddress(S(ticket,"endpoint"),S(ticket,"upos_uri"));}
@@ -357,6 +364,7 @@ public sealed partial class NativeCreator {
                 if(retry!=0&&(stream.CanWrite||RandomAccess.GetLength(stream.SafeFileHandle)!=total||
                     File.GetLastWriteTimeUtc(stream.SafeFileHandle)!=modified))
                     throw new NativeTransferException(NativeTransferFailure.InvalidSource);
+                if(retry==0&&i==chunks-1)prepareNext?.Invoke();
                 var content=new PartContent(stream,offset,size,bytes,ct);
                 content.Headers.ContentType=new("application/octet-stream");
                 using var part=Part(HttpMethod.Put,query,content);
@@ -389,11 +397,13 @@ public sealed partial class NativeCreator {
                 }
                 break;
             }
-            progress.Report(new($"上传分片 {i+1} / {chunks}",offset+size,total));
+            var step=i+1==chunks?"文件块已传完，等待平台合并确认":$"上传分片 {i+1} / {chunks}";
+            progress.Report(new(step,offset+size,total));
         }
         guard();
         var filename=Path.GetFileNameWithoutExtension(new Uri(address).AbsolutePath);
         if(filename.Length==0)throw new NativeTransferException(NativeTransferFailure.MissingMediaId);
+        timing?.Merging();
         journalMerge?.Invoke(biz,filename,false);
         var merged=await TransferReply(storage,Part(HttpMethod.Post,
             $"name={name}&uploadId={id}&biz_id={biz}&output=json&profile={Escape(UploadProfile)}",JsonContent.Create(new{parts})),
@@ -483,7 +493,7 @@ public sealed partial class NativeCreator {
             item=item with{ContinuousReview=(continuous.Grant,[..continuous.Accepted])};
         }
         if(NativePartUpload.Issue(item,expectedDigest) is {} issue)throw new InvalidDataException(issue);
-        if(Account?.Uid!=uid||uid<=0||Directory is not {} directory||directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50)||
+        if(Account is not {} session||session.Uid!=uid||uid<=0||Directory is not {} directory||directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50)||
             directory.Seasons.Length==0||!long.TryParse(item.Collection,out var collection)||collection<=0||
             !members.TryGetValue(collection,out var group)||group.OnlySection==null||
             tid<=0||tid>99999||!Categories.Any(c=>c.Tid==tid)||!File.Exists(database)||!original&&(!Uri.TryCreate(source,UriKind.Absolute,out var origin)||
@@ -512,7 +522,6 @@ public sealed partial class NativeCreator {
             throw new InvalidDataException("缺少与成片相符的 Bangumi 名单关联。");
         bool reserved=false;
         var initial=directory;
-        var session=Account;
         bool staged=parallel!=null;
         bool renewable=item.ContinuousReview!=null&&item.BatchGate==null&&item.Revision==null&&
             item.HistoricalCandidate==null&&item.PartOrigins is null or {Length:1}&&
@@ -522,6 +531,8 @@ public sealed partial class NativeCreator {
         void VerifyScope(bool transferring){
             ct.ThrowIfCancellationRequested();
             if(seriesGate)db.RequireSeriesOpen(uid,collection);
+            if(seriesGate&&!db.FreshModeCurrent(uid,item,collection))
+                throw new ArchiveRefreshRequiredException(context:"当前普通稿已切换到分 P，等待按新方案重新排片");
             if(item.ContinuousReview!=null&&item.Revision is {} mode&&!db.CurrentRevisionMode(mode))
                 throw new ArchiveRefreshRequiredException(context:"原稿修订的分 P 名单或授权已变化");
             if(item.PreparedSeriesToken is {} token&&(item.PartOrigins is not [var preparedOrigin]||
@@ -529,7 +540,7 @@ public sealed partial class NativeCreator {
                 throw new InvalidDataException("预制分 P 的名单授权已变化，未继续投稿。");
             // During the binary phase the foreground lane may advance the
             // account snapshot. It may not change this claim, owner or grant.
-            if(db.Control()!=generation||Account?.Uid!=uid||(!staged&&!ReferenceEquals(Directory,initial))||
+            if(db.Control()!=generation||!ReferenceEquals(Account,session)||(!staged&&!ReferenceEquals(Directory,initial))||
                Permission(db,item.Collection,item.Episode,item)!=owner||db.BangumiFor(owner.Id)!=subject)
                 throw new InvalidDataException("账号、目录或名单变化，停止提交。");
             if(parallel!=null&&(!ReferenceEquals(Account,session)||item.ContinuousReview is not {} flow||
@@ -600,6 +611,7 @@ public sealed partial class NativeCreator {
             throw new InvalidDataException("本集换片后缺少原投稿关联，不会提交。");
         if(item.Revision?.Restricted==true&&replaces?.Kind!=NativeTrafficEdit.Linked)
             throw new InvalidDataException("缺少唯一原稿关联，保留旧稿。");
+        using var reviewedInput=db.PinReviewedInput(item.Revision);
         using var upload=await NativePartUpload.OpenAsync(item,expectedDigest,db,selected,Guard,progress,ct);
         Guard();
         progress.Report(new($"核对第 {item.Episode} 话中文简介 · 查询及翻译最多等待 5 秒"));
@@ -658,7 +670,7 @@ public sealed partial class NativeCreator {
             }
             async Task Renew(){
                 progress.Report(new("保留本次传输，重新核对完整稿件目录和目标合集"));
-                directory=await RefreshUploadEvidence(initial,collection,BinaryGuard,ct);
+                directory=await RefreshUploadEvidence(initial,collection,BinaryGuard,ct,db,receipt,item);
                 Guard();
             }
             if(renewable&&DateTimeOffset.UtcNow-directory.Captured>=TimeSpan.FromMinutes(38))await Renew();
@@ -691,7 +703,10 @@ public sealed partial class NativeCreator {
             }
             if(seriesGate&&item.ContinuousReview!=null)
                 await CheckSeriesBeforeCommit(db,uid,collection,item.Episode,ct);
-            if(item.Revision is {ManualSource:not null,SeriesRound:{} acceptedRound} correctedRow){
+            if(item.Revision is {ReviewedRestart:true} reviewedRow){
+                progress.Report(new("再次确认原稿编辑权限、媒体编号和退回原因"));
+                await ConfirmReviewedDenial(db,item,directory,reviewedRow,Guard,ct);
+            }else if(item.Revision is {ManualSource:not null,SeriesRound:{} acceptedRound} correctedRow){
                 Guard();
                 if(item.ContinuousReview is not {} correctedRun||!correctedRun.Grant.IsEditUnavailable(correctedRow)||
                    db.PreviousForCleanup(uid).SingleOrDefault(p=>p.Aid==correctedRow.Aid) is not {} originalPost||

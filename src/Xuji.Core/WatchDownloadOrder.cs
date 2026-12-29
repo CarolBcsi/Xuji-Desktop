@@ -4,10 +4,12 @@ public sealed partial class Store {
     sealed record WatchGroup(List<SourceRoute> Routes,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,
         bool Accelerated=false){
         internal bool Manual {get;init;}
+        internal UploadPriorityTarget? Upload {get;init;}
     }
 
-    IEnumerable<(ShowRow Owner,int Gap,bool Accelerated,bool RepairTier,bool Manual)> RotateWatchOwners(ShowRow[] owners,
-        HashSet<string> repairShows,Dictionary<string,int> gaps,WatchDownloadPriority? priority){
+    IEnumerable<(ShowRow Owner,int Gap,bool Accelerated,bool RepairTier,bool Manual,UploadPriorityTarget? Upload)>
+        RotateWatchOwners(ShowRow[] owners,HashSet<string> repairShows,Dictionary<string,int> gaps,
+            WatchDownloadPriority? priority,WatchUploadTurn? uploads){
         // Preserve Shows() order for the first pass. A show with a large
         // backlog gets one fresh turn before its peers, even across restarts.
         foreach(bool repair in new[]{true,false}){
@@ -19,19 +21,25 @@ public sealed partial class Store {
             var last=query.ExecuteScalar() as string;
             int start=Array.FindIndex(tier,x=>x.Id==last)+1;
             bool fast=(gaps.Count>0||!repair&&priority!=null)&&GapTurnAvailable(repair?1:0);
+            // A one-off direct download click keeps its own turn. Posting
+            // preferences use neither the ordinary cursor nor its gap budget.
+            if(fast&&!repair&&priority!=null&&tier.FirstOrDefault(x=>x.Id==priority.Show) is {} selected)
+                yield return (selected,priority.Episode,true,false,true,null);
+            if(uploads!=null){
+                var byId=tier.ToDictionary(x=>x.Id);
+                foreach(var target in uploads.Targets)
+                    if(byId.TryGetValue(target.Show,out var owner)&&owner.Upload&&owner.Season==target.Collection)
+                        yield return (owner,target.Episode,false,repair,false,target);
+            }
             if(fast){
-                // Share the ordinary acceleration allowance, including when
-                // the selected show already occupies the head of the queue.
-                if(!repair&&priority!=null&&tier.FirstOrDefault(x=>x.Id==priority.Show) is {} selected)
-                    yield return (selected,priority.Episode,true,false,true);
                 for(int i=0;i<tier.Length;i++){
                     var owner=tier[(i+start)%tier.Length];
-                    if(gaps.TryGetValue(owner.Id,out int episode))yield return (owner,episode,i>0,repair,false);
+                    if(gaps.TryGetValue(owner.Id,out int episode))yield return (owner,episode,i>0,repair,false,null);
                 }
             }
             // A rejected gap cannot promote an unrelated episode. The owner
             // keeps its ordinary place for the rest of its eligible backlog.
-            for(int i=0;i<tier.Length;i++)yield return (tier[(i+start)%tier.Length],0,false,repair,false);
+            for(int i=0;i<tier.Length;i++)yield return (tier[(i+start)%tier.Length],0,false,repair,false,null);
         }
     }
 
@@ -66,6 +74,7 @@ public sealed partial class Store {
             priority=null;
         }
         var fast=tryPriority?priority:null;
+        var uploads=tryPriority?ReadWatchUploadTurn():null;
         if(fast!=null&&(clock.Contains((fast.Show,fast.Season,fast.Episode))||retries.ContainsKey((fast.Show,fast.Season,fast.Episode))))
             fast=null;
         WatchGroup? fresh=null,retry=null;
@@ -75,8 +84,8 @@ public sealed partial class Store {
             retries.TryGetValue((show,season,episode),out var deadline)&&deadline<best;
         // Only WatchPlan can nominate routes. Keep all matching sources in
         // their original order for duration, subtitle and fallback checks.
-        await foreach(var (route,missing,repairTier,original,accelerated,manual) in WatchPlan(waiting,now,clock,
-            retries.Keys,Complete,Needed,fast,ct).ConfigureAwait(false)){
+        await foreach(var (route,missing,repairTier,original,accelerated,manual,upload) in WatchPlan(waiting,now,clock,
+            retries.Keys,Complete,Needed,fast,uploads,ct).ConfigureAwait(false)){
             var key=(route.Show,route.Season,route.Episode);
             bool tried=retries.TryGetValue(key,out long due);
             var group=tried?retry:fresh;
@@ -88,10 +97,10 @@ public sealed partial class Store {
                 }
             }
             if(preferRetry?best==oldest:fresh!=null)break;
-            if(!tried)fresh??=new([route],missing,repairTier,original,accelerated){Manual=manual};
+            if(!tried)fresh??=new([route],missing,repairTier,original,accelerated){Manual=manual,Upload=upload};
             else if(due<best){
                 best=due;
-                retry=new([route],missing,repairTier,original);
+                retry=new([route],missing,repairTier,original){Upload=upload};
             }
         }
         var chosen=preferRetry?retry??fresh:fresh??retry;
@@ -102,6 +111,7 @@ public sealed partial class Store {
             // A click can be cancelled or replaced while WatchPlan is scanning
             // files. Validate the exact winner before reserving any cooldown.
             if(chosen.Manual&&(priority==null||!ClaimWatchPriority(priority,chosen)))return false;
+            if(chosen.Upload is {} target&&!CurrentWatchUploadTurn(uploads,target,head))return false;
             if(!chosen.Manual&&priority!=null&&priority.Matches(head.Show,BangumiFor(head.Show)??0,head.Season,head.Episode))
                 ForgetWatchPriority(priority);
             Exec("INSERT OR REPLACE INTO watch_retry VALUES($0,$1,$2,$3)",
@@ -109,7 +119,7 @@ public sealed partial class Store {
             // A first attempt which itself ran past ten minutes must not
             // instantly overtake the next show when no retry was waiting.
             Exec("INSERT OR REPLACE INTO watch_download_turn VALUES(1,$0)",retries.Count>0&&ReferenceEquals(chosen,fresh)?1:0);
-            if(ReferenceEquals(chosen,fresh)){
+            if(ReferenceEquals(chosen,fresh)&&chosen.Upload==null){
                 int lane=chosen.RepairTier?1:0;
                 RecordGapTurn(lane,chosen.Accelerated);
                 if(!chosen.Accelerated)Exec("INSERT OR REPLACE INTO watch_download_cursor VALUES($0,$1)",lane,head.Show);

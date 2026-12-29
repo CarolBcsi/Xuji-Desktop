@@ -104,6 +104,8 @@ origins[1]=origins[0];
 var receipt=await command.SubmitAsync(RuntimePaths.Database,progress,ct);
 Check(mock.Writes==1&&mock.Tickets==2&&mock.Merges==2&&receipt.Aid==201&&receipt.Stage=="已受理"&&
     db.NativePosts(99).Single()==receipt&&receipt.Sha256==digest,"两个 P 分别上传并合并，一次提交只保存一份首 P 回执");
+Check(mock.Preuploads==2&&mock.EarlyGets==1&&mock.Sessions==2,
+    "第二 P 在首段合并前取址一次，逐段确认后才创建下一个存储会话");
 Check(db.ReadPartProgress(receipt) is {Total:2,MergedCount:2,PendingCount:0,Checkpoint:"none"}&&
     db.ReadPartProgress(receipt with{Aid=202})==null&&db.ReadPartProgress(receipt with{Bvid="BV0000000202"})==null,
     "已受理合辑使用完整媒体清单，拒绝其他 AID、BV 的回执");
@@ -146,7 +148,7 @@ async Task Scenario(int uid,string scenario){
     try{
         var result=await submission.SubmitAsync(RuntimePaths.Database,updates,ct);
         if(scenario!="resume")throw new Exception("意外受理");
-        Check(result.Aid==201&&sink.Preuploads==3&&sink.Tickets==2&&sink.Merges==2&&sink.Writes==1&&
+        Check(result.Aid==201&&sink.Preuploads==3&&sink.EarlyGets==1&&sink.Sessions==2&&sink.Tickets==2&&sink.Merges==2&&sink.Writes==1&&
             sink.Files.SequenceEqual(["store1","store2"])&&ReadMerges(uid).SequenceEqual([(1L,true),(2L,true)]),
             "第二 P 预上传连接中断后仅补读该段参数，第一 P 不重传，分段合并证据持久化");
     }
@@ -156,7 +158,7 @@ async Task Scenario(int uid,string scenario){
             "并行限频在最终提交前生效，未发送请求，不能充当 add 拒绝证明");
     }
     catch(NativeTransferException error)when(scenario=="406"){
-        Check(error.PreuploadRefused406&&sink.Preuploads==2&&sink.Writes==0&&sink.Merges==1&&
+        Check(error.PreuploadRefused406&&sink.Preuploads==2&&sink.EarlyGets==1&&sink.Sessions==1&&sink.Writes==0&&sink.Merges==1&&
             ReadMerges(uid).SequenceEqual([(1L,true)])&&db.NativePosts(uid).Single().Stage=="未提交，待复核",
             "第二 P 的 HTTP 406 不重试，保留首段合并证据");
         var held=db.NativePosts(uid).Single();
@@ -175,7 +177,7 @@ async Task Scenario(int uid,string scenario){
             db.PreuploadUntil(other,deadline)==null,"单次 406 只暂缓原稿，明确的上传地址等待跨稿生效，到期恢复");
     }
     catch(IOException)when(scenario=="lost-merge"){
-        Check(sink.Preuploads==1&&sink.Merges==1&&sink.Writes==0&&ReadMerges(uid).SequenceEqual([(1L,false)]),
+        Check(sink.Preuploads==1&&sink.Sessions==1&&sink.Merges==1&&sink.Writes==0&&ReadMerges(uid).SequenceEqual([(1L,false)]),
             "合并响应丢失仅有意图记录，不当作成功，不重发合并");
     }
     catch(UploadQuotaWaitException)when(scenario=="quota"){
@@ -202,8 +204,17 @@ async Task Scenario(int uid,string scenario){
         var saved=db.NativePosts(uid).Single();
         Check(failure.InnerException is NativeTransferException {CanDefer:true,DiagnosticCode:"chunkNotConfirmed"}&&
             !NativeCreator.RequiresPause(failure)&&failure.Reservation==saved&&saved.Stage=="未提交，待复核"&&
-            sink.Tickets==1&&sink.Puts==1&&sink.Merges==0&&sink.Writes==0&&db.PartCoverage(uid).Contains((72L,3)),
-            "storage-500 仅延期复核，保留原占位和全部 P 关联，不提交、不重发");
+            sink.Tickets==1&&sink.Sessions==1&&sink.Puts==1&&sink.Merges==0&&sink.Writes==0&&
+            ReadMerges(uid).Length==0&&db.PartCoverage(uid).Contains((72L,3)),
+            "含具体业务响应的 500 仅延期复核，保留原占位和全部 P 关联，不提交、不重发");
+    }
+    catch(PreSubmitInterruption failure)when(scenario=="storage-empty-500"){
+        var saved=db.NativePosts(uid).Single();
+        Check(failure.InnerException is NativeTransferException {CanDefer:true,DiagnosticCode:"chunkNotConfirmed"}&&
+            !NativeCreator.RequiresPause(failure)&&failure.Reservation==saved&&saved.Stage=="未提交，待复核"&&
+            sink.Preuploads==1&&sink.Tickets==1&&sink.Sessions==1&&sink.Puts==3&&sink.Merges==0&&sink.Writes==0&&
+            ReadMerges(uid).Length==0&&db.PartCoverage(uid).Contains((72L,3)),
+            "空 500 仅重试原会话同一范围两次，保留首 P 占位，不重建会话、不合并、不提交");
     }
     catch(InvalidDataException failure)when(scenario is "storage-403" or "storage-412" or "storage-429"){
         Check(NativeCreator.RequiresPause(failure)&&sink.Tickets==1&&sink.Puts==1&&sink.Merges==0&&sink.Writes==0&&
@@ -234,6 +245,7 @@ await Scenario(110,"406");
 await Scenario(111,"lost-merge");
 await Scenario(112,"gate");
 await Scenario(113,"preupload-day");
+await Scenario(114,"storage-empty-500");
 
 sealed class Recorder:IProgress<NativeProgress>{
     internal List<long> Bytes=[];

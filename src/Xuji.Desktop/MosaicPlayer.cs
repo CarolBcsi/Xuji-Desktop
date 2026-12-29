@@ -24,8 +24,8 @@ internal static class MosaicPlayer {
     }
 
     internal static Task<bool> ReviewAsync(Window? owner,string title,string reviewReason,
-        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct)=>
-        ShowAsync(owner,title,reviewReason,copy,block,rejoin,ct,false);
+        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct,MosaicPostingPlan? plan=null)=>
+        ShowAsync(owner,title,reviewReason,copy,block,rejoin,ct,false,plan);
 
     // A previous copy is available for comparison only. No approval result
     // is returned to the caller, even after the entire video has been watched.
@@ -33,7 +33,7 @@ internal static class MosaicPlayer {
         ShowAsync(owner,title,reviewReason,copy,"上次副本仅供对照。请回到清单审阅当前副本。",false,ct,true);
 
     static async Task<bool> ShowAsync(Window? owner,string title,string reviewReason,
-        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct,bool comparison){
+        AnimeMosaicResult copy,string block,bool rejoin,CancellationToken ct,bool comparison,MosaicPostingPlan? plan=null){
         if(ct.IsCancellationRequested)return false;
         var area=SystemParameters.WorkArea;
         var window=new Window{
@@ -75,7 +75,7 @@ internal static class MosaicPlayer {
         status.Margin=new(0,6,0,0);
         var reviewed=Named("ReviewedMosaic",new CheckBox{IsEnabled=false,Margin=new(0,8,0,4),
             Content=CreatorVisual.Text("我已完整检查打码副本，确认所有需要遮挡的画面都已处理。",CreatorVisual.Ink,14,true)});
-        var apply=ButtonFor("ApplyMosaic",rejoin?"备份换片并恢复分 P":"备份并替换原片");
+        var apply=ButtonFor("ApplyMosaic",plan!=null?"备份换片并恢复"+plan.Mode:"备份并替换原片");
         var keep=ButtonFor("KeepMosaicHold",comparison?"关闭对照":"保留副本，暂不替换");
         var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var indexLife=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -291,7 +291,8 @@ internal static class MosaicPlayer {
         DockPanel.SetDock(heading,Dock.Top);
         var note=CreatorVisual.Text("自动识别可能漏检或遮错。请完整检查整集，尤其是平台指出的片段。",CreatorVisual.Danger);
         var decision=CreatorVisual.Text(block.Length>0?block+"  副本已保留，本集仍停投。":
-            rejoin?"确认后备份原片，按本集原方案恢复分 P。提交前会重新核对原稿权限。":
+            plan!=null?"确认后保留原件备份，以本副本作为本集新原片。"+plan.Description+
+                (rejoin?"全流程会接续排片。":"不会启动全流程。")+"投稿前先核对原稿编辑权限。":
                 "确认后备份并替换原片。本集继续停投，需另行确认恢复。",block.Length>0?CreatorVisual.Danger:CreatorVisual.Muted);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Children={keep}};
         var footerContent=new StackPanel{Children={note}};

@@ -128,6 +128,8 @@ public sealed partial class CreatorWorkspace {
             Verify();
             if(parallel==null){foregroundEdit=row;editTransferTitle=row.Title;}
             queue.SetEditActivity(row,"checking");
+            grant.BeginReviewedCheck(item);
+            using var reviewedInput=db.PinReviewedInput(row);
             await db.RequirePublishQualityAsync(item,ct);
             Verify();
             async Task<(NativeEditOutcome Outcome,long NewCid)> Send(CancellationToken token){
@@ -155,7 +157,10 @@ public sealed partial class CreatorWorkspace {
                         code=>db.NoteOriginalDecision(sent??original,code),
                     parallel==null?null:token=>AwaitEditTurn(parallel,token),splitEdit:parts,
                     checkSeries:row.SingleSplit==null?token=>active.CheckSeriesBeforeCommit(db,user.Uid,row.Collection,row.Episode,token):null,
-                    preuploadStore:db);
+                    preuploadStore:db,reviewedDenial:(detail,code,permission)=>{
+                        Verify();
+                        grant.RecordReviewedDenial(item,detail,code,permission);
+                    });
                 }catch(Exception error)when(sent!=null){
                     bool refusal=NativeCreator.NeedsLogin(error)||NativeCreator.DailyQuotaReached(error)||
                         NativeCreator.SubmissionFrequencyRestricted(error);
@@ -163,6 +168,8 @@ public sealed partial class CreatorWorkspace {
                     throw;
                 }
                 if(sent!=null)db.FinishOriginalEdit(sent,reply.Outcome);
+                if(row.ReviewedRestart&&reply.Outcome==NativeEditOutcome.Unavailable&&!grant.HasReviewedDenial(item))
+                    return (NativeEditOutcome.NeedsAttention,0);
                 return reply;
             }
             var edited=parallel!=null?await Send(ct):await TransferWithReviews(active,user,grant,item,Send,ct);
@@ -198,7 +205,7 @@ public sealed partial class CreatorWorkspace {
     async Task<bool> TryOriginalEdit(NativeCreator active,NativeIdentity user,NativeAutoSlot grant,
         CreatorQueueItem item,CancellationToken ct){
         if(item.Revision is not {CanSubmitRevision:true} row||
-            row.Action==NativeReview.ReplacedAction&&row.Split==null||
+            row.Action==NativeReview.ReplacedAction&&row.Split==null&&!row.ReviewedRestart||
             active.Directory is not {} directory||row.Reason=="用户确认退回后已移除")return false;
         using var db=new Store(RuntimePaths.Database);
         if(db.NativePosts(user.Uid).Where(p=>p.Aid==row.Aid||p.Bvid==row.Bvid||

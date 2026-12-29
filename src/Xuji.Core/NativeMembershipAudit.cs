@@ -21,11 +21,13 @@ internal static class NativeMembershipAudit {
             .Concat(db.NativeReviews(uid).Where(r=>r.PendingEdit!=null&&active.Contains(r.Aid)).Select(r=>r.Collection))
             .Concat(db.PendingHistoricalEdits(uid).Select(e=>e.Target.Collection)).ToHashSet();
     }
-    internal static NativeMembershipItem[] Plan(Store db,long uid,CreatorDirectory data){
+    internal static NativeMembershipItem[] Plan(Store db,long uid,CreatorDirectory data)=>
+        PlanForWorkflow(db,uid,data,null);
+    internal static NativeMembershipItem[] PlanForWorkflow(Store db,long uid,CreatorDirectory data,NativeAutoSlot? grant){
         var complete=uid>0&&NativeRepairPlan.Complete(data);
         var shows=db.Shows().Where(s=>!Store.IsOfflineSample(s)).ToArray();
         var aliases=NativeAlias.Index(db,data);
-        var approved=NativeAutoSlot.Preview(db,uid);
+        var approved=grant is {Continuous:true}?NativePreparation.WorkflowOwners(db,uid,grant):NativeAutoSlot.Preview(db,uid);
         var excluded=db.ManualSeasonExclusions(uid);
         var manual=db.ManualSeasonEdits(uid);
         var subjects=db.BoundSubjects();

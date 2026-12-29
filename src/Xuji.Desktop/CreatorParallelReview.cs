@@ -57,6 +57,8 @@ public sealed partial class CreatorWorkspace {
         refreshRenderPlan=false;
         supersededRenderPlan=null;
         renderOrigins.Clear();
+        transferReturns.Clear();
+        returnsDue.Clear();
         // The task owns disposal. Do not allow another render before it releases its files.
         try{concurrentRender?.Cancel();}catch(AggregateException){}
     }
@@ -87,11 +89,12 @@ public sealed partial class CreatorWorkspace {
         var snapshot=new Lazy<NativeQueuePlan>(()=>{
             if(localPlan!=null)return localPlan;
             using var db=new Store(database);
-            return NativeLibraryQueue.Build(db,directory,owner.Uid,run.Token,uploading);
+            return NativeLibraryQueue.BuildForPreparation(db,directory,owner.Uid,permit,run.Token,uploading);
         });
         foreach(var lane in Enum.GetValues<RenderLane>()){
             if(preparations.Any(job=>job.Lane==lane))continue;
             var work=new RenderWork(lane);
+            returnsDue.Remove(lane);
             preparations.Add(work);
             _=PrepareInBackground(permit,owner,directory,uploading,run,work,snapshot);
         }
@@ -134,6 +137,9 @@ public sealed partial class CreatorWorkspace {
             var ascending=queue.Ascending;
             var database=RuntimePaths.Database;
             var selected=permit.ApprovedSingleSplits;
+            var returned=LocalReturns(owner,permit,directory);
+            bool FreshReturn(NativeReview row)=>returned.TryGetValue(row.Aid,out var saved)&&saved.Review==row;
+            bool immediate=returned.Values.Any(x=>LaneFor(x.Review)==work.Lane);
             bool Selected(NativeReview row)=>row.SingleSplit!=null&&row.Split!=null&&selected.Any(x=>x.Collection==row.Collection.ToString()&&
                 x.Episode==row.Episode&&x.Aid==row.Aid&&x.Token==row.SingleSplit.Token);
             static string Label(NativeReview row)=>row.Split==null?row.Action:"分 P · "+EpisodeSplitEditor.Describe(row.Split).Trim();
@@ -147,7 +153,7 @@ public sealed partial class CreatorWorkspace {
                 work.Encoding=true;
                 reviewNote.Text=work.Status=$"正在后台出片 · {row.Title} · {Label(row)}，投稿队列独立运行。";
             });
-            bool reviewFirst=work.Split&&splitReviewTurn&&!queue.PrioritizeSeriesResume&&!recheckSeriesFirst;
+            bool reviewFirst=work.Split&&(immediate||!recheckSeriesFirst&&(queue.PreferPriorityRender||splitReviewTurn&&!queue.PrioritizeSeriesResume));
             if(work.Split&&!reviewFirst&&await PrepareSeriesCandidate(permit,owner,work,Current,Reserve,splitProgress,token)){
                 prepared=true;return;
             }
@@ -178,7 +184,14 @@ public sealed partial class CreatorWorkspace {
                     }
                 }
                 if(!Valid())return null;
-                var allowed=read.ReviewScope(owner.Uid,permit,directory,true);
+                var allowed=read.ReviewScope(owner.Uid,permit,directory,true).ToHashSet();
+                if(immediate){
+                    var receipts=read.NativePosts(owner.Uid).ToHashSet();
+                    foreach(var evidence in returned.Values)
+                        if(receipts.Contains(evidence.Post)&&permit.AllowsReview(evidence.Review)&&
+                            read.RevisionPreparationCurrent(evidence.Review)&&Store.AutomaticReview(evidence.Review,evidence.Verified))
+                            allowed.Add((evidence.Post.Collection,evidence.Post.Episode));
+                }
                 read.RequeueMissingRevisions(owner.Uid,allowed,directory,row=>LaneFor(row)==work.Lane&&
                     ReferenceEquals(active?.Directory,directory)&&Available(row.Collection,row.Episode)&&
                     StillAllowed(row.Collection,row.Episode)&&permit.AllowsReview(row)&&
@@ -188,7 +201,10 @@ public sealed partial class CreatorWorkspace {
                 var posted=read.NativePosts(owner.Uid).Select(p=>(p.Collection,p.Episode)).ToHashSet();
                 var intake=read.Intakes().Select(j=>(j.Show,j.Episode)).ToHashSet();
                 var policies=read.SeriesSplitSettings(owner.Uid).Where(x=>x.Collection>0).ToDictionary(x=>x.Collection);
-                plan=plan with{Pending=plan.Pending.Where(x=>LaneFor(x,policies.GetValueOrDefault(x.Collection))==work.Lane&&Available(x.Collection,x.Raw.Episode)&&
+                var singles=read.EpisodePostingModes(owner.Uid).ToDictionary(x=>(x.Collection,x.Episode));
+                SeriesSplitSetting? SelectedMode(LocalQueueEntry x)=>singles.GetValueOrDefault((x.Collection,x.Raw.Episode))?.Setting??
+                    policies.GetValueOrDefault(x.Collection);
+                plan=plan with{Pending=plan.Pending.Where(x=>LaneFor(x,SelectedMode(x))==work.Lane&&Available(x.Collection,x.Raw.Episode)&&
                     !intake.Contains((x.Raw.Show,x.Raw.Episode))&&
                     !posted.Contains((x.Collection,x.Raw.Episode))).ToArray()};
                 var task=plan.Next(priority,ascending,permit);
@@ -199,14 +215,15 @@ public sealed partial class CreatorWorkspace {
                     task=plan.Next(priority,ascending,permit);
                 }
                 var preserved=read.ProtectedForCleanup(owner.Uid);
-                foreach(var row in read.ReviewCandidates(owner.Uid,allowed).OrderBy(x=>permit.PriorityTurn.Order.Rank(x.Collection,x.Episode)).ThenByDescending(Selected)){
-                    if(LaneFor(row)!=work.Lane||!Available(row.Collection,row.Episode)||!permit.AllowsReview(row)||!read.CurrentRevisionMode(row)||
+                foreach(var row in read.ReviewCandidates(owner.Uid,allowed).OrderBy(x=>permit.PriorityTurn.Order.Rank(x.Collection,x.Episode)).ThenByDescending(FreshReturn).ThenByDescending(Selected)){
+                    if(LaneFor(row)!=work.Lane||!Available(row.Collection,row.Episode)||!permit.AllowsReview(row)||!read.RevisionPreparationCurrent(row)||
                        preserved.Contains(row.Aid))continue;
-                    if(task!=null&&PreferLocalRender(permit.PriorityTurn.Order,priority,task,row,Selected(row)))break;
+                    var reference=FreshReturn(row)?returned[row.Aid].Verified:directory;
+                    if(task!=null&&PreferLocalRender(permit.PriorityTurn.Order,priority,task,row,Selected(row)||FreshReturn(row)))break;
                     token.ThrowIfCancellationRequested();
                     if(row.Restricted){
                         if(!Store.TrafficDirectoryMatches(row,directory,now)||!Store.AutomaticReview(row,directory))continue;
-                    }else if(!EligibleForParallel(row,uploading,directory))continue;
+                    }else if(!EligibleForParallel(row,uploading,reference))continue;
                     if(!Valid())return null;
                     var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
                     if(row.Split==null&&tail.Length==0)continue;
@@ -219,13 +236,13 @@ public sealed partial class CreatorWorkspace {
                     }
                     if(!await ReserveFromWorker(new(row.Collection,row.Episode,available.Source,available.Output)))continue;
                     bool ReviewValid()=>StillAllowed(row.Collection,row.Episode)&&permit.AllowsReview(row)&&
-                        read.CurrentRevisionMode(row)&&
+                        read.RevisionPreparationCurrent(row)&&
                         !read.ProtectedForCleanup(owner.Uid).Contains(row.Aid)&&
                         permit.SameWorkflow(read,owner.Uid,DateTimeOffset.UtcNow);
                     if(!ReviewValid())return null;
                     ((IProgress<NativeReview>)notify).Report(row);
                     read.NoteReviewPreparation(row,"开始");
-                    var file=await NativeReviewMedia.RenderAsync(database,row,directory,tail,row.Split==null?null:splitProgress,token,ReviewValid).ConfigureAwait(false);
+                    var file=await NativeReviewMedia.RenderAsync(database,row,reference,tail,row.Split==null?null:splitProgress,token,ReviewValid).ConfigureAwait(false);
                     if(file==null){
                         read.NoteReviewPreparation(row,"素材凭据在核对期间变化，等待重新核验");
                         await Dispatcher.InvokeAsync(()=>{work.Target=null;work.Encoding=false;renderSeats.Release(work.Lane);});
@@ -250,7 +267,7 @@ public sealed partial class CreatorWorkspace {
                         read.ManualSeasonExclusions(owner.Uid).Contains((history.Collection,history.Original.Aid))))
                         throw new InvalidDataException("历史原稿的权限或保留设置已变化，停止后台出片。");
                     if(!StillAllowed(task.Collection,task.Raw.Episode)||read.Dispatch().Mode!=WorkMode.Prepare||!LocalScopeCurrent(read,owner.Uid,task,permit)||
-                        read.ActiveSeriesSplit(owner.Uid,task.Raw.Show,task.Subject,task.Collection)!=policies.GetValueOrDefault(task.Collection)||
+                       read.EffectiveEpisodeSplit(owner.Uid,task.Raw.Show,task.Subject,task.Season,task.Collection,task.Raw.Episode)!=SelectedMode(task)||
                         read.Intakes().Any(j=>j.Show==task.Raw.Show&&j.Episode==task.Raw.Episode)||
                         read.BangumiFor(task.Raw.Show)!=task.Subject||
                         read.ConfiguredEncoder()!=encoder||read.IsReviewBlocked(task.Raw.Show,task.Season,task.Raw.Episode)||
@@ -353,7 +370,7 @@ public sealed partial class CreatorWorkspace {
                 }
                 // A durable output or a new history decision can refill one lane.
                 // A blocked/empty queue or cancellation cannot spin the dispatcher.
-                if((prepared||skippedInput||refreshRenderPlan)&&!token.IsCancellationRequested)
+                if((prepared||skippedInput||refreshRenderPlan||returnsDue.Contains(work.Lane))&&!token.IsCancellationRequested)
                     BeginParallelReview(permit,owner,queue.Current);
                 if(!closed&&slot==permit&&renderReady&&running==null&&!controlling)
                     ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));

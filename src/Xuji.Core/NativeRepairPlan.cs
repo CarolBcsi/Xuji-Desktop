@@ -130,7 +130,10 @@ internal static class NativeRepairPlan {
         return new(video,NativeOrder.Labels.Replace(title,"").Trim(),episode);
     }
 
-    internal static NativeRepairItem[] Build(Store db,long uid,CreatorDirectory current,CancellationToken ct=default){
+    internal static NativeRepairItem[] Build(Store db,long uid,CreatorDirectory current,CancellationToken ct=default)=>
+        BuildForWorkflow(db,uid,current,null,ct);
+    internal static NativeRepairItem[] BuildForWorkflow(Store db,long uid,CreatorDirectory current,
+        NativeAutoSlot? grant,CancellationToken ct=default){
         ct.ThrowIfCancellationRequested();
         if(uid<=0)return [];
         var wanted=current.Videos.Where(v=>v?.State is -2 or -4||v?.State==0&&NativeTrafficEdit.Allowed(v)).ToArray();
@@ -140,15 +143,16 @@ internal static class NativeRepairPlan {
         var history=History(uid,current.Captured,wanted,ct);
         NativeRepairItem[] result=[];
         // Several existing Store readers initialize tables lazily. ReadHome rolls that back too.
-        db.ReadHome(()=>result=Evaluate(db,uid,current,history,ct));
+        db.ReadHome(()=>result=Evaluate(db,uid,current,history,ct,grant));
         return result;
     }
 
-    static NativeRepairItem[] Evaluate(Store db,long uid,CreatorDirectory data,HashSet<Observation> history,CancellationToken ct){
+    static NativeRepairItem[] Evaluate(Store db,long uid,CreatorDirectory data,HashSet<Observation> history,
+        CancellationToken ct,NativeAutoSlot? grant){
         var aliases=NativeAlias.Index(db);
         var owners=db.Shows().Where(x=>ArchiveCapture.Id(x.Season)).Select(x=>new Owner(x,
             long.Parse(x.Season,CultureInfo.InvariantCulture),new(x.Site,aliases.GetValueOrDefault(x.Season)??[]))).ToArray();
-        var allowed=NativeAutoSlot.Preview(db);
+        var allowed=grant is {Continuous:true}?NativePreparation.WorkflowOwners(db,uid,grant):NativeAutoSlot.Preview(db);
         var subjects=db.BoundSubjects();
         var calendar=db.BangumiEntries().ToDictionary(x=>x.Id);
         var removed=db.ManualSeasonExclusions(uid);

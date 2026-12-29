@@ -62,6 +62,7 @@ public sealed partial class CreatorWorkspace {
            primary.Revision!=null||flowOwner?.PreparingFlow!=true||CreatorProfile.Paused||
            client is not {} active||active.Account!=user||active.Directory is not {} directory||
            !grant.ValidAt(DateTimeOffset.UtcNow)||autoState!="transferring")return;
+        if((UploadsInFlight.Multipart||queue.SplitHasTurn)&&!queue.CanStartOrdinaryEdit(user.Uid,UploadsInFlight.Reserved))return;
         var run=parallelEdit=new ParallelEdit(primary,grant);
         run.Work=ProcessParallelEdit(active,user,grant,directory,run);
     }
@@ -118,6 +119,7 @@ public sealed partial class CreatorWorkspace {
         }finally{
             if(parallelEdit==run)parallelEdit=null;
             run.Dispose();
+            RefreshAfterTransferExit();
         }
     }
     Task AwaitEditTurn(ParallelEdit edit,CancellationToken ct)=>edit.Turn.WaitAsync(()=>{

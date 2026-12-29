@@ -3,7 +3,10 @@ using System.Text.Json;
 namespace Xuji.Core;
 
 internal sealed record NativeSeriesHold(long Uid,long Collection,string Show,int Subject,string Title,string Reason,
-    DateTimeOffset Created,long ThroughSeq);
+    DateTimeOffset Created,long ThroughSeq){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Final {get;init;}
+}
 
 public sealed partial class Store {
     void SeriesHoldTable()=>Exec("""
@@ -53,6 +56,26 @@ public sealed partial class Store {
         return holds.OrderByDescending(x=>x.Created).ToArray();
     }
 
+    internal bool FinalSeriesBlocked(long uid,string show,int subject,long collection){
+        if(uid<=0||string.IsNullOrWhiteSpace(show)||subject<=0||collection<=0||!MigrationTable("native_series_holds"))return false;
+        using var query=Cmd("SELECT record FROM native_series_holds WHERE uid=$0 AND season=$1 AND show_id=$2 AND active=1",
+            uid,collection,show);
+        if(query.ExecuteScalar() is not string record)return false;
+        if(JsonSerializer.Deserialize<NativeSeriesHold>(record) is not {} hold||hold.Uid!=uid||
+           hold.Show!=show||hold.Collection!=collection||hold.Subject!=subject)
+            throw new InvalidDataException("整部停投与当前绑定不符。");
+        return hold.Final;
+    }
+    internal bool FinalTrackingBlocked(string show){
+        if(!MigrationTable("native_series_holds"))return false;
+        using var query=Cmd("SELECT record FROM native_series_holds WHERE show_id=$0 AND active=1",show);
+        using var reader=query.ExecuteReader();
+        while(reader.Read()){
+            var hold=JsonSerializer.Deserialize<NativeSeriesHold>(reader.GetString(0));
+            if(hold==null||hold.Show!=show||hold.Final)return true;
+        }
+        return false;
+    }
     internal bool SeriesUploadHeld(string show){
         SeriesHoldTable();
         using var query=Cmd("SELECT 1 FROM native_series_holds WHERE show_id=$0 AND active=1 LIMIT 1",show);
@@ -105,31 +128,67 @@ public sealed partial class Store {
         });
         return current.ToArray();
     }
-    void TryHoldSeries(long uid,long collection,NativePost[] posts){
-        if(Shows().Where(s=>s.Season==collection.ToString()).ToArray() is not [{Upload:true} show])return;
-        SeriesHoldTable();
+    bool TryHoldSeries(long uid,long collection,NativePost[] posts,CreatorDirectory directory,NativeDirectoryPrefetch? transferRead){
+        if(Shows().Where(s=>s.Season==collection.ToString()).ToArray() is not
+                [{Tracking:true,Download:true,Upload:true} show]||
+           NativeSubjectsFor(uid).GetValueOrDefault(show.Id) is not (>0 and var subject)||BangumiFor(show.Id)!=subject||
+           IsOfflineSample(show)||IsShowRemoved(show.Id)||MigrationExcluded(show.Id)||IsReviewBlocked(show.Id)||
+           SeriesUploadHeld(show.Id)||!NativeRepairPlan.Complete(directory)||
+           directory.Seasons.SingleOrDefault(g=>g.Id==collection) is not {State:0} group)return false;
+        var names=new NativeAlias.Names(show.Site,NativeAlias.For(this,show.Season,directory));
+        if(!names.Usable||!names.Exact(group.Title)||
+           directory.Seasons.Count(g=>names.Exact(g.Title)||names.Compatible(g.Title))!=1)return false;
         var active=posts.Where(p=>p.Uid==uid&&p.Collection==collection).ToDictionary(p=>p.Aid);
         var current=CurrentSeriesRound(uid,collection,show.Id,active);
-        if(current==null)return;
-        var episodes=StoppedEpisodes(current);
-        if(episodes.Length!=3)return;
-        // resume_seq limits failures, never the lookback for public receipts.
+        if(current==null)return false;
+        // A new episode may be under review while other episodes finish out
+        // of order. Require three independent terminal CID histories, each
+        // still matching the account's current, complete view.
         var records=NativeReviews(uid);
         var previous=PreviousForCleanup(uid);
-        episodes=StoppedEpisodes(current.Where(r=>r.Action!=NativeReview.Stop||
-            !VerifiedPublicHistory(r,active[r.Aid],records,previous)));
-        if(episodes.Length!=3)return;
-        string why=SeriesStopReason(episodes);
-        var hold=new NativeSeriesHold(uid,collection,show.Id,BangumiFor(show.Id)??0,show.Site,why,
-            DateTimeOffset.UtcNow,LastSeriesSequence(uid,collection));
+        bool Proven(NativeReview row){
+            if(row is not {Action:NativeReview.Stop,Attempt:3,SeriesRound:{Level:3} round,
+               PendingEdit:null,Edit:null,HadPublicReceipt:false,SingleSplit:null,BeforeRestart:null,Split:null}||
+               round.Show!=show.Id||round.Subject!=subject||round.Token==Guid.Empty||
+               !active.TryGetValue(row.Aid,out var post)||!FinalReceipt(post,row)||
+               !SafeSeriesReturn(row.Reason,false)||post.Updated>=directory.Captured&&
+                    (transferRead==null||transferRead.Started<=post.Updated||!transferRead.CheckedGroup(collection)||
+                     !transferRead.ReturnDetails.TryGetValue(row.Aid,out var latest)||latest.PartCids!=round.Cids||
+                     latest.State!=-2||latest.ReviewPending||!latest.OwnerConfirmed)||
+               directory.Videos.SingleOrDefault(v=>v.Aid==row.Aid) is not {State:-2} live||
+               live.Reason!=row.Reason||live.Title!=post.Title||live.Bvid!=post.Bvid||
+               directory.Videos.Any(v=>v.Title==row.Title&&v.Aid!=row.Aid&&v.State is not (-2 or -4))||
+               directory.Seasons.Any(s=>s.Id!=collection&&s.Members.Contains(post.Aid)))return false;
+            return PriorSeriesParts(post,row)!=null&&TracePublicHistory(row,post,records,previous)==false;
+        }
+        var episodes=current.GroupBy(r=>r.Episode).Where(g=>g.Key>0&&!g.Any(r=>r.HadPublicReceipt)&&
+                Proven(g.First())).Select(g=>g.Key).Order().Take(3).ToArray();
+        if(episodes.Length!=3)return false;
+        string why=$"第 {string.Join("、",episodes)} 话分 P 档位全部用尽且均未通过，整部最终停投。追踪、下载和投稿已关闭。";
+        var hold=new NativeSeriesHold(uid,collection,show.Id,subject,show.Site,why,
+            DateTimeOffset.UtcNow,LastSeriesSequence(uid,collection)){Final=true};
         Exec("""
             INSERT INTO native_series_holds(uid,season,show_id,active,resume_seq,record) VALUES($0,$1,$2,1,$4,$3)
             ON CONFLICT(uid,season,show_id) DO UPDATE SET active=1,record=excluded.record,
                 resume_seq=MAX(resume_seq,excluded.resume_seq)
             """,uid,collection,show.Id,JsonSerializer.Serialize(hold),SeriesSplitBoundary(uid,collection,show.Id));
-        Exec("UPDATE shows SET upload=0 WHERE id=$0",show.Id);
-        RevokeMirrors(show.Id,true);
-        Event("NATIVE_UPLOAD_STOP",show.Site+" · "+why+"，仅关闭投稿");
+        Exec("UPDATE shows SET tracking=0,download=0,upload=0 WHERE id=$0",show.Id);
+        // Retain all receipt chains, the last recipes and outstanding POSTs.
+        // An expired prepared file, single-episode override or download must
+        // not survive as authorization. Never delete paths inside this lock.
+        if(MigrationTable("native_series_split_policy"))
+            Exec("UPDATE native_series_split_policy SET enabled=0 WHERE uid=$0 AND season=$1 AND show_id=$2 AND subject=$3",
+                uid,collection,show.Id,subject);
+        if(MigrationTable("native_episode_posting_mode"))
+            Exec("UPDATE native_episode_posting_mode SET enabled=0 WHERE uid=$0 AND season=$1 AND show_id=$2 AND subject=$3",
+                uid,collection,show.Id,subject);
+        if(MigrationTable("native_upload_priority"))
+            Exec("DELETE FROM native_upload_priority WHERE uid=$0 AND season=$1 AND show_id=$2 AND subject=$3",
+                uid,show.Season,show.Id,subject);
+        RevokeMirrors(show.Id);
+        RetireReviewWork(show.Id,0,0,hold.Created.ToString("O"));
+        Event("NATIVE_FINAL_STOP",show.Site+" · "+why);
+        return TrackCleanupIntent(show with{Tracking=false,Download=false,Upload=false});
     }
     internal void ResumeSeriesUpload(long uid,NativeSeriesHold hold)=>Atomic(()=>{
         ResumeSeriesUploadInside(uid,hold);
@@ -139,6 +198,7 @@ public sealed partial class Store {
         ResumeSeriesUploadInside(uid,hold,null,null);
     }
     void ResumeSeriesUploadInside(long uid,NativeSeriesHold hold,EpisodeSplit? split,int[]? episodes,int resumed=0){
+        if(hold.Final)throw new InvalidOperationException("该番已进入最终停投名单。请先在最终名单核对原因。");
         if(uid<=0||hold.Uid!=uid||hold.Subject<=0||!NativeSeriesHolds(uid).Contains(hold)||
            Shows().Where(s=>s.Season==hold.Collection.ToString()).ToArray() is not [{Tracking:true,Download:true,Upload:false} show]||
            show.Id!=hold.Show||show.Site!=hold.Title||BangumiFor(show.Id)!=hold.Subject||MigrationExcluded(show.Id)||

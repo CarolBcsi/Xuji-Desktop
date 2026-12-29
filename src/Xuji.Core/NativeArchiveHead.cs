@@ -13,15 +13,20 @@ public sealed partial class NativeCreator {
     // A private re-read never updates the workbench's clock, evidence or cache.
     // Only previously known identities may survive. A missing item may not
     // have belonged to the target season. No missing AID is marked deleted.
-    internal static bool SameUploadScope(CreatorDirectory prior,CreatorDirectory fresh,long collection){
+    internal static bool SameUploadScope(CreatorDirectory prior,CreatorDirectory fresh,long collection,
+        Store? db=null,NativePost? target=null,CreatorQueueItem? item=null){
         if(!NativeRepairPlan.Complete(fresh)||fresh.Captured<=prior.Captured||
            prior.Seasons.SingleOrDefault(x=>x.Id==collection) is not {Complete:true,State:0} before||
            fresh.Seasons.SingleOrDefault(x=>x.Id==collection) is not {Complete:true,State:0} after||
            before.Title!=after.Title||!before.Members.SequenceEqual(after.Members))return false;
         var old=prior.Videos.ToDictionary(x=>x.Aid);
-        return fresh.Videos.Length>0&&fresh.Videos.All(v=>old.GetValueOrDefault(v.Aid)==v);
+        PendingLabelEvidence? labels=db!=null&&target?.Collection==collection&&item!=null&&
+            fresh.Videos.Length==prior.Videos.Length?new(db,target,item):null;
+        return fresh.Videos.Length>0&&fresh.Videos.All(v=>old.TryGetValue(v.Aid,out var previous)&&
+            (previous==v||labels!=null&&PendingLabelOnly(previous,v)&&labels.Accept(v)))&&labels?.Current()!=false;
     }
-    async Task<CreatorDirectory> RefreshUploadEvidence(CreatorDirectory prior,long collection,Action guard,CancellationToken ct){
+    async Task<CreatorDirectory> RefreshUploadEvidence(CreatorDirectory prior,long collection,Action guard,CancellationToken ct,
+        Store db,NativePost target,CreatorQueueItem item){
         var clock=new DirectoryClock();
         guard();
         await Identity(ct);
@@ -32,7 +37,7 @@ public sealed partial class NativeCreator {
         guard();
         await Identity(ct);
         guard();
-        if(!SameUploadScope(prior,fresh,collection))
+        if(!SameUploadScope(prior,fresh,collection,db,target,item))
             throw new ArchiveRefreshRequiredException(context:"长传复核发现稿件身份、状态或目标合集变化");
         return fresh;
     }
@@ -112,7 +117,9 @@ public sealed partial class NativeCreator {
             held[known.Aid]=row;
             return true;
         }
-        var added=await RecheckArchiveHead(directory,fetch,guard,accepted,protectedAids,OtherReceipt,OtherEdited,OtherStopped).ConfigureAwait(false);
+        var labels=new PendingLabelEvidence(db,pending,item);
+        var added=await RecheckArchiveHead(directory,fetch,guard,accepted,protectedAids,OtherReceipt,OtherEdited,OtherStopped,
+            labels.Accept).ConfigureAwait(false);
         // ClaimPost moves the prior receipt to native_previous before transfer.
         // Compare older drafts outside the observed prefix by their exact BV.
         int checkedRows=HeadPages(directory.Videos.Length,added.Length)*50-added.Length;
@@ -129,6 +136,8 @@ public sealed partial class NativeCreator {
                 approval.Matches(correctedRow)&&run.Grant.IsEditUnavailable(correctedRow)&&
                 detail.OwnerConfirmed&&!detail.ReviewPending&&detail.PartCids==round.Cids&&
                 correctedRow.SameHeldReturn(old.State,old.Reason)&&heldSource.MatchesSourceDetail(detail.State,reason);
+            if(item.Revision is {ReviewedRestart:true} approved&&approved.Aid==old.Aid)
+                reviewed=run.Grant.ReviewedDenialMatches(approved,detail)&&approved.SameHeldReturn(old.State,old.Reason);
             if(detail.Uid!=uid||detail.State==0&&detail.Pending||
                old.Aid!=detail.Aid||old.Bvid!=detail.Bvid||old.Title!=detail.Title||old.State!=detail.State||
                !reviewed&&!EquivalentArchiveReason(detail.State,old.Reason,reason))
@@ -136,7 +145,7 @@ public sealed partial class NativeCreator {
         }
         CheckClaim();
         var current=db.NativePosts(uid);
-        if(!current.Contains(pending)||matched.Values.Any(old=>!current.Any(p=>NativeAutoSlot.SameReceiptOrMembership(old,p))))
+        if(!current.Contains(pending)||!labels.Current()||matched.Values.Any(old=>!current.Any(p=>NativeAutoSlot.SameReceiptOrMembership(old,p))))
             throw new ArchiveRefreshRequiredException();
         if(held.Count!=0){
             var still=db.NativeReviews(uid);
@@ -171,7 +180,7 @@ public sealed partial class NativeCreator {
     internal static async Task<DirectoryVideo[]> RecheckArchiveHead(CreatorDirectory directory,
         Func<int,Task<string>> fetch,Action guard,IReadOnlyCollection<NativePost> accepted,IReadOnlySet<long> protectedAids,
         Func<DirectoryVideo,bool>? otherReceipt=null,Func<DirectoryVideo,bool>? confirmedEdit=null,
-        Func<DirectoryVideo,bool>? stoppedDetail=null){
+        Func<DirectoryVideo,bool>? stoppedDetail=null,Func<DirectoryVideo,bool>? pendingLabel=null){
         if(!NativeRepairPlan.Complete(directory))throw new ArchiveRefreshRequiredException(context:"原目录已过期或不完整");
         var old=directory.Videos;
         var expected=old.ToDictionary(v=>v.Aid);
@@ -225,7 +234,8 @@ public sealed partial class NativeCreator {
                            previous.Reason.StartsWith("已退回 · ",StringComparison.Ordinal)&&
                            NativeReview.SexualReason(previous.Reason)&&!NativeReview.SubmissionForbidden(previous.Reason)&&
                            stoppedDetail?.Invoke(previous)==true)continue;
-                        if(protectedAids.Contains(aid)||!OrdinaryReviewProgress(previous,current,otherReceipt,confirmedEdit)){
+                        if(protectedAids.Contains(aid)||!OrdinaryReviewProgress(previous,current,otherReceipt,confirmedEdit)&&
+                           !(pendingLabel!=null&&PendingLabelOnly(previous,current)&&pendingLabel(current))){
                             var who=protectedAids.Contains(aid)?"本集原稿":"其他稿件";
                             var change=previous.State==current.State?$"状态 {current.State} 的说明有变动":
                                 $"状态 {previous.State} → {current.State}";
@@ -259,11 +269,16 @@ public sealed partial class NativeCreator {
     internal static string StatusKey(DirectoryVideo row){
         var first=row.Reason.Split(" · ",2)[0].Trim().TrimEnd('。');
         return first switch{
+            _ when row.State==-1&&PlainReviewText(row.Reason)&&!ReviewLabel(first)=>"审核中（标点差异）",
             _ when ReviewLabel(first)=>first+(row.Reason.Contains(" · ")?"（含说明）":""),
             "转码中" or "处理中" or "修改内容待审核…" or "修改内容待审核" or "退回仅自见" or
             "开放浏览" or "已开放浏览" or "稿件流量受到影响" or "稿件流量受影响"=>first+
                 (row.Reason.Contains(" · ")?"（含说明）":""),
-            ""=>"无说明",_=>"其他状态文案"
+            ""=>"无说明",
+            _ when NativeReview.PlatformHold(row.Reason)||NativeTrafficEdit.RestrictedReason(row.Reason)=>"其他状态文案（限制提示）",
+            _ when row.Reason.Contains(" · ")=>"其他状态文案（含说明）",
+            _ when first.Contains("审核")=>"其他状态文案（含审核字样）",
+            _=>"其他状态文案"
         };
     }
     static bool OrdinaryReviewProgress(DirectoryVideo? before,DirectoryVideo now,Func<DirectoryVideo,bool>? otherReceipt,

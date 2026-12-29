@@ -12,6 +12,10 @@ public sealed partial class CreatorWorkspace {
         IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false,RowHeight=30,SelectionMode=DataGridSelectionMode.Single,
         EnableRowVirtualization=true,EnableColumnVirtualization=true};
     CreatorDirectory? membershipAuditDirectory;
+    NativeAutoSlot? membershipAuditGrant;
+    NativeAutoSlot? MaintenanceGrant=>!closed&&slot is {Continuous:true} permit&&permit.ValidAt(DateTimeOffset.UtcNow)&&
+        !CreatorProfile.Paused&&!VerificationPending&&rights.SelectedIndex==0&&follow.IsChecked==true&&
+        flowOwner?.PreparingFlow==true?permit:null;
     bool membershipAuditLoading;
     bool membershipAuditOutstanding;
     DateTimeOffset nextMembershipAudit;
@@ -156,7 +160,7 @@ public sealed partial class CreatorWorkspace {
         PopulateSelectedView();
     }
     void ClearMembershipAudit(){
-        membershipAuditDirectory=null;membershipAuditCache=null;membershipAuditOutstanding=false;
+        membershipAuditDirectory=null;membershipAuditGrant=null;membershipAuditCache=null;membershipAuditOutstanding=false;
         membershipAuditGrid.ItemsSource=null;membershipAuditFilter.SelectedIndex=0;
         membershipAuditQuery.Clear();membershipAuditDetail.Text="";membershipAuditSection.IsExpanded=false;
         membershipAuditNote.Text="等待完整账号同步，尚未核验遗漏入集。";
@@ -179,15 +183,18 @@ public sealed partial class CreatorWorkspace {
         }
         if(membershipAuditCache is {} prior&&!ReferenceEquals(prior.Owner,user))ClearMembershipAudit();
         if(membershipAuditLoading)return;
-        if(ReferenceEquals(membershipAuditDirectory,data)&&
+        var grant=MaintenanceGrant;
+        if(ReferenceEquals(membershipAuditDirectory,data)&&ReferenceEquals(membershipAuditGrant,grant)&&
            (membershipAuditCache==null||(membershipAuditCache.DirectoryStatus=="stale")==AuditExpired(data)))return;
-        membershipAuditLoading=true;membershipAuditDirectory=data;
+        membershipAuditLoading=true;membershipAuditDirectory=data;membershipAuditGrant=grant;
         _=LoadMembershipAudit(data,user);
     }
-    static MembershipAuditCache BuildMembershipAuditCache(Store db,NativeIdentity user,CreatorDirectory data){
+    static MembershipAuditCache BuildMembershipAuditCache(Store db,NativeIdentity user,CreatorDirectory data)=>
+        BuildMembershipAuditFor(db,user,data,null);
+    static MembershipAuditCache BuildMembershipAuditFor(Store db,NativeIdentity user,CreatorDirectory data,NativeAutoSlot? grant){
         var uid=user.Uid;
         string directoryState=DirectoryState(data);
-        var plan=NativeMembershipAudit.Plan(db,uid,data);
+        var plan=NativeMembershipAudit.PlanForWorkflow(db,uid,data,grant);
         var posts=db.NativePosts(uid).Where(p=>p.Uid==uid&&p.Aid>0).ToArray();
         var byIdentity=posts.ToLookup(p=>(p.Aid,p.Bvid,p.Title));
         var seen=plan.Select(p=>(p.Video.Aid,p.Video.Bvid,p.Video.Title)).ToHashSet();
@@ -287,12 +294,13 @@ public sealed partial class CreatorWorkspace {
         return new(user,data,DirectoryVersion(uid,data),directoryState,DateTimeOffset.UtcNow,rows,outside,publicUnassigned,counts,reasons);
     }
     async Task LoadMembershipAudit(CreatorDirectory data,NativeIdentity user){
+        var grant=membershipAuditGrant;
         bool Current()=>!closed&&ReferenceEquals(client?.Account,user)&&ReferenceEquals(client.ObservedDirectory,data)&&
-            ReferenceEquals(membershipAuditDirectory,data);
+            ReferenceEquals(membershipAuditDirectory,data)&&ReferenceEquals(grant,MaintenanceGrant);
         try{
             var cache=await Task.Run(()=>{
                 using var db=new Store(RuntimePaths.Database);
-                return BuildMembershipAuditCache(db,user,data);
+                return BuildMembershipAuditFor(db,user,data,grant);
             });
             if(!Current())return;
             membershipAuditCache=cache;
@@ -330,7 +338,7 @@ public sealed partial class CreatorWorkspace {
         var jobs=NativeMembershipWork.Pending(RuntimePaths.Database,user.Uid).ToDictionary(w=>w.Item.Collection);
         var receiptPriority=NativeMembershipAudit.ReceiptPriority(db,user.Uid,data);
         var observed=active.ObservedCollections;
-        var eligible=NativeMembershipAudit.Plan(db,user.Uid,data).Where(p=>(p.Ready||p.TitleReady)&&grant.HasCollection(p.Collection)&&
+        var eligible=NativeMembershipAudit.PlanForWorkflow(db,user.Uid,data,grant).Where(p=>(p.Ready||p.TitleReady)&&grant.HasCollection(p.Collection)&&
             !observed.Contains(p.Collection)).ToArray();
         var titleJobs=eligible.Select(p=>p.Collection).Distinct().Where(id=>!jobs.ContainsKey(id))
             .Select(id=>(id,job:NativeMemberTitleWork.Read(NativeMembershipWork.PathFor(RuntimePaths.Database,user.Uid,id))))

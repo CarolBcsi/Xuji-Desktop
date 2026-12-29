@@ -86,7 +86,8 @@ public sealed partial record CreatorAutoSnapshot(DateTimeOffset Captured, Creato
     public CreatorPick Pick(bool gapFirst=false)=>CreatorSelection.Pick(Queue,Titles.Plans,Titles.History,DateTimeOffset.Now,gapFirst);
     // Old permissions are a ceiling. Revocation or a changed collection in the live
     // library takes effect before ranking; historical evidence still counts for conflicts.
-    public CreatorAutoSnapshot ApplyLibrary(Store db){
+    public CreatorAutoSnapshot ApplyLibrary(Store db)=>ApplyForPreparation(db,null);
+    internal CreatorAutoSnapshot ApplyForPreparation(Store db,NativePreparation? preparation){
         var owners=db.Shows().Where(s=>s.Season!="").ToLookup(s=>s.Season);
         var subjects=db.BoundSubjects();
         var pauses=db.Pauses().Where(p=>p.Paused).ToArray();
@@ -95,11 +96,13 @@ public sealed partial record CreatorAutoSnapshot(DateTimeOffset Captured, Creato
         var allowed=new HashSet<string>();
         foreach(var row in owners.Where(g=>g.Count()==1).Select(g=>g.Single()))
             if(row.Tracking&&row.Download&&row.Upload&&subjects.ContainsKey(row.Id)&&!flags.GetValueOrDefault(row.Id).Removed&&
-               !pauses.Any(p=>p.Scope=="upload"||p.Scope=="show"&&p.Key==row.Id)&&
+               (preparation==null||preparation.Owners.Contains((row.Id,subjects[row.Id],row.Season)))&&
+               !pauses.Any(p=>p.Scope==(preparation==null?"upload":"preparation")||p.Scope=="show"&&p.Key==row.Id)&&
                !db.MigrationExcluded(row.Id)&&!holds[row.Id].Any(h=>h.Episode==0))allowed.Add(row.Season);
         return this with{Queue=new(Queue.Items.Select(x=>{
             if(!x.Enabled)return x;
-            if(!allowed.Contains(x.Collection))return x with{Enabled=false};
+            if(!allowed.Contains(x.Collection)||preparation!=null&&
+               (x.Fresh is not {} proof||!proof.Matches(x)||!preparation.Includes(proof)))return x with{Enabled=false};
             var owner=owners[x.Collection].Single();
             var names=new[]{owner.Site,owner.Local}.Concat(Store.AliasNames(owner.Aliases)).Concat(Store.AliasNames(owner.Aliases,"localAliases"));
             return x with{Enabled=names.Any(n=>Key(n)==Key(x.Show)),Review=x.Review||holds[owner.Id].Any(h=>h.Episode==x.Episode)};

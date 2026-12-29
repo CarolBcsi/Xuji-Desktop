@@ -210,10 +210,19 @@ public sealed partial class Store {
     }
     internal bool SaveHistoricalInspection(NativeRepairItem item,CreatorDirectory current,NativeCreator.EditInspection result)=>
         Atomic(()=>WriteHistoricalInspection(item,current,result));
-    bool WriteHistoricalInspection(NativeRepairItem item,CreatorDirectory current,NativeCreator.EditInspection result){
+    internal bool SaveWorkflowInspection(NativeRepairItem item,CreatorDirectory current,NativeCreator.EditInspection result,
+        NativeAutoSlot grant,CancellationToken ct)=>Atomic(()=>{
+            ct.ThrowIfCancellationRequested();
+            return WriteHistoricalInspection(item,current,result,grant,ct);
+        });
+    bool WriteHistoricalInspection(NativeRepairItem item,CreatorDirectory current,NativeCreator.EditInspection result,
+        NativeAutoSlot? grant=null,CancellationToken ct=default){
             var prior=HistoricalEvidence(item);
             var check=HistoricalRepairEvidence.From(item,result,DateTimeOffset.UtcNow,prior);
-            if(check==null||!HistoricalInspectionTargets(item.Uid,current).Contains(item))return false;
+            if(check==null||!(grant==null?HistoricalInspectionTargets(item.Uid,current):
+                HistoricalForPreparation(item.Uid,current,grant,inspect:true)).Contains(item))return false;
+            ct.ThrowIfCancellationRequested();
+            if(grant!=null&&!grant.ValidAt(DateTimeOffset.UtcNow))return false;
             if(check.Prohibited&&item.Original.Aid>0){
                 Exec("""
                     CREATE TABLE IF NOT EXISTS native_history_prohibitions(

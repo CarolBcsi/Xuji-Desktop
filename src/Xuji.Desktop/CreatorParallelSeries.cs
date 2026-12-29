@@ -10,6 +10,7 @@ public sealed partial class CreatorWorkspace {
         internal readonly SeriesRefreshGate Refresh=new();
         internal readonly CancellationTokenSource Source=new();
         internal AutoQueuePanel.TransferObservation? Observation;
+        internal bool Exclusive;
         internal Task Work=Task.CompletedTask;
         internal string State="checking",Message="核对原片和分段";
         internal string Label=>Transfer.Item.Title+" · "+Message;
@@ -53,7 +54,8 @@ public sealed partial class CreatorWorkspace {
         NativeSeriesTransfer? staged=null;
         try{
             using var db=new Store(RuntimePaths.Database);
-            if(!permit.SameScope(db,user.Uid,DateTimeOffset.UtcNow)||db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)||
+            if(!permit.AllowsNewUpload(user.Uid,data,item)||!AllowSeriesStart(db,user.Uid,item,out bool exclusive)||
+               !permit.SameScope(db,user.Uid,DateTimeOffset.UtcNow)||db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)||
                db.ManualUploadPaused()||!request.Allowed(db,permit)||
                parallelEdit?.Row is {} edit&&edit.Collection==request.Collection&&edit.Episode==item.Episode)return;
             if(active.WorkflowSubmissionBlock(permit,item,category,item.Fresh?.Digest,out _) is {} reason)
@@ -71,11 +73,13 @@ public sealed partial class CreatorWorkspace {
                     WakeSeries(owner);
                 });
             });
-            var run=parallelSeries=owner=new ParallelSeries(permit,staged);
+            var run=parallelSeries=owner=new ParallelSeries(permit,staged){Exclusive=exclusive};
             run.Observation=queue.BeginTransferObservation(user.Uid,item,staged);
             run.Work=ProcessParallelSeries(active,user,category,run,batch,selectCover);
             batch=null;
             staged=null;
+        }catch(PrioritySelectionChangedException){
+            renderReady=true;
         }catch(Exception error)when(error is not OutOfMemoryException){
             if(staged!=null)permit.EndSeries(staged);
             permit.HoldEpisode(item.Collection,item.Episode,DateTimeOffset.UtcNow.AddMinutes(2));
@@ -225,6 +229,7 @@ public sealed partial class CreatorWorkspace {
             if(parallelSeries==run)parallelSeries=null;
             run.Source.Dispose();
             WakeSeries(run);
+            RefreshAfterTransferExit();
         }
     }
     // Only called from the single foreground account dispatcher. Never

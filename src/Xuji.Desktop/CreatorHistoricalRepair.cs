@@ -179,7 +179,7 @@ public sealed partial class CreatorWorkspace {
                 using var scan=new Store(RuntimePaths.Database);
                 var pending=scan.PendingHistoricalEdits(owner.Uid).Select(p=>p.Target.Original.Aid)
                     .Concat(scan.PendingHistoricalReposts(owner.Uid).Select(p=>p.Target.Original.Aid)).ToHashSet();
-                return scan.HistoricalInspectionTargets(owner.Uid,directory).FirstOrDefault(r=>
+                return scan.HistoricalForPreparation(owner.Uid,directory,grant,inspect:true).FirstOrDefault(r=>
                     !pending.Contains(r.Original.Aid)&&!deferred.Contains(r.Original.Aid)&&allowed.Contains((r.ShowId,r.Subject,r.Collection.ToString()))&&
                     scan.HistoricalEvidence(r)?.Due(now)!=false);
             },ct);
@@ -199,7 +199,7 @@ public sealed partial class CreatorWorkspace {
             var observed=await Task.Run(()=>{
                 ct.ThrowIfCancellationRequested();
                 using var save=new Store(RuntimePaths.Database);
-                return grant.HasCollection(target.Collection)&&save.SaveHistoricalInspection(target,directory,evidence)?
+                return grant.HasCollection(target.Collection)&&save.SaveWorkflowInspection(target,directory,evidence,grant,ct)?
                     save.DisplayRepair(target):null;
             },ct);
             if(observed!=null&&!closed&&!ct.IsCancellationRequested&&slot==grant&&active==client&&

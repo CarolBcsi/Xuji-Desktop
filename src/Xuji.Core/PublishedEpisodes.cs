@@ -85,14 +85,17 @@ public sealed partial class Store {
     }
     internal NativeRepairItem[] HistoricalInspectionTargets(long uid,CreatorDirectory current)=>
         HistoricalTargets(uid,current,false,true);
-    NativeRepairItem[] HistoricalTargets(long uid,CreatorDirectory current,bool includeParked,bool inspect){
+    internal NativeRepairItem[] HistoricalForPreparation(long uid,CreatorDirectory current,NativeAutoSlot grant,bool inspect)=>
+        grant.Continuous?HistoricalTargets(uid,current,!inspect,inspect,grant):[];
+    NativeRepairItem[] HistoricalTargets(long uid,CreatorDirectory current,bool includeParked,bool inspect,NativeAutoSlot? grant=null){
         var index=CurrentPublicIndex();
         if(index==null||index.Repairs.Count==0||uid<=0||index.Uid!=uid||index.Directory.Captured!=current.Captured||
+            grant!=null&&!ReferenceEquals(current,index.Directory)||
             !NativeRepairPlan.Complete(current))return [];
         var known=NativePosts(uid).Concat(PreviousForCleanup(uid)).ToArray();
         var existing=NativeReviews(uid);
         var pending=PendingHistoricalEdits(uid).Select(p=>p.Target).Concat(PendingHistoricalReposts(uid).Select(p=>p.Target)).ToArray();
-        var enabled=NativeAutoSlot.Preview(this,uid).ToHashSet();
+        var enabled=grant==null?NativeAutoSlot.Preview(this,uid):NativePreparation.WorkflowOwners(this,uid,grant);
         var excluded=ManualUploadQueue(uid).Where(q=>q.Removed).Select(q=>(q.Collection,q.Episode)).ToHashSet();
         var preserved=ProtectedForCleanup(uid);
         var removed=ManualSeasonExclusions(uid);

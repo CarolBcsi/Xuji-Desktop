@@ -150,7 +150,9 @@ public sealed partial class Store {
     // Reading a server response must never require local files to still exist.
     static bool VerifiedEditParts(NativeReview row,NativeEditReceipt receipt,out EpisodePart[]? parts){
         parts=null;
-        if((row.SeriesRound!=null)!=(receipt.PayloadRevision==5)||
+        var priorCids=row.SeriesRound?.Cids??ReviewedBeforePartCids(row);
+        if(row.ReviewedRestart&&row.Reviewed?.Matches(row)!=true||
+           (priorCids!=null)!=(receipt.PayloadRevision==5)||priorCids!=receipt.BeforePartCids||
            row.SeriesRound is {} round&&(row.SingleSplit!=null||row.WebOrigin!=null||row.RemovedSource!=null||
                round.Cids!=receipt.BeforePartCids))return false;
         if(receipt.PartCids==null)return receipt.PayloadRevision<4&&receipt.BeforePartCids==null&&row.Split==null&&row.PartList==null;
@@ -188,6 +190,10 @@ public sealed partial class Store {
            PostingHoldActive(post.Uid,DateTimeOffset.UtcNow))
             throw new InvalidDataException("原稿或修订状态已变化，未提交编辑。");
         if(!CurrentRevisionMode(row))throw new InvalidDataException("原稿投稿方式或分 P 授权已变化，未提交。");
+        if(row.ReviewedRestart&&(!ReviewedOriginalParts(post,row)||beforeCid==null||
+           row.Reviewed!.OldCids!=null&&(partCids==null||beforePartCids==null||
+               JsonSerializer.Serialize(beforePartCids)!=row.Reviewed.OldCids)))
+            throw new InvalidDataException("已审阅的原片或原稿分段编号已变化，未提交编辑。");
         if(row.SeriesRound!=null&&(row.SingleSplit!=null||!AuthorizedSeriesRevision(row)||
            PriorSeriesParts(post,row) is not {Length:>1} prior||beforePartCids==null||
            !prior.Select(p=>p.UploadedCid).SequenceEqual(beforePartCids)))
@@ -276,7 +282,7 @@ public sealed partial class Store {
     // A policy may be disabled while the server is processing the request.
     // Reconcile an existing write against its archived source, never a new grant.
     bool MatchesSeriesEditSource(NativePost post,NativeReview row)=>
-        row.SeriesRound==null||PriorSeriesParts(post,row)!=null;
+        (!row.ReviewedRestart||ReviewedOriginalParts(post,row))&&(row.SeriesRound==null||PriorSeriesParts(post,row)!=null);
     internal bool MatchOriginalEdit(NativePost post,NativeReview row,NativeArchiveReadback read)=>Atomic(()=>{
         if(row.PendingEdit is not {Cid:>0} edit||!CredibleReceipt(row,edit,DateTimeOffset.UtcNow)||
            !VerifiedEditParts(row,edit,out var parts)||edit.TargetCids() is not {} targets||!MatchesSeriesEditSource(post,row)||
@@ -332,11 +338,13 @@ public sealed partial class Store {
             SeriesHoldTable();
             Exec($"UPDATE native_reviews SET seq={NextReviewSequence} WHERE uid=$0 AND aid=$1",
                 row.Uid,row.Aid);
-            var series=AcceptedSeriesRound(post with{Title=read.Title,Sha256=row.Digest},row);
+            var accepted=post with{Title=read.Title,Sha256=row.Digest,Updated=stamp,Stage="已受理"};
+            var series=AcceptedSeriesRound(accepted,row);
             WriteReview(row with{Title=read.Title,OutputCaption=null,Action="编辑已受理",Passed=false,
                 SeriesRound=series,Attempt=series?.Level??row.NextAttempt,
-                ManualSource=null,BeforeRestart=row.ManualSource==null?row.BeforeRestart:null,
-                RestartAid=row.ManualSource==null?row.RestartAid:0,
+                Reviewed=row.Reviewed?.BindAccepted(row,accepted),
+                ManualSource=null,BeforeRestart=row.ManualSource==null&&!row.ReviewedRestart?row.BeforeRestart:null,
+                RestartAid=row.ManualSource==null&&!row.ReviewedRestart?row.RestartAid:0,
                 PreviouslyPublic=row.HadPublicReceipt,PendingEdit=null,Output="",Digest="",Input=null,Reason="",Edit=null});
         }
         Event("NATIVE_EDIT_CONFIRMED",$"{row.Collection} E{row.Episode} · 已回读同稿新视频"+

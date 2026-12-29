@@ -231,10 +231,10 @@ public sealed partial class Store {
     internal ReviewMediaSource? FindReviewMedia(NativeReview row,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
         if(!row.CanEdit||row.Output!=""||row.Digest!=""||!NativeReviews(row.Uid).Contains(row))return null;
-        if(row.ManualSource!=null)return AuthorizedSeriesRevision(row)?RestartMedia(row,ct):null;
-        if(row.SeriesRound is {} series)return AuthorizedSeriesRevision(row)?
+        if(row.ManualSource!=null)return CanRenderSeriesRevision(row)?RestartMedia(row,ct):null;
+        if(row.SeriesRound is {} series)return CanRenderSeriesRevision(row)?
             new(series.Source,series.SourceHash,"","",null,null){Restart=row}:null;
-        if(row.RestartAid>0)return RestartMedia(row,ct);
+        if(row.RestartAid>0||row.Reviewed!=null)return RestartMedia(row,ct);
         var owners=Shows().ToArray();
         if(owners.Where(s=>s.Season==row.Collection.ToString()).ToArray() is not [var owner])return null;
         if(Intakes().Any(j=>j.Show==owner.Id&&j.Episode==row.Episode)){
@@ -245,7 +245,7 @@ public sealed partial class Store {
         if(!MediaLibraryPaths.Enabled||ExistingOrder.Episode(row.Title)!=row.Episode||
            NativePosts(row.Uid).SingleOrDefault(p=>p.Aid==row.Aid) is not {} post||
            post.Bvid!=row.Bvid||post.Title!=row.Title||post.Collection!=row.Collection||post.Episode!=row.Episode||
-           BangumiFor(owner.Id) is not {} subject||!NativeAutoSlot.Preview(this).Contains((owner.Id,subject,owner.Season))||
+           BangumiFor(owner.Id) is not {} subject||!NativeAutoSlot.PreparationOwners(this,row.Uid).Contains((owner.Id,subject,owner.Season))||
            BangumiEntries().SingleOrDefault(x=>x.Id==subject) is not {} entry)return null;
         int season=LocalOrdinal(owner,entry);
         if(season<=0||IsReviewBlocked(owner.Id,season,row.Episode)||!ReceptionRule(owner.Id,season).Includes(row.Episode))return null;
@@ -271,9 +271,9 @@ public sealed partial class Store {
     }
     internal async Task<bool> VerifyReviewMedia(ReviewMediaSource media,string encoder,CancellationToken ct){
         if(media.Restart is {ManualSource:not null} manual)
-            return AuthorizedSeriesRevision(manual)&&await VerifyRestartAsync(manual,media,encoder,ct).ConfigureAwait(false);
+            return CanRenderSeriesRevision(manual)&&await VerifyRestartAsync(manual,media,encoder,ct).ConfigureAwait(false);
         if(media.Restart is {SeriesRound:{} series} retry){
-            if(encoder!=ConfiguredEncoder()||!AuthorizedSeriesRevision(retry)||media.Source!=series.Source||
+            if(encoder!=ConfiguredEncoder()||!CanRenderSeriesRevision(retry)||media.Source!=series.Source||
                media.SourceDigest!=series.SourceHash||media.Output!=""||media.OutputDigest!="")return false;
             using var pin=File.OpenRead(series.Source);
             var anchor=new SourceAnchor(series.Source,series.SourceHash,series.Digest,"","",series.Show,

@@ -18,6 +18,7 @@ public sealed partial class CreatorWorkspace {
         if(closed||client?.Account==null)return "请先登录投稿账号。";
         if(CreatorProfile.Paused)return "平台要求暂停，暂不能投稿。";
         if(CurrentQuota is {} due)return QuotaLabel(due);
+        if(ManualTransferBlock is {} draining)return draining;
         if(slot!=null||waitingForFlow||ParallelReviewRunning||controlling)return "先停止自动投稿，再手动选择多集。";
         if(running!=null)return "工作台正在处理其他操作。";
         if(client.Directory is not {} data||!HasCurrentDirectory||DateTimeOffset.UtcNow-data.Captured>TimeSpan.FromMinutes(40))

@@ -154,9 +154,11 @@ public sealed partial class Store {
         }
     }
 
-    async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,bool Accelerated,bool Manual)> WatchPlan(Action<string> waiting,
+    async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,
+        bool Accelerated,bool Manual,UploadPriorityTarget? Upload)> WatchPlan(Action<string> waiting,
         DateTimeOffset now,HashSet<(string,int,int)> clock,
         IEnumerable<(string,int,int)> retries,Func<bool> complete,Func<string,int,int,bool> needed,WatchDownloadPriority? priority,
+        WatchUploadTurn? uploads,
         [System.Runtime.CompilerServices.EnumeratorCancellation]CancellationToken ct){
         var seen=Intakes().Select(j=>(j.Show,j.Season,j.Episode)).ToHashSet();
         var native=new HashSet<(string,int)>();
@@ -175,13 +177,14 @@ public sealed partial class Store {
             .Select(r=>(r.ShowId,r.Subject,r.Season,r.Episode)).ToHashSet()??[];
         var repairShows=repairKeys.Select(x=>x.ShowId).ToHashSet();
         var gaps=FindWatchGaps(owners,local,clock,retries.ToHashSet(),now,ct);
-        foreach(var (owner,gap,accelerated,repairTier,manual) in RotateWatchOwners(owners,repairShows,gaps,priority)){
+        foreach(var (owner,gap,accelerated,repairTier,manual,upload) in RotateWatchOwners(owners,repairShows,gaps,priority,uploads)){
             ct.ThrowIfCancellationRequested();
             if(complete())yield break;
             if(BangumiFor(owner.Id) is not {} subject||!calendar.TryGetValue(subject,out var entry))continue;
             int season=WatchSeason(owner,entry);
             if(season<=0||!WatchAllowed(owner,subject,season))continue;
             if(manual&&priority?.Matches(owner.Id,subject,season,gap)!=true)continue;
+            if(upload!=null&&(uploads==null||upload.Subject!=subject||upload.Collection!=owner.Season))continue;
             bool IsRepair(int episode)=>repairKeys.Contains((owner.Id,subject,season,episode));
             if(gap>0&&IsRepair(gap)!=repairTier)continue;
             var proof=Proof(owner.Id);
@@ -198,6 +201,7 @@ public sealed partial class Store {
             int previous=0;
             bool skip=false;
             var routes=SourceOptions(owner.Id,season).Where(x=>(gap==0||x.Episode==gap)&&IsRepair(x.Episode)==repairTier);
+            if(upload!=null)routes=routes.Where(x=>!uploads!.Removed.Contains((upload.Collection,x.Episode)));
             foreach(var route in routes.OrderByDescending(x=>x.Episode).ThenBy(x=>InspectionRank(PlaybackMark(x)))){
                 ct.ThrowIfCancellationRequested();
                 int ep=route.Episode;
@@ -205,6 +209,7 @@ public sealed partial class Store {
                 // potentially expensive library scan of unrelated episodes.
                 if(previous!=ep){
                     if(complete())yield break;
+                    if(upload!=null&&previous>0)clock.Add((owner.Id,season,previous));
                     previous=ep;
                     skip=!needed(owner.Id,season,ep);
                 }
@@ -261,7 +266,7 @@ public sealed partial class Store {
                     if(repair==null&&saved.RepairOf==null&&saved.Route!=null&&owner.Upload&&saved.Subject==subject&&SameOrigin(saved.Route,route)&&
                         WatchRouteAllowed(route,subject,local:true)&&PriorArrival(owner.Id,season,ep)==null){
                         if(WatchOutputStatus(saved,owner) is {} status)waiting(status);
-                        else yield return (saved.Route,null,repairTier,null,accelerated,false);
+                        else yield return (saved.Route,null,repairTier,null,accelerated,false,upload);
                     }
                     continue;
                 }
@@ -296,11 +301,12 @@ public sealed partial class Store {
                     waiting($"{owner.Site} 第 {ep} 话 · 已找到繁中候补，另有 {pending} 个来源待查简中，最多等 {CaptionWaitMinutes} 分钟。");
                     continue;
                 }
-                yield return (route,change==WatchChange.Recover?saved:null,repairTier,original,accelerated,manual);
+                yield return (route,change==WatchChange.Recover?saved:null,repairTier,original,accelerated,manual,upload);
             }
             // Only skip a second inspection within this pass. Persistent
             // cooldowns and cursor updates belong to the chosen group alone.
-            if(gap>0&&!manual)clock.Add((owner.Id,season,gap));
+            if(upload!=null&&previous>0)clock.Add((owner.Id,season,previous));
+            else if(upload==null&&gap>0&&!manual)clock.Add((owner.Id,season,gap));
         }
     }
 

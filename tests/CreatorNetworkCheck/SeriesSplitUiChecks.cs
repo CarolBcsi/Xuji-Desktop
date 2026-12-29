@@ -125,6 +125,45 @@ static partial class Program {
                 Check(Read<DataGrid>(dialog,"list").SelectedItem is SeriesSplitRow {Work:"星港",CollectionTitle:"星港",Upload:true}&&
                     editor.TryRead(out var initial,out _)&&initial is {TargetSeconds:120,JitterSeconds:5,NoTail:true},
                     "正常投稿作品显示节目、栏目和默认每段 120±5 秒，无片尾");
+                var episodeScope=Read<RadioButton>(dialog,"singleScope");
+                var seriesScope=Read<RadioButton>(dialog,"seriesScope");
+                var episodeNumber=Read<TextBox>(dialog,"number");
+                var assigned=Read<ComboBox>(dialog,"assigned");
+                episodeScope.IsChecked=true;
+                Check(!save.IsEnabled&&!remove.IsEnabled&&episodeNumber.IsEnabled,"选择单集后需先填集号");
+                episodeNumber.Text="2";
+                Check(save.IsEnabled&&save.Content as string=="这一集分 P"&&!remove.IsEnabled,"普通投稿下可单独指定一集");
+                Login(new(100,"另一账号"));
+                await Apply(save);
+                Check(db.EpisodePostingModes(99).Length==0&&db.EpisodePostingModes(100).Length==0,"单集指定防旧窗口跨账号写入");
+                Login(owner);
+                using(var transfer=new CancellationTokenSource()){
+                    Set(pane,"running",transfer);
+                    await Apply(save);
+                    Check(!transfer.IsCancellationRequested&&db.EpisodePostingModes(99).Length==0,"不暂停在途传输来修改单集方案");
+                    Set(pane,"running",null);
+                }
+                await Apply(save);
+                Check(db.EpisodePostingModes(99).Single().Episode==2&&db.SeriesSplitSettings(99).Length==0&&
+                    ModeIs("普通")&&remove.IsEnabled&&remove.Content as string=="解除单集指定"&&
+                    Read<DataGrid>(dialog,"list").SelectedItem is SeriesSplitRow {SingleSummary:"2"}&&
+                    Read<TextBlock>(dialog,"detail").Text.Contains("解除后按普通"),"单集指定可见，整部及其他集保持普通");
+                episodeNumber.Text="3";
+                Check(save.IsEnabled&&!remove.IsEnabled&&assigned.IsEnabled&&assigned.Items.Count==2,
+                    "切换未指定集不得撤销其他集，已有名单可直达");
+                await Apply(save);
+                Check(episodeNumber.Text=="3"&&assigned.SelectedIndex==2&&remove.IsEnabled&&db.EpisodePostingModes(99).Length==2,
+                    "连续指定两集，刷新仍停在刚保存的第 3 集");
+                await Apply(remove);
+                Check(episodeNumber.Text=="3"&&!remove.IsEnabled&&db.EpisodePostingModes(99).Single().Episode==2,
+                    "解除第 3 集后不跳到第 2 集，防止重复点击误清其余集");
+                assigned.SelectedIndex=1;
+                Check(episodeNumber.Text=="2"&&remove.IsEnabled&&!save.IsEnabled,"从指定名单直达本集，未修改前禁用保存");
+                await Apply(remove);
+                Check(db.EpisodePostingModes(99).Length==0&&db.Shows().Single().Upload&&ModeIs("普通"),
+                    "解除单集回普通，不关闭投稿");
+                seriesScope.IsChecked=true;
+                Check(save.IsEnabled&&!remove.IsEnabled&&remove.Content as string=="移出分 P 名单","切回整部显示对应操作");
                 Login(new(100,"另一账号"));
                 await Apply(save);
                 Check(db.SeriesSplitSettings(99).Length==0&&db.SeriesSplitSettings(100).Length==0,"账号变更后旧界面不能越权保存");
@@ -146,6 +185,18 @@ static partial class Program {
                 var saved=db.SeriesSplitSettings(99).Single().Recipe;
                 Check(saved is {TargetSeconds:192,JitterSeconds:8,NoTail:true}&&saved.TailFor(2).Tail==AutoTailKind.Second,
                     "保存自定分段和逐 P 片尾");
+                episodeScope.IsChecked=true;
+                episodeNumber.Text="2";
+                Check(editor.TryRead(out var same,out _)&&same==saved&&save.IsEnabled,"单集编辑器默认沿用整部自定方案");
+                Read<TextBox>(editor,"minutes").Text="4";
+                await Apply(save);
+                Check(db.EpisodePostingModes(99).Single().Recipe.Minutes==4&&
+                    Read<TextBlock>(dialog,"detail").Text.Contains("解除后仍按整部")&&db.SeriesSplitSettings(99).Single().Recipe==saved,
+                    "单集可覆盖不同配方，撤销前解释原有整部影响");
+                await Apply(remove);
+                Check(db.EpisodePostingModes(99).Length==0&&db.SeriesSplitSettings(99).Single().Recipe==saved&&ModeIs("分 P"),
+                    "解除单集指定不撤销整部授权");
+                seriesScope.IsChecked=true;
                 using(var sql=new SqliteConnection("Data Source="+RuntimePaths.Database)){
                     sql.Open();
                     using var command=sql.CreateCommand();
@@ -253,6 +304,51 @@ static partial class Program {
                     Recipe:{TargetSeconds:120,JitterSeconds:5,NoTail:true}},"未建合集新番一步开启默认不拼接分 P");
                 await Choose("Split","Normal");
                 Check(ModeIs("普通")&&db.SeriesSplitSettings(99).Length==0,"新番首次建合集前也能切回普通");
+                var final=hold with{Final=true,ThroughSeq=42,Reason="第 2、5、9 话分 P 档位全部用尽，整部最终停投。追踪、下载和投稿已关闭。"};
+                using(var sql=new SqliteConnection("Data Source="+RuntimePaths.Database)){
+                    sql.Open();
+                    using var command=sql.CreateCommand();
+                    command.CommandText="""
+                        UPDATE shows SET tracking=0,download=0,upload=0 WHERE id='seriesfixture';
+                        UPDATE native_series_holds SET record=$record,active=1 WHERE uid=99 AND season=71 AND show_id='seriesfixture';
+                        """;
+                    command.Parameters.AddWithValue("$record",JsonSerializer.Serialize(final));
+                    Check(command.ExecuteNonQuery()==2,"设置隔离的整部最终停投");
+                }
+                var finalWindow=new SeriesSplitWindow(pane,show);
+                try{
+                    Check(Read<DataGrid>(finalWindow,"list").SelectedItem is SeriesSplitRow {Mode:"最终停投"}&&
+                        !Read<Button>(finalWindow,"save").IsEnabled&&Read<TextBlock>(finalWindow,"detail").Text.Contains("停投与恢复"),
+                        "分 P 名单可识别最终停投，不把关闭开关当成可恢复");
+                }finally{finalWindow.Close();}
+                typeof(CreatorWorkspace).GetMethod("RefreshPostingHolds",Flags)!.Invoke(pane,[db,99L]);
+                var finalTab=Read<Button>(pane,"showFinalHolds");
+                Check(finalTab.Visibility==Visibility.Visible&&finalTab.Content.ToString()!.Contains("1"),"最终停投入口显示当前账号整部计数");
+                Click(finalTab);
+                var finalList=Read<DataGrid>(pane,"holdTable");
+                Check(finalList.Items.Count==1&&finalList.SelectedItem is PostingHold {FinalStop:true}&&
+                    Read<TextBlock>(pane,"holdMessage").Text.Contains("2、5、9")&&
+                    Read<Button>(pane,"releaseFinalHold") is {Visibility:Visibility.Visible,IsEnabled:true}&&
+                    Read<Button>(pane,"chooseSingleHold").Visibility==Visibility.Collapsed&&
+                    Read<Button>(pane,"resumeHold").Visibility==Visibility.Collapsed&&
+                    Read<EpisodeSplitEditor>(pane,"holdSplit").Visibility==Visibility.Collapsed,
+                    "筛选最终名单后显示原因，单集与旧恢复入口收起");
+                var cancellation=await pane.ReleaseSelectedFinalHold(prompt=>{
+                    Check(prompt.Contains("模拟昵称")&&prompt.Contains("星港")&&prompt.Contains("2、5、9")&&
+                        prompt.Contains("追踪、下载和投稿仍关闭")&&prompt.Contains("不授权重投"),"仅解除最终停投的二次确认说明影响范围");
+                    return false;
+                });
+                Check(cancellation.Contains("取消")&&db.FinalSeriesBlocked(99,show,401,71),"取消确认不更改开关和最终名单");
+                try{
+                    await pane.ReleaseSelectedFinalHold(_=>{Login(new(100,"另一账号"));return true;});
+                    throw new Exception("确认过程中账号变化却解除最终停投");
+                }catch(InvalidDataException){}finally{Login(owner);}
+                Check(db.FinalSeriesBlocked(99,show,401,71),"确认期间切换账号不得使用旧证据");
+                var released=await pane.ReleaseSelectedFinalHold(_=>true);
+                Check(released.Contains("仍关闭")&&!db.HasSeriesStop(99,71)&&
+                    db.Shows().Single(s=>s.Id==show) is {Tracking:false,Download:false,Upload:false}&&
+                    finalTab.Visibility==Visibility.Collapsed&&finalList.Items.Count==0&&
+                    Read<ComboBox>(pane,"holdFilter").SelectedIndex==0,"成功解除只刷新名单，三个开关必须单独重开");
                 Check(fake.Requests==0&&db.NativePosts(99).Length==0&&db.Control().Intent=="stopped","仅离线界面设置，无平台请求、投稿或启动");
             }finally{host.Close();dialog.Close();pane.EndSession();}
         }finally{RuntimePaths.TestDirectory=root;}

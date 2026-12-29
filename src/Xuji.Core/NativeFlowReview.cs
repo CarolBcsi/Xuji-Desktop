@@ -32,7 +32,7 @@ public sealed partial class Store {
             .Select(x=>(x.Aid,x.Bvid,x.Title,x.Collection,x.Episode)).ToHashSet();
         return NativeReviews(user).Where(r=>live.Contains((r.Aid,r.Bvid,r.Title,r.Collection,r.Episode))&&
             permit.AllowsReview(r)&&(includeRestricted||!r.Restricted)&&!NativeReview.SubmissionForbidden(r.Reason)&&
-            AutomaticReview(r,directory)&&CurrentRevisionMode(r))
+            AutomaticReview(r,directory)&&RevisionPreparationCurrent(r))
             .Select(r=>(r.Collection,r.Episode)).ToHashSet();
     }
     internal CreatorQueueItem? ManagedRevision(long user,NativeAutoSlot permit,CreatorDirectory directory)=>

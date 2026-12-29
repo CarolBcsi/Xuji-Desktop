@@ -21,6 +21,7 @@ public sealed partial class Store {
             Found("native_historical_edit","confirmed=0 AND record LIKE $0",like)||
             Found("native_historical_repost","confirmed=0 AND record LIKE $0",like)||
             Found("native_series_split_policy","recipe LIKE $0",like)||
+            Found("native_episode_posting_mode","recipe LIKE $0",like)||
             Found("native_pending_series_split","recipe LIKE $0",like)||
             Found("native_series_split_backlog","review LIKE $0",like)||
             Found("native_held_episode_split","record LIKE $0",like)||

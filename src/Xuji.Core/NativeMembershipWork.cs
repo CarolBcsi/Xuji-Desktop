@@ -85,7 +85,7 @@ public sealed partial class NativeCreator {
                db.NativeReviews(item.Uid).Any(r=>r.Collection==item.Collection&&r.PendingEdit!=null)||
                db.PendingHistoricalEdits(item.Uid).Any(e=>e.Target.Collection==item.Collection))
                 throw MembershipMismatch("任务交接","本机投稿或编辑回执");
-            var current=NativeMembershipAudit.Plan(db,item.Uid,batch).SingleOrDefault(x=>x.Video.Aid==item.Video.Aid);
+            var current=NativeMembershipAudit.PlanForWorkflow(db,item.Uid,batch,grant).SingleOrDefault(x=>x.Video.Aid==item.Video.Aid);
             if(Account?.Uid!=item.Uid||!ReferenceEquals(Directory,batch)||!grant.SameWorkflow(db,item.Uid,DateTimeOffset.UtcNow)||
                 !grant.HasCollection(item.Collection))
                 throw AutomationPause("账号、完整目录或当前上传授权已变化，暂停入集核序。");

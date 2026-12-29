@@ -85,9 +85,12 @@ public sealed partial class CreatorWorkspace {
         // A ready episode owns the ordinary lane. Its first transmitted
         // bytes start a separate edit transfer, leaving both lanes active.
         if(parallelEdit==null&&ShouldPrepareTraffic(priority,queue.Current==null?null:queue.CurrentKind)&&
-           !db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)&&
-           await PrepareTraffic(active,user,directory,permit,Guard,ct) is bool trafficStep)
-            return trafficStep;
+           !db.PostingHoldActive(user.Uid,DateTimeOffset.UtcNow)&&AllowOrdinaryEdit(db,user.Uid)){
+            trafficInspecting=true;
+            try{
+                if(await PrepareTraffic(active,user,directory,permit,Guard,ct) is bool trafficStep)return trafficStep;
+            }finally{trafficInspecting=false;}
+        }
         return true;
     }
     internal static bool ShouldPrepareTraffic(PriorityMode priority,string? readyKind)=>

@@ -54,7 +54,7 @@ public sealed partial class Store {
         var series=SeriesPartPurpose(post);
         if(manifest==""||manifest==null&&(single!=null||HasSeriesReservation(post))||
            manifest!=null&&(single==null)==(series==null)||
-           single==null&&series==null&&ReadSeriesSplitSettings(post.Uid,true,post.Collection).Length!=0)return null;
+           single==null&&series==null&&EffectiveEpisodeSplit(post.Uid,owner.Id,subject,season,post.Collection,post.Episode)!=null)return null;
         // The only permitted mutation before the send fence is attaching
         // the complete set of CIDs to the previously sealed manifest.
         EpisodePart[]? parts=null;

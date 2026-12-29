@@ -104,6 +104,7 @@ public sealed partial class Store {
         }
         foreach(var row in rows.Values)index.ProtectReview(row,released.Contains(row.Aid));
         foreach(var setting in ReadSeriesSplitSettings(uid,false))index.Recipe(setting.Recipe);
+            foreach(var setting in EpisodePostingModes(uid))index.Recipe(setting.Recipe);
         foreach(var setting in PendingSeriesSettings(uid,false))index.Recipe(setting.Recipe);
         foreach(var edit in PendingHistoricalEdits(uid)){
             index.Protect(edit.Input.File);

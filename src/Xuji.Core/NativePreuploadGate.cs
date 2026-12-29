@@ -49,7 +49,8 @@ public sealed partial class NativeCreator {
 public sealed partial class Store {
     // This reservation is only for starting a ticket GET. No transaction
     // spans a delay or a network request. Restarting cannot reset the gap.
-    internal TimeSpan ReservePreuploadStart(long uid,Func<DateTimeOffset> utcNow,CancellationToken ct)=>Atomic(()=>{
+    internal TimeSpan ReservePreuploadStart(long uid,Func<DateTimeOffset> utcNow,CancellationToken ct,
+        DateTimeOffset? previous=null)=>Atomic(()=>{
         ct.ThrowIfCancellationRequested();
         var now=utcNow();
         if(PreuploadUntil(uid,now) is {} until)throw new NativePreuploadWait(uid,until);
@@ -95,8 +96,13 @@ public sealed partial class Store {
                         now.UtcTicks-TimeSpan.FromMinutes(15).Ticks);
                 refused=(long)failures.ExecuteScalar()!;
             }
-            var interval=NativePreuploadSchedule.Spacing(recent,refused);
-            if(elapsed<interval)return interval-elapsed;
+            if(previous?.UtcTicks==ticks&&elapsed>=TimeSpan.Zero&&refused==0){
+                var wait=MultipartSpacing(uid,ticks,now);
+                if(wait>TimeSpan.Zero)return wait;
+            }else{
+                var interval=NativePreuploadSchedule.Spacing(recent,refused);
+                if(elapsed<interval)return interval-elapsed;
+            }
         }
         ct.ThrowIfCancellationRequested();
         Exec("DELETE FROM native_ticket_recent WHERE uid=$0 AND started<=$1",uid,now.UtcTicks-TimeSpan.FromMinutes(15).Ticks);
@@ -110,6 +116,7 @@ public sealed partial class Store {
 // storage POST/PUT/merge and the final submission have separate lifetimes.
 internal class NativePreuploadSchedule {
     internal static readonly NativePreuploadSchedule Shared=new();
+    internal sealed class NotReady:Exception {}
     internal static readonly TimeSpan Gap=TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan SpeedGap=TimeSpan.FromMinutes(5);
     // Local smoothing, not a platform quota or a shared refusal. Sparse
@@ -127,27 +134,32 @@ internal class NativePreuploadSchedule {
     protected virtual long Timestamp()=>Stopwatch.GetTimestamp();
     protected virtual Task Delay(TimeSpan wait,CancellationToken ct)=>Task.Delay(wait,ct);
     internal async Task<T> Request<T>(Store db,long uid,Action guard,Func<Task<T>> send,
-        IProgress<NativeProgress> progress,CancellationToken ct){
+        IProgress<NativeProgress> progress,CancellationToken ct,bool multipart=false,NativePartCadence? cadence=null,bool ifReady=false){
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(uid);
         var lane=lanes.GetOrAdd(uid,static _=>new Lane());
         if(!lane.Turn.Wait(0,ct)){
+            if(ifReady)throw new NotReady();
             progress.Report(new("等待同账号上一条上传地址请求返回"));
             await lane.Turn.WaitAsync(ct).ConfigureAwait(false);
         }
         try{
+            var previous=multipart?cadence?.Previous:null;
+            DateTimeOffset stamp=default;
             while(true){
                 ct.ThrowIfCancellationRequested();
                 guard();
                 NativePreuploadGate.Check(db,uid);
-                var delay=lane.Last is {} last?Gap-Stopwatch.GetElapsedTime(last,Timestamp()):TimeSpan.Zero;
+                var delay=previous==null&&lane.Last is {} last?Gap-Stopwatch.GetElapsedTime(last,Timestamp()):TimeSpan.Zero;
                 if(lane.SpeedWarning is {} warning){
                     var remaining=SpeedGap-Stopwatch.GetElapsedTime(warning,Timestamp());
                     if(remaining>delay)delay=remaining;
                 }
-                if(delay<=TimeSpan.Zero)delay=db.ReservePreuploadStart(uid,UtcNow,ct);
+                if(delay<=TimeSpan.Zero)delay=db.ReservePreuploadStart(uid,()=>stamp=UtcNow(),ct,previous);
                 if(delay<=TimeSpan.Zero)break;
-                if(delay>SpeedGap+Gap)throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
-                progress.Report(new($"账号预上传间隔，预计 {Math.Ceiling(delay.TotalSeconds)} 秒后再次申请"));
+                if(ifReady)throw new NotReady();
+                if(delay>TimeSpan.FromMinutes(10)+Gap)throw new InvalidDataException("系统时钟已回拨，请核实预上传时间。");
+                var reason=previous==null?"账号预上传间隔":"分 P 近期取址较密";
+                progress.Report(new($"{reason}，预计 {Math.Ceiling(delay.TotalSeconds)} 秒后再次申请"));
                 // No lock on the database or the transfer itself while waiting.
                 await Delay(delay>Gap?Gap:delay,ct).ConfigureAwait(false);
             }
@@ -156,10 +168,12 @@ internal class NativePreuploadSchedule {
                 lane.SpeedWarning=Timestamp();
                 db.RecordPreuploadSpeed(uid,UtcNow(),refused);
             }
+            cadence?.Started(stamp);
             lane.Last=Timestamp();
             try{return await send().ConfigureAwait(false);}
             catch(NativeTransferException refusal)when(refusal.PreuploadRefused406){
-                db.HoldPreupload(uid,DateTimeOffset.UtcNow,refusal.RetryAfter);
+                var shared=db.HoldPreupload(uid,DateTimeOffset.UtcNow,refusal.RetryAfter);
+                if(multipart&&shared==null&&refusal.RetryAfter==null)db.RecordMultipartRefusal(uid,UtcNow());
                 if(refusal.PreuploadTooFast)SlowTickets(true);
                 throw;
             }

@@ -33,7 +33,11 @@ internal sealed class NativeTransferException(NativeTransferFailure failure,int?
         NativeTransferFailure.ChunkNotConfirmed or NativeTransferFailure.MergeNotConfirmed)&&httpStatus is 408 or 500 or 502 or 503 or 504;
     internal bool MediaSessionInterrupted=>CanDefer&&failure is NativeTransferFailure.UploadStartNotConfirmed or
         NativeTransferFailure.ChunkNotConfirmed or NativeTransferFailure.ChunkInterrupted or NativeTransferFailure.MergeNotConfirmed;
-    internal string SafeReason=>Message;
+    string segment="";
+    internal void Locate(int index,int count){
+        if(index>0&&index<=count&&count>1)segment=$"第 {index}/{count} P · ";
+    }
+    internal string SafeReason=>segment+Message;
     static string ReasonFor(NativeTransferFailure failure,int? status,int? part,bool tooFast)=>failure switch{
         NativeTransferFailure.InvalidSource=>"成片长度或起始位置异常，未提交",
         NativeTransferFailure.InvalidStorageAddress=>"平台返回的存储地址不符合要求，未提交",

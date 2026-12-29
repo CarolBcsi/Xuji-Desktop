@@ -224,6 +224,8 @@ public sealed partial class Store {
     public void RestoreReview(string show,IReadOnlyList<ReviewBlock>? expected=null)=>RestoreScope(show,null,expected);
     void RestoreScope(string show,ReviewBlock? episode,IReadOnlyList<ReviewBlock>? expected)=>Atomic(()=>{
         InitReview();InitSubmissions();
+        if(episode==null&&FinalTrackingBlocked(show))
+            throw new InvalidOperationException("该番已最终停投。请先在投稿工作台的“停投与恢复”核对，未恢复追踪或清除单集记录。");
         var blocks=ReviewBlocks().Where(x=>x.Show==show).ToList();
         if(IsShowRemoved(show)||blocks.Count==0||expected!=null&&!blocks.SequenceEqual(expected))
             throw new InvalidOperationException("剔除范围已变化，请刷新后核对。");

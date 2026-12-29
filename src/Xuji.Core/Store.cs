@@ -74,6 +74,7 @@ public sealed partial class Store : IDisposable {
  void ApplyPermission(string id,string key,bool value,BangumiWatchRow? expected){
   bool wake=Atomic(()=>{
   bool excluded=MigrationExcluded(id);
+  if(value&&FinalTrackingBlocked(id))throw new InvalidOperationException("该番已最终停投，请先在停投与恢复核对。");
   if(key=="upload"&&value&&SeriesUploadHeld(id))throw new InvalidOperationException("该作已自动停投，请在「审核与修订 → 停投与恢复」核对后恢复整部上传。");
   if(key=="upload"&&value&&excluded)throw new InvalidOperationException("原名单明确排除了上传，须先单独复核迁移排除。");
   if(value&&IsReviewBlocked(id))throw new InvalidOperationException("请先在审核中心恢复该番");

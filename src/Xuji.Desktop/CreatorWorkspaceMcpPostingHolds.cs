@@ -105,6 +105,7 @@ public sealed partial class CreatorWorkspace {
                         bv.All(char.IsAsciiLetterOrDigit)?bv:"",
                     affected_version=item.AffectedVersion,review_result=item.ReviewResult,
                     requires_manual_check=item.RequiresManualCheck,check_block=item.CheckBlock,
+                    final_stop=item.FinalStop,
                     series_split_enabled=item.Policy!=null,
                     upload_enabled=item.SeriesEnabled,requires_new_source=item.NeedsNewSource,
                     selected_split_episodes=item.Series==null?Array.Empty<int>():singles
@@ -114,7 +115,7 @@ public sealed partial class CreatorWorkspace {
                 return Reply(true,"ok","已读取本机停投与换源名单，未启动或更改投稿。",new{
                     source="local_receipts",current=true,expected_version=version,
                     directory_state=DirectoryState(directory),total=rows.Length,offset,limit,mosaic_redo=MosaicRedoStatus,
-                    has_more=offset+items.Length<rows.Length,items
+                    final_stop_count=rows.Count(r=>r.FinalStop),has_more=offset+items.Length<rows.Length,items
                 });
             }
             long collection=RequiredLong(args,"collection_id",1,9_007_199_254_740_991);

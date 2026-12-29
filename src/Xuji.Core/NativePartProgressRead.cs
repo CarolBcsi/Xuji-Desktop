@@ -95,7 +95,7 @@ public sealed partial class Store {
                 SELECT name FROM sqlite_master WHERE type='table' AND name IN (
                   'native_posts','native_part_manifest','native_part_transfers','native_part_checkpoint',
                   'native_part_refusal','native_held_episode_split','native_series_part_claim','native_series_split_policy',
-                  'native_part_receipt_origin')
+                  'native_episode_posting_mode','native_part_receipt_origin')
                 """))
             using(var rows=query.ExecuteReader())while(rows.Read())tables.Add(rows.GetString(0));
             if(!tables.Contains("native_posts")||!tables.Contains("native_part_manifest"))return;
@@ -155,12 +155,20 @@ public sealed partial class Store {
             EXISTS (SELECT 1 FROM native_held_episode_split h WHERE h.uid=p.uid AND h.season=p.season
                     AND h.ep=p.ep AND h.claimed=p.digest AND h.record!='')
             """:"0";
-        string series=tables.Contains("native_series_part_claim")&&tables.Contains("native_series_split_policy")?"""
+        bool episode=tables.Contains("native_episode_posting_mode");
+        string series=tables.Contains("native_series_part_claim")&&tables.Contains("native_series_split_policy")?$"""
             EXISTS (SELECT 1 FROM native_series_part_claim s JOIN native_series_split_policy b
                     ON b.uid=s.uid AND b.season=s.season AND b.enabled=1 AND b.token=s.token
                     WHERE s.uid=p.uid AND s.season=p.season AND s.ep=p.ep AND s.digest=p.digest
+                      {(episode?"AND NOT EXISTS (SELECT 1 FROM native_episode_posting_mode e WHERE e.uid=s.uid AND e.season=s.season AND e.ep=s.ep AND e.enabled=1)":"")}
                       AND s.origin=m.original AND length(s.origin)=64)
             """:"0";
+        if(episode&&tables.Contains("native_series_part_claim"))series+="""
+             OR EXISTS (SELECT 1 FROM native_series_part_claim s JOIN native_episode_posting_mode b
+                    ON b.uid=s.uid AND b.season=s.season AND b.ep=s.ep AND b.enabled=1 AND b.token=s.token
+                    WHERE s.uid=p.uid AND s.season=p.season AND s.ep=p.ep AND s.digest=p.digest
+                      AND s.origin=m.original AND length(s.origin)=64)
+            """;
         string checkpointJoin=checkpoint?"""
             LEFT JOIN native_part_checkpoint c ON c.uid=p.uid AND c.season=p.season AND c.ep=p.ep AND
                 ((p.stage='传输中' AND c.slot='held' AND c.origin=p.updated) OR

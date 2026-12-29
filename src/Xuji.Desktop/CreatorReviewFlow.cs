@@ -31,7 +31,7 @@ public sealed partial class CreatorWorkspace {
     WorkNames reviewWorks=WorkNames.Empty;
     string ReviewName(NativeReview row)=>reviewWorks.Resolve(row.Collection.ToString(),title:row.Title);
     readonly Button chooseReviewSource=Button("选择正片并出片…");
-    static bool SourceLocked(NativeReview row)=>row.RestartAid>0||row.Action==NativeReview.ReplacedAction;
+    static bool SourceLocked(NativeReview row)=>row.Reviewed!=null||row.RestartAid>0||row.Action==NativeReview.ReplacedAction;
     readonly DataGrid reviewGrid=new(){IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=false,SelectionMode=DataGridSelectionMode.Single};
     readonly TextBlock reviewNote=Note("同步后显示本机投稿的审核进度。");
     FrameworkElement ReviewTab(){
@@ -72,7 +72,8 @@ public sealed partial class CreatorWorkspace {
         second.Click+=async(_,_)=>await ReviewAction("second");
         load.Click+=async(_,_)=>await ReviewAction("load");
         var rules=new StackPanel{Children={
-            Note("曾公开的集按基础版、第一次加长、第二次加长依次修订，最长版再退回则回到基础版，不计入初审失败。仅从未通过的集用尽两档后停投，累计 3 个不同集才暂停整部上传。平台限制和手动停投仍有效。"),
+            Note("曾公开的集用尽加长档后回到基础版，不计入最终停投。未通过的集用尽普通两档修订后，确认允许再投才转分 P。3 个不同集用尽全部分 P 档位仍未通过，整部关闭追踪、下载和投稿。"),
+            Note("明确版权退回累计 3 个不同集，整部改用分 P，保留追踪和下载。受限集仍不投稿。请在“停投与恢复”查看单集限制和最终停投名单。"),
             Note("公开后退回从短版补档。请选择已核对的原始正片，避免叠加旧片尾。已登记的回执不会重复计数。"),
             Note("公开限流时，手动模式只准备成片。全流程优先在原稿换源，30 分钟后复查。仍受影响且允许另投时，最多提交一条关联修订稿。")}};
         var actions=new WrapPanel{Children={initial,later,automatic,edit,second,load,chooseTails}};
@@ -106,7 +107,10 @@ public sealed partial class CreatorWorkspace {
         reviewGrid.ItemsSource=rows;
         AfterReview(uid,rows);
         RefreshPostingHolds(db,uid);
-        reviewNote.Text=$"本机回执 {rows.Length} · 待修订 {rows.Count(x=>x.CanSubmitRevision)} · 公开限流 {rows.Count(x=>x.Restricted)} · 单集停投 {rows.Count(x=>x.Action is NativeReview.Stop or NativeReview.SexualHold)}";
+        int pending=rows.Count(x=>x.PendingEpisodeSplit);
+        int stopped=rows.Count(x=>x.Action is NativeReview.Stop or NativeReview.SexualHold)-pending;
+        reviewNote.Text=$"本机回执 {rows.Length} · 待修订 {rows.Count(x=>x.CanSubmitRevision)} · 公开限流 {rows.Count(x=>x.Restricted)}"+
+            (pending>0?$" · 待转分 P {pending}":"")+$" · 单集停投 {stopped}";
     }
     static string ResolveReviewTail(string name)=>name.Length==0?"":AutoTailSettings.ReviewTail(name);
     internal async Task RenderNextReview(CancellationToken ct){

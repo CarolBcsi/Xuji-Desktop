@@ -10,7 +10,7 @@ internal sealed record SeriesPartRequest(long Uid,long Collection,Guid Token,Epi
         if(uid<=0||item.Fresh is not {} proof||proof.Local?.HeldSplit!=null||item.Revision!=null||
             item.BatchGate!=null||item.Parts!=null||item.PartOrigins!=null||item.HistoricalCandidate!=null||
             !long.TryParse(item.Collection,out long collection)||collection<=0||
-            db.ActiveSeriesSplit(uid,proof.ShowId,proof.Subject,collection) is not {} setting)return null;
+            db.EffectiveEpisodeSplit(uid,proof.ShowId,proof.Subject,proof.Season,collection,item.Episode) is not {} setting)return null;
         if(setting.Token==Guid.Empty||!proof.Matches(item)||db.SeriesSplitFor(uid,item) is not {} recipe)
             throw new InvalidDataException("整部名单或新集原片凭据已变化。");
         return new(uid,collection,setting.Token,recipe,item);

@@ -19,6 +19,8 @@ sealed class DualPeer(int uid,VirtualPreuploadSchedule clock):HttpMessageHandler
     internal readonly Gate Normal=new(),Series=new();
     internal readonly List<DateTimeOffset> Tickets=[];
     internal int Writes,Merges,ArchiveReads,SeriesReads;
+    internal bool SecondPartPrefetched;
+    internal readonly int[] Sessions=new int[3];
     internal volatile bool ChangeTarget;
     string[] titles=[],files=[],partNames=[];
     byte[][] expected=[];
@@ -40,6 +42,15 @@ sealed class DualPeer(int uid,VirtualPreuploadSchedule clock):HttpMessageHandler
         if(uri.Host=="fixture.bilivideo.com"){
             int i=Path.GetFileNameWithoutExtension(uri.AbsolutePath) switch{
                 "media0"=>0,"media1"=>1,"media2"=>2,_=>throw new InvalidDataException("未知媒体编号")};
+            if(req.Method==HttpMethod.Post&&uri.Query.StartsWith("?uploads=&")){
+                if(i==2&&!merged[1]||Interlocked.Increment(ref Sessions[i])!=1||long.Parse(Arg("biz_id"))!=501+i||
+                   long.Parse(Arg("filesize"))!=expected[i].Length)
+                    throw new InvalidDataException("提前创建第二 P 会话、重复建会话或媒体不符");
+                if(i==1)clock.Advance(TimeSpan.FromSeconds(1));
+                return Json(new{upload_id="test"+i});
+            }
+            if(Volatile.Read(ref Sessions[i])!=1||Arg("uploadId")!="test"+i)
+                throw new InvalidDataException("分片写入未绑定到当前媒体会话");
             if(req.Method==HttpMethod.Put){
                 if(merged[i]||long.Parse(Arg("start"))!=offsets[i])throw new InvalidDataException("偏移或合并状态错误");
                 using var target=new SlowBody(offsets[i]!=0?null:i==0?Normal:i==1?Series:null);
@@ -51,7 +62,6 @@ sealed class DualPeer(int uid,VirtualPreuploadSchedule clock):HttpMessageHandler
                 return Json(new{});
             }
             if(req.Method!=HttpMethod.Post||long.Parse(Arg("biz_id"))!=501+i)throw new InvalidDataException("存储编号错误");
-            if(uri.Query.StartsWith("?uploads=&"))return Json(new{upload_id="test"+i});
             if(offsets[i]!=expected[i].Length||merged[i])throw new InvalidDataException("分片未传完或重复合并");
             merged[i]=true;
             Interlocked.Increment(ref Merges);
@@ -72,6 +82,7 @@ sealed class DualPeer(int uid,VirtualPreuploadSchedule clock):HttpMessageHandler
             int i=Tickets.Count;
             if(i>=3||Arg("name")!=Path.GetFileName(files[i])||long.Parse(Arg("size"))!=expected[i].Length)
                 throw new InvalidDataException("预上传次序或选片错误");
+            if(i==2)SecondPartPrefetched=Sessions[1]==1&&!merged[1]&&Sessions[2]==0;
             Tickets.Add(clock.Now);
             return Json(new{endpoint="//fixture.bilivideo.com",upos_uri=$"upos://offline/media{i}.mp4",
                 auth="test",chunk_size=1048576,biz_id=501+i});

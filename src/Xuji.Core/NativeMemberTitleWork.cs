@@ -84,7 +84,7 @@ public sealed partial class NativeCreator {
             ct.ThrowIfCancellationRequested();
             if(!ReferenceEquals(Account,owner)||!ReferenceEquals(Directory,batch)||RefreshingDirectory||
                ObservedCollections.Contains(collection)||!grant.HasCollection(collection)||
-               !grant.SameScope(db,uid,DateTimeOffset.UtcNow)||db.SeriesUploadHeld(item.ShowId)||
+               !grant.SameWorkflow(db,uid,DateTimeOffset.UtcNow)||db.SeriesUploadHeld(item.ShowId)||
                db.ReviewBlocks().Any(b=>b.Show==item.ShowId)||db.ProtectedForCleanup(uid).Contains(video.Aid)||
                db.NativePosts(uid).Any(p=>p.Collection==collection&&(p.Aid<=0||p.Stage is "入集待核" or "等待排序" or "排序待核"||
                    p.Episode==item.Episode&&p.Aid!=video.Aid||p.Aid==video.Aid&&(p.Stage!="已公开入集并核序"||
@@ -95,7 +95,7 @@ public sealed partial class NativeCreator {
                db.PendingHistoricalEdits(uid).Any(x=>x.Target.Collection==collection)||
                db.PendingHistoricalReposts(uid).Any(x=>x.Target.Collection==collection)||
                db.HistoricalProhibitions(uid).Any(p=>p.Collection==collection&&p.Episode==item.Episode&&p.Proof.Prohibited)||
-               NativeMembershipAudit.Plan(db,uid,batch).SingleOrDefault(i=>i.Video.Aid==video.Aid)!=item)
+               NativeMembershipAudit.PlanForWorkflow(db,uid,batch,grant).SingleOrDefault(i=>i.Video.Aid==video.Aid)!=item)
                 throw ChangedTitle();
         }
         async Task<long> CheckVideo(){

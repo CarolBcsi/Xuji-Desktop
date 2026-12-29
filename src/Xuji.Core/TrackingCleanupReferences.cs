@@ -62,11 +62,11 @@ public sealed partial class Store {
             while(r.Read())if(Linked(r.GetString(0)))return true;
         }
         foreach(var table in new[]{"native_historical_edit","native_historical_repost","native_public_series_edit",
-                    "native_held_episode_split","native_series_split_policy","native_pending_series_split","native_series_split_backlog"}){
+                "native_held_episode_split","native_series_split_policy","native_episode_posting_mode","native_pending_series_split","native_series_split_backlog"}){
             if(!MigrationTable(table))continue;
             string sql=table switch{
                 "native_held_episode_split"=>"SELECT record FROM native_held_episode_split",
-                "native_series_split_policy" or "native_pending_series_split"=>"SELECT recipe FROM "+table+" WHERE enabled=1",
+                "native_series_split_policy" or "native_episode_posting_mode" or "native_pending_series_split"=>"SELECT recipe FROM "+table+" WHERE enabled=1",
                 "native_series_split_backlog"=>"SELECT review FROM native_series_split_backlog",
                 _=>"SELECT record FROM "+table+" WHERE confirmed=0"
             };

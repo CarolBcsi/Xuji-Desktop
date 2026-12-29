@@ -98,8 +98,9 @@ public sealed partial class Store {
         }catch(JsonException){return null;}
         return edit;
     }
-    internal bool SingleSplitAuthorized(long uid,NativeReview row)=>row.SingleSplit is {} permit&&row.Uid==uid&&
-        permit.Matches(row)&&SingleSplitRows(uid).Contains(row)&&NativePosts(uid).Any(p=>
+    internal bool SingleSplitAuthorized(long uid,NativeReview row)=>SingleSplitScope(uid,row,false);
+    bool SingleSplitScope(long uid,NativeReview row,bool preparing)=>row.SingleSplit is {} permit&&row.Uid==uid&&
+        permit.Matches(row)&&SingleSplitRows(uid,preparing).Contains(row)&&NativePosts(uid).Any(p=>
             p.Collection==row.Collection&&p.Episode==row.Episode&&(FinalReceipt(p,row)||p.Aid==0&&SingleSplitReceipt(row,p)));
     internal bool SingleSplitMembership(NativePost post,NativeAutoSlot grant)=>post.Aid>0&&
         SingleSplitRows(post.Uid,true).Any(r=>r.Collection==post.Collection&&r.Episode==post.Episode&&

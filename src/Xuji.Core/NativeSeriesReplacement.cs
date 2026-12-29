@@ -24,15 +24,15 @@ internal sealed record ManualSeriesSource(Guid PolicyToken,string File,string Ha
     }
     internal NativeSeriesRound Accepted(NativeSeriesRound old,string digest,string cids)=>old with{
         Token=PolicyToken,Source=File,SourceHash=Hash,Base=Recipe,Level=NativeSeriesRound.Start(Recipe),
-        Digest=digest,Cids=cids,SelectedForEpisode=true};
+        Digest=digest,Cids=cids,SelectedForEpisode=true,AutoSplit=null};
 }
 
 public sealed partial class Store{
-    bool ManualSourceAllowed(NativeReview row,ManualSeriesSource approval){
+    bool ManualSourceAllowed(NativeReview row,ManualSeriesSource approval,bool preparing){
         if(!approval.Matches(row)||row.SeriesRound is not {} old||row.PendingEdit!=null||
             !row.CanSubmitRevision||row.Uid<=0)return false;
         var target=approval.Accepted(old,old.Digest,old.Cids);
         return SeriesPolicyMatches(row,target)&&!Pauses().Any(p=>p.Paused&&
-            (p.Scope=="upload"||p.Scope=="show"&&p.Key==old.Show));
+            (p.Scope==(preparing?"preparation":"upload")||p.Scope=="show"&&p.Key==old.Show));
     }
 }

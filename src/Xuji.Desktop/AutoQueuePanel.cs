@@ -241,6 +241,7 @@ public sealed partial class AutoQueuePanel : UserControl {
     ManualUploadQueueEntry[]? manualSnapshot;
     internal bool ConfigurationLocked {get;set;}
     internal void UpdateLiveControls(){
+        RefreshMultipartExpiry(DateTimeOffset.UtcNow);
         bool editable=!ConfigurationLocked&&ranking==null;
         refresh.IsEnabled=priority.IsEnabled=episodeOrder.IsEnabled=coverMode.IsEnabled=
             chooseEpisode.IsEnabled=PrepareLocal.IsEnabled=editable;
@@ -345,6 +346,7 @@ public sealed partial class AutoQueuePanel : UserControl {
     internal void InvalidateDirectory(){
         if(!requiresDirectory)return;
         directory=null;
+        SetMultipartMode(0,default);
         ResetLocal();
         ranking?.Cancel();
         Current=null;
@@ -454,7 +456,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         Picked?.Invoke(item);
     }
     internal Task UseDirectory(CreatorDirectory verified,long account){
-        if(uid!=account){ClearTransferObservations();ResetLocal();}
+        if(uid!=account){ClearTransferObservations();SetMultipartMode(0,default);ResetLocal();}
         if(uid!=account)uploadOrder=UploadPriorityOrder.Empty;
         uid=account;
         directory=verified;
@@ -497,7 +499,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         BuildOrderView();
         Content=new StackPanel{Children={
             CreatorVisual.Heading("\uE8FD","排片与选集",refresh),
-            sorting,manualQueuePanel,preferences,preferenceHint,CollectionCoverOptions,choices,summary,upcoming,PrepareLocal,files,title,meta,basis,Actions,breakdown
+            sorting,BuildMultipartControl(),manualQueuePanel,preferences,preferenceHint,CollectionCoverOptions,choices,summary,upcoming,PrepareLocal,files,title,meta,basis,Actions,breakdown
         }};
         Loaded+=async (_,_)=>{
             // WPF unloads a TabItem's content on every tab switch. Only a closed
@@ -573,7 +575,7 @@ public sealed partial class AutoQueuePanel : UserControl {
                 using var db=new Store(RuntimePaths.Database);
                 var labels=WorkNames.Read(db,batch);
                 var receipts=account>0?db.NativePosts(account):[];
-                var rebuilt=NativeLibraryQueue.Build(db,batch,account,source.Token);
+                var rebuilt=NativeLibraryQueue.BuildForPreparation(db,batch,account,allowed,source.Token);
                 if(rebuilt.Pending.Length>0)
                     rebuilt=await rebuilt.PreflightAsync(db.ConfiguredEncoder(),mode,ascending,allowed,source.Token).ConfigureAwait(false);
                 var snapshot=rebuilt.Snapshot;
@@ -584,12 +586,12 @@ public sealed partial class AutoQueuePanel : UserControl {
                 var days=db.BangumiEntries().ToDictionary(x=>x.Id,x=>x.Weekday);
                 var owners=db.Shows().Where(x=>x.Season!="").ToLookup(x=>x.Season);
                 var controls=account>0?db.ManualUploadQueue(account):[];
-                var order=db.UploadPriorities(account);
+                var order=db.CheckSeriesPriorities(account,db.UploadPriorities(account),batch,controls,rebuilt,source.Token,aliases);
                 var manualOrder=controls.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position,StringComparer.Ordinal);
                 foreach(var selectedSplit in snapshot.Queue.Items.Where(x=>x.Fresh?.Local?.HeldSplit!=null))
                     manualOrder.TryAdd(selectedSplit.Collection+"/"+selectedSplit.Episode,int.MinValue);
                 var removed=controls.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(StringComparer.Ordinal);
-                var result=CreatorSelection.Pick(snapshot.Queue,snapshot.Titles.Plans,snapshot.Titles.History,
+                var result=CreatorSelection.PickForPreparation(allowed,account,snapshot.Queue,snapshot.Titles.Plans,snapshot.Titles.History,
                     DateTimeOffset.Now,gaps,batch,source.Token,(item,plan)=>{
                         if(plan.Action=="已匹配")return;
                         if(plan.Action is "新建候选" or "重建候选" && owners[item.Collection].Count()==1){
@@ -599,10 +601,10 @@ public sealed partial class AutoQueuePanel : UserControl {
                         details.Add($"{labels.Resolve(item.Collection,item.Show,item.Title)} 第{item.Episode}集 · {plan.Action} {plan.Title}\n{plan.Message}");
                 },aliases,receipts,ascending,requested,manualOrder,removed,mode,order.Rank);
                 if(result.Next is {} candidate){
-                    var latest=snapshot.ApplyLibrary(db).Queue.Items.Single(x=>x.Index==candidate.Index);
+                    var preparation=NativePreparation.For(db,account,allowed);
+                    var latest=snapshot.ApplyForPreparation(db,preparation).Queue.Items.Single(x=>x.Index==candidate.Index);
                     bool scoped=!latest.Enabled&&allowed is {Continuous:true}&&candidate.Fresh?.Local is {} local&&
-                        allowed.CoversFresh(local)&&db.FreshSingleSplitAuthorized(account,local.Raw.Show,local.Subject,
-                            candidate.Collection,candidate.Episode);
+                        local.HeldSplit!=null&&allowed.MayPrepareLocal(db,account,local);
                     if(!latest.Enabled&&!scoped||latest.Review)throw new InvalidDataException("排片期间权限发生变化，暂不选片。");
                 }
                 var causes=new Dictionary<(long,int),string>();
@@ -630,6 +632,7 @@ public sealed partial class AutoQueuePanel : UserControl {
                 // A freshly persisted receipt can arrive while the directory
                 // scan is validating files. Never drop it for the older scan.
                 workflowPosts=account>0?reviewDb.NativePosts(account):[];
+                if(account>0&&account==uid&&ReferenceEquals(batch,directory))ReadMultipartMode(reviewDb,account);
                 ObserveReceiptDetails(reviewDb,account,reviewDb.NativeReviews(account).ToDictionary(r=>r.Aid));
                 if(allowed is {Continuous:true}&&requested==null)
                     RefreshPriorityRechecks(reviewDb,allowed,priorities);
@@ -638,7 +641,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             manualSnapshot=orderSnapshot;
             uploadOrder=priorities;
             if(allowed is {Continuous:true}&&requested==null){
-                var turn=BuildTurn(allowed,priorities,pick.Choices,plan,editing);
+                var turn=BuildTurn(allowed,priorities,pick.Choices,plan,editing,series);
                 if(ReferenceEquals(allowed,Scope)&&ReferenceEquals(batch,directory)&&account==uid&&
                    RetryCrossedDuringPick(retryWindow,turn,orderSnapshot,DateTimeOffset.UtcNow)){
                     // A new capture excludes the elapsed deadline. No timer,
@@ -648,9 +651,9 @@ public sealed partial class AutoQueuePanel : UserControl {
                 }
                 allowed.PriorityTurn=turn;
                 series.ApplyResume(allowed,pick);
+                series.RetainPreparation(allowed,pick.Choices);
                 var executable=ForTurn(series.Executable(pick),turn);
                 var chosen=AvailableLane(ForegroundPick(series,executable,allowed),TransmittingEdit?.Invoke());
-                allowed.PreparedSeries.Retain(series.Ordered(pick.Choices.Where(turn.Allows)));
                 pick=series.WithVisibleOrder(chosen,pick.Choices);
             }
             seriesQueue=series;
@@ -796,7 +799,8 @@ public sealed partial class AutoQueuePanel : UserControl {
                 // Never attach states by AID alone, even for a previously accepted item.
                 workflowOnlineStates[post.Aid]=(video.State,video.Reason);
                 if(review!=null&&MatchesReviewIdentity(review,post)){
-                    workflowReviewActions[post.Aid]=review.Action;
+                    workflowReviewActions[post.Aid]=video.State==-2&&video.Reason==review.Reason&&
+                        review.AutoSplit is {} pending&&Store.FallbackReceipt(review,post,pending)?"待转分 P":review.Action;
                     if(revisions!.CanRevise(post,index,review,video,false,null,null))
                         eligiblePredecessors[post.Aid]=review;
                     if(review.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(review.Reason))
@@ -879,6 +883,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             string stage=action switch{
                 NativeReview.SexualHold=>"停投·涉色情",
                 NativeReview.Stop=>"本集停投",
+                "待转分 P"=>"待转分 P",
                 NativeReview.Repair=>"退回·补档",
                 NativeReview.First or NativeReview.Second or NativeReview.Final=>"退回·修订",
                 _=>"退回待复核"
@@ -886,6 +891,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             string reason=stage switch{
                 "停投·涉色情"=>"平台退回且审核记录标记涉色情；本集保持停投，等待替换素材。",
                 "本集停投"=>"本集已达到退回停止条件，进入停投名单。",
+                "待转分 P"=>"普通修订档位已用尽，等待核对本集原片和编辑权限。其他集的投稿方式不变。",
                 "退回·补档"=>"公开稿件被退回，进入补档/修订流程。",
                 "退回·修订"=>"稿件被退回，按当前审核档位进入加长修订流程。",
                 _=>"平台已退回稿件，等待审核记录与补档策略核对。"
@@ -1145,7 +1151,8 @@ public sealed partial class AutoQueuePanel : UserControl {
     // repair target are required instead. Never grant either path from the other.
     void ObserveHistoricalCandidates(Store db,long account,CreatorDirectory current,NativeQueuePlan plan,
         IReadOnlyDictionary<long,NativeReview> reviews){
-        var targets=db.HistoricalRepairTargets(account,current,includeParked:true).ToHashSet();
+        var targets=(Scope is {Continuous:true} permit?db.HistoricalForPreparation(account,current,permit,inspect:false):
+            db.HistoricalRepairTargets(account,current,includeParked:true)).ToHashSet();
         if(targets.Count==0)return;
         var now=DateTimeOffset.UtcNow;
         var used=workflowPosts.Concat(db.PreviousForCleanup(account)).Select(p=>p.Sha256)
@@ -1459,6 +1466,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             db.SaveManualUploadQueueState(uid,pending.Select(x=>(x.Item.Collection,x.Item.Episode)).ToArray(),
                 row.Item.Collection,row.Item.Episode,!restore,row.Item,Scope,directory);
             manualSnapshot=db.ManualUploadQueue(uid);
+            ReviewUploadPriorities(db,uploadOrder);
             var parked=parkedRows.Items.Cast<QueueRow>().Where(x=>x!=row).ToList();
             if(!restore)parked.Add(row);
             visibleQueueRows=Numbered(pending);visibleParkedRows=Numbered(parked);
@@ -1512,6 +1520,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         if(Scope is {Continuous:true} permit){
             turn=BuildTurn(permit,uploadOrder,pending,NativePlan,plannedEdits);
             permit.PriorityTurn=turn;
+            seriesQueue.RetainPreparation(permit,pending);
         }
         var now=DateTimeOffset.UtcNow;
         bool Free(CreatorQueueItem item)=>turn.Allows(item)&&!seriesQueue.Waiting(item)&&!IsCurrentTask(item)&&
@@ -1526,14 +1535,13 @@ public sealed partial class AutoQueuePanel : UserControl {
         pick=WithOrderReasons(pick,pending,pick.ParkedChoices,false);
         workflowPick=pick;
         RefreshPlanRows();
-        Scope?.PreparedSeries.Retain(seriesQueue.Ordered(pending.Where(turn.Allows)));
         if(claimedItem!=null)return;
         bool manual=manualSelection&&next!=null;
         ClearChoices();
         manualSelection=manual;
         ShowChoices(pick,manual);
         title.Text=choices.Visibility==Visibility.Visible?"":next?.Title??"";
-        basis.Text=next==null?turn.Active?PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt):"当前没有待投项目。":
+        basis.Text=next==null?turn.Active?PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt,turn):"当前没有待投项目。":
             pick.PriorityReasonsByIndex.GetValueOrDefault(next.Index,"按已保存顺序投稿");
         if(ReferenceEquals(Current,next))return;
         Current=next;

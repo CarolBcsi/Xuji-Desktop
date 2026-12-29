@@ -439,7 +439,8 @@ public sealed partial class CreatorWorkspace
             {
                 records = memberReviews.Count(), pendingRevision = memberReviews.Count(x => x.CanSubmitRevision),
                 passed = memberReviews.Count(x => x.Passed), restricted = memberReviews.Count(x => x.Restricted),
-                stopped = memberReviews.Count(x => x.Action is NativeReview.Stop or NativeReview.SexualHold)
+                pendingEpisodeSplit = memberReviews.Count(x => x.PendingEpisodeSplit),
+                stopped = memberReviews.Count(x => !x.PendingEpisodeSplit&&x.Action is NativeReview.Stop or NativeReview.SexualHold)
             }
         };
     }
@@ -507,6 +508,9 @@ public sealed partial class CreatorWorkspace
         if(review!=null&&!SameReceiptReview(post,review))review=null;
         string reviewState = NormalizeReviewState(review);
         var observed = directoryState=="current"?index.Exact(post):null;
+        if(review?.PendingEpisodeSplit==true&&review.AutoSplit is {} pending)
+            reviewState=observed is {State:-2}&&observed.Reason==review.Reason&&
+                Store.FallbackReceipt(review,post,pending)?"episode_split_pending":"series_split_check";
         var absent=directoryState=="current"&&index.NoTrace(post);
         if(!absent||missing?.Describes(post)!=true)missing=null;
         var held=absent?revisions.AbsentHold(post,index,review,missing,latest):null;

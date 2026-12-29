@@ -40,9 +40,14 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal Guid? SeriesToken {get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal EpisodePostingChoice? AutoSplit {get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal NativeSeriesRound? SeriesRound {get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal ManualSeriesSource? ManualSource {get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal ReviewedSource? Reviewed {get;init;}
+    internal bool ReviewedRestart=>Reviewed is {Accepted:null};
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal SingleSplitGrant? SingleSplit {get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -63,7 +68,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     // A returned longest version can start a short repair without the
     // current version ever having passed. Only acceptance consumes a turn.
     internal bool StartsBaseRound=>Action==Repair&&HadPublicReceipt;
-    internal int NextAttempt=>ManualSource!=null&&Split!=null&&Attempt==-1&&Action==ReplacedAction?
+    internal int NextAttempt=>(ManualSource!=null||ReviewedRestart)&&Split!=null&&Attempt==-1&&Action==ReplacedAction?
         NativeSeriesRound.Start(Split):SeriesRound is {} series&&Attempt==-1&&Action==ReplacedAction?
         series.NextLevel(HadPublicReceipt):Passed||StartsBaseRound?0:Attempt+1;
     public const string Repair="公开后补档",First="第一次加长",Second="第二次加长",Final="最长版最后一次投稿",Stop="本集停投",Public="已通过";
@@ -82,7 +87,8 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     // but cannot be selected to create a new upload.
     public bool FinalSubmission=>Action==Final;
     public bool CanEdit=>PendingEdit==null&&(Action==ReplacedAction?Attempt==-1&&!Passed&&Edit==null&&Aid>0&&RestartAid==Aid&&
-        (!PlatformHold(Reason)||ManualSource is {HeldState:-4} approval&&approval.Matches(this)):
+        (!PlatformHold(Reason)||ManualSource is {HeldState:-4} approval&&approval.Matches(this)||
+            Reviewed is {Accepted:null,State:-4} reviewed&&reviewed.Matches(this)):
         Action is First or Second or Repair&&!(Restricted&&
         (Replaces?.Kind==NativeTrafficEdit.Linked||Edit is {Phase:not NativeTrafficEdit.Alternate})));
     public bool Restricted=>Passed&&Action is First or Second;
@@ -101,7 +107,13 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     }
     public string Tail=>Split!=null&&Action==ReplacedAction?AutoTailSettings.DefaultName(Split.Tail):
         Action switch{First=>"审核.mp4",Second=>"新长审核.mp4",Repair or ReplacedAction=>"快速上传.mp4",_=>""};
-    public string Summary=>SeriesRound!=null&&Action==ReplacedAction&&Split!=null?
+    internal bool PendingEpisodeSplit=>Action==Stop&&Attempt==2&&!HadPublicReceipt&&Edit==null&&PendingEdit==null&&
+        SeriesRound==null&&!SeriesChoice&&Split==null&&SingleSplit==null&&BeforeRestart==null&&RestartAid==0&&
+        AutoSplit is {Automatic:true} choice&&choice.OriginalAid==Aid&&Store.ValidRevisionDigest(choice.OriginalDigest)&&
+        choice.Matches(Uid,choice.Show,choice.Subject,choice.Season,Collection,Episode)&&
+        choice.Recipe==EpisodeSplit.DefaultSeries&&Store.CorrectableEpisodeReturn(Reason);
+    public string Summary=>PendingEpisodeSplit?"待转分 P · 核对原片和编辑权限":
+        SeriesRound!=null&&Action==ReplacedAction&&Split!=null?
         $"分 P · {NativeSeriesRound.LevelName(NextAttempt)} · "+(PendingEdit!=null?"编辑待核":Output.Length>0?"成片待核":"待出片"):
         Restricted&&Replaces?.Kind==NativeTrafficEdit.Linked?"修订后仍限流 · 停止追加":
         Edit?.Label??((Restricted?"公开限流 · ":"")+(Output.Length>0&&CanEdit?"成片待核 · ":"")+Action);
@@ -152,9 +164,9 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     // can identify the held episode, never the live reason or edit rights.
     internal const string OwnerSexualHold="原稿详情触发涉色情单集停投";
     internal bool HeldSeriesSource=>Action==SexualHold&&SeriesRound!=null;
-    internal bool MayCheckLockedSource=>HeldSeriesSource&&MatchesSourceDetail(-4,Reason);
+    internal bool MayCheckLockedSource=>Action==SexualHold&&MatchesSourceDetail(-4,Reason);
     internal bool MatchesSourceDetail(int state,string reason){
-        if(!HeldSeriesSource||!NativeTrafficEdit.ReturnLabel(state,reason)||
+        if(Action!=SexualHold||!NativeTrafficEdit.ReturnLabel(state,reason)||
            !SexualReason(reason,HadPublicReceipt)||NativeTrafficEdit.RestrictedReason(reason)||
            NativeTrafficEdit.StillProcessing(reason)||new[]{"不予","不得","禁止","不可再次","不可重新",
                "不允许","请勿","需授权","需要授权","提供授权","限制发布","投稿资格"}.Any(reason.Contains))return false;
@@ -163,9 +175,10 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     // Only a matching list placeholder may stand in for the detailed
     // rejection during preparation. Editing still needs the owner's detail.
     internal bool SameHeldReturn(int state,string reason){
-        if(ManualSource is {} grant&&grant.HeldState!=state)return false;
-        var prior=ManualSource==null?this:BeforeRestart;
-        if(prior is {HeldSeriesSource:true}){
+        if(ManualSource is {} grant&&grant.HeldState!=state||
+           Reviewed is {Accepted:null} proof&&(proof.State!=state||!proof.Matches(this)))return false;
+        var prior=ManualSource==null&&!ReviewedRestart?this:BeforeRestart;
+        if(prior is {Action:SexualHold}&&(prior.HeldSeriesSource||prior.Reason==OwnerSexualHold||ReviewedRestart||state==-4)){
             if(prior.MatchesSourceDetail(state,reason))return true;
             if(prior.Reason!=OwnerSexualHold&&!prior.MatchesSourceDetail(state,prior.Reason))return false;
             return state==-2&&reason=="退回仅自见 · 稿件中发现问题。"||
@@ -183,7 +196,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     internal NativeReview Observe(int state,string reason){
         // Only a read of the exact new CID can consume this reservation.
         if(PendingEdit!=null)return this;
-        if(ManualSource!=null&&Action==ReplacedAction&&CanEdit&&SameHeldReturn(state,reason))return this;
+        if((ManualSource!=null||ReviewedRestart)&&Action==ReplacedAction&&CanEdit&&SameHeldReturn(state,reason))return this;
         NativeReview Hold(string action)=>this with{Action=action,Reason=reason,Output="",Digest="",Input=null,Edit=null};
         // An explicit restart is a local intention, not a new platform receipt.
         // If the original becomes public before a new AID exists, its original
@@ -239,7 +252,8 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         if(cycle&&(SubmissionForbidden(reason)||SubmissionForbidden(Reason)))
             return Hold("平台限制待核") with{Reason=SubmissionForbidden(reason)?reason:Reason};
         string next=Passed||cycle?Repair:Action is Stop or Final?Stop:Attempt switch{
-            0 when PreviouslyPublic||RestartAid==0&&Replaces==null||RestartAid>0&&RestartAid==Replaces?.OriginalAid=>First,
+            0 when PreviouslyPublic||RestartAid==0&&(Replaces==null||Reviewed is {Accepted:not null} active&&active.Binds(this))||
+                RestartAid>0&&RestartAid==Replaces?.OriginalAid=>First,
             1=>Second,2 or 3=>Stop,_=>"修订回执待核"};
         return this with{Action=next,Reason=reason,Output=next==Action?Output:"",Digest=next==Action?Digest:"",Input=next==Action?Input:null,
             Edit=next==Repair&&Edit?.Phase==NativeTrafficEdit.Restored?null:Edit};
@@ -325,7 +339,8 @@ public sealed partial class Store {
                 binding=link;
             }
             if(prior.HadPublicReceipt||old.Stage!="已受理")return true;
-            row=(prior.SeriesChoice||prior.ManualSource!=null)&&prior.BeforeRestart!=null?prior.BeforeRestart:prior;
+            if(prior.ReviewedRestart&&(prior.Reviewed?.Matches(prior)!=true||!prior.Reviewed.Binds(prior,old)))return null;
+            row=(prior.SeriesChoice||prior.ManualSource!=null||prior.ReviewedRestart)&&prior.BeforeRestart!=null?prior.BeforeRestart:prior;
             if(!ReceiptIdentityMatches(old,row))return null;
             if(row.HadPublicReceipt)return true;
             post=old;
@@ -333,14 +348,17 @@ public sealed partial class Store {
     }
 
     internal void ObserveReviews(long uid,CreatorDirectory directory,NativePost? confirmed=null,bool previouslyPublic=false,
-        IReadOnlySet<long>? checkedAids=null,IReadOnlyList<NativePost>? transferTargets=null,NativeCreator? reader=null){
+        IReadOnlySet<long>? checkedAids=null,IReadOnlyList<NativePost>? transferTargets=null,NativeCreator? reader=null,
+        NativeDirectoryPrefetch? transferRead=null){
         if(uid<=0||directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50)||
             directory.Captured>DateTimeOffset.UtcNow||directory.Captured<DateTimeOffset.UtcNow.AddMinutes(-40))
             throw new InvalidDataException("请刷新账号目录后再核对审核状态。");
         var videos=directory.Videos.ToDictionary(x=>x.Aid);
+        bool wakeCleanup=false;
         Atomic(()=>{
             var posts=NativePosts(uid).Where(x=>x.Aid>0).OrderBy(x=>x.Updated).ToArray();
             if(transferTargets!=null&&(confirmed!=null||checkedAids==null||!NativeRepairPlan.Complete(directory)||
+                transferRead==null||!transferRead.Recent||!transferRead.MatchesResult(directory)||
                 !checkedAids.SetEquals(transferTargets.Select(p=>p.Aid))||
                 transferTargets.Any(p=>!posts.Contains(p)||p.Stage!="已受理"||
                     !videos.TryGetValue(p.Aid,out var v)||v.Bvid!=p.Bvid||v.Title!=p.Title||v.State is not (-2 or -4))))
@@ -355,8 +373,12 @@ public sealed partial class Store {
                 // A partial refresh proves nothing about an unrelated or not-yet-visible receipt.
                 if(checkedAids!=null&&!checkedAids.Contains(p.Aid))continue;
                 var before=old.SingleOrDefault(x=>x.Aid==p.Aid);
-                if(transferTargets!=null&&before is not {Attempt:2 or 3,HadPublicReceipt:false,PendingEdit:null})
+                if(transferTargets!=null&&(before==null||transferRead!.Started<=p.Updated||
+                   !transferRead.ReturnDetails.TryGetValue(p.Aid,out var readback)||!MatchesReturnedFile(p,before,readback)))
                     throw new ArchiveRefreshRequiredException(context:"同番末次稿件已有新回执");
+                // The transfer slice has just verified this exact receipt.
+                // Its other rows still carry the original catalogue time.
+                var checkedAt=transferTargets==null?directory.Captured:transferRead!.Started;
                 var current=before??new NativeReview(uid,p.Collection,p.Episode,p.Aid,p.Bvid,p.Title,0,
                     p.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核","待回查","");
                 if(current.Bvid!=p.Bvid||current.Title!=p.Title||current.Collection!=p.Collection||current.Episode!=p.Episode)continue;
@@ -365,7 +387,7 @@ public sealed partial class Store {
                 // rejection from before that edit must not retire the new file.
                 // A focused read advances only the verified AID, never the age
                 // of the entire directory. A caller's ID list is not evidence.
-                if(p.Updated>directory.Captured&&(current.Action=="编辑已受理"||RevisionEditSequence(current)>0)&&
+                if(p.Updated>checkedAt&&(current.Action=="编辑已受理"||RevisionEditSequence(current)>0)&&
                    (checkedAids==null||reader?.Account?.Uid!=uid||
                     !reader.VerifiedSince(directory,p.Aid,p.Updated,p.Collection)))continue;
                 if(current is {Action:"编辑已受理",SeriesRound:null,Split:null,Edit:null}&&
@@ -394,7 +416,7 @@ public sealed partial class Store {
                     var previous=current;
                     current=current.Observe(v.State,v.Reason);
                     var coverage=v.State is -2 or -4?PostedParts(p):default;
-                    if(ObserveSeriesRound(p,previous,current,v,directory) is {} series)
+                    if(ObserveSeriesRound(p,previous,current,v,directory,checkedAt) is {} series)
                         current=series;
                     else if(coverage.Count>1&&current.Action!=NativeReview.SexualHold)
                         current=current with{Action="多集稿退回待核",Output="",Digest="",Input=null};
@@ -413,7 +435,7 @@ public sealed partial class Store {
                         current=current with{Action=NativeReview.Stop,Output="",Digest="",Input=null};
                     else if(!current.Passed&&current.Action is NativeReview.First or NativeReview.Second or NativeReview.Stop or NativeReview.ReplacedAction or NativeReview.Repair&&
                        (before?.Action!=NativeReview.Stop||current.StartsBaseRound)){
-                        bool preservedPublic=current is {SeriesChoice:true,Action:NativeReview.ReplacedAction,
+                        bool preservedPublic=(current.SeriesChoice||current.ReviewedRestart)&&current is {Action:NativeReview.ReplacedAction,
                             BeforeRestart.HadPublicReceipt:true}&&ReceiptIdentityMatches(p,current)&&
                             p.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核";
                         if(p.Stage!="已受理"&&!preservedPublic||directory.Videos.Count(x=>x.Bvid==p.Bvid)!=1||
@@ -438,14 +460,24 @@ public sealed partial class Store {
                 }
                 else if(current.FinalSubmission||current.Action==NativeReview.ReplacedAction&&!current.RestoredRemoval)
                     current=current with{Action="末次投稿待核",Output="",Digest="",Input=null};
+                if(v!=null&&v.Aid==p.Aid&&v.Bvid==p.Bvid&&v.Title==p.Title&&ExplicitCopyrightReturn(v.State,v.Reason)){
+                    SaveCopyrightReturn(p,current,directory,v,checkedAt);
+                    // Keep the exact restriction even if the next list only
+                    // reports a generic failed review or a missing article.
+                    if(current.Action!=NativeReview.SexualHold&&current.PendingEdit==null&&
+                        !NativeReview.RightsComplaint(v.Reason)&&!NativeReview.SubmissionForbidden(current.Reason))
+                        current=current with{Reason=NativeReview.OriginalCopyrightRestriction};
+                }
+                current=WithEpisodeSplitFallback(p,before,current,directory,checkedAt);
                 if(current!=before)WriteReview(current);
-                if(!current.HadPublicReceipt&&current.Action==NativeReview.Stop&&current.Attempt>=2&&
+                if(!current.HadPublicReceipt&&current.Action==NativeReview.Stop&&current is {Attempt:3,SeriesRound.Level:3}&&
                     (before?.Action!=NativeReview.Stop||checkedAids==null||transferTargets!=null))changed.Add(p.Collection);
             }
-            foreach(var season in changed)TryHoldSeries(uid,season,posts);
+            foreach(var season in changed)wakeCleanup|=TryHoldSeries(uid,season,posts,directory,transferTargets==null?null:transferRead);
             if(checkedAids==null&&confirmed==null)ReconcilePublicSeriesHolds(uid,posts,directory);
             return true;
         });
+        if(wakeCleanup&&RuntimePaths.TestDirectory==null)WakeTrackingCleanup();
     }
     internal IntakeJob? ReviewSource(NativeReview row){
         if(!row.CanEdit||row.Output.Length!=0||!NativeReviews(row.Uid).Contains(row))return null;
@@ -454,7 +486,7 @@ public sealed partial class Store {
         if(current==null||current.Bvid!=row.Bvid||!Same(current))return null;
         var owners=Shows().Where(s=>s.Season==row.Collection.ToString()).ToArray();
         if(owners is not [{Tracking:true,Download:true,Upload:true} owner]||MigrationExcluded(owner.Id)||IsShowRemoved(owner.Id)||
-           Pauses().Any(p=>p.Paused&&(p.Scope=="upload"||p.Scope=="show"&&p.Key==owner.Id)))return null;
+           Pauses().Any(p=>p.Paused&&(p.Scope=="preparation"||p.Scope=="show"&&p.Key==owner.Id)))return null;
         var jobs=Intakes().Where(j=>j.Show==owner.Id&&j.Episode==row.Episode).ToArray();
         if(jobs is not [{State:"ready",Bind:false,Error:""} job]||IsReviewBlocked(owner.Id,job.Season,row.Episode))return null;
         var digest=DeskClipIdentity(job.Show,job.Season,job.Episode,job.Id,true).Hash;
@@ -497,7 +529,10 @@ public sealed partial class Store {
             post.Episode!=current.Episode||prior.Uid!=current.Uid||prior.Aid!=current.Aid||
             prior.Collection!=current.Collection||prior.Episode!=current.Episode||prior.Title!=current.Title||
             prior.Bvid!=current.Bvid||prior.Attempt!=current.Attempt||prior.Action!=current.Action||
-            prior.RestartAid!=current.RestartAid||prior.Split!=current.Split||prior.Passed!=current.Passed)
+            prior.RestartAid!=current.RestartAid||prior.Split!=current.Split||prior.Passed!=current.Passed||
+            prior.Reviewed!=current.Reviewed||current.Reviewed is {} reviewed&&
+            (!reviewed.Binds(current,post)||file.Source!=reviewed.File||sourceDigest!=reviewed.Hash||
+             current.ReviewedRestart&&ReviewedRestartScope(current,true)!=true))
             throw new InvalidDataException("回执或审核状态已变化，未关联新成片。");
         var observedCaption=ProgrammeAdGuard.ScreenCaption(sourceDigest);
         if(ProgrammeAdGuard.NoSubtitles(caption)||ProgrammeAdGuard.NoSubtitles(observedCaption))
@@ -659,7 +694,12 @@ public sealed partial class Store {
                   archived.TryGetValue(parent.Aid,out var receipt)&&receipt.Bvid==parent.Bvid&&
                   receipt.Title==parent.Title&&receipt.Collection==season&&receipt.Episode==parent.Episode&&
                   !members.Contains(parent.Aid)&&!NativeReview.SubmissionForbidden(parent.Reason)&&
-                  !NativeReview.SexualReason(parent.Reason,parent.HadPublicReceipt)&&
+                  (!NativeReview.SexualReason(parent.Reason,parent.HadPublicReceipt)||
+                   link.EditUnavailable&&parent.Reviewed is {Accepted:null} source&&source.Matches(parent)&&
+                   source.Binds(parent,receipt)&&source.Show==link.ShowId&&source.Subject==link.Subject&&
+                   source.Season==link.Season&&child.Reviewed is {Accepted:not null} replacement&&
+                   replacement.Binds(child)&&(replacement with{Accepted=null})==source&&
+                   directory.Videos.Any(v=>v.Aid==parent.Aid&&v.State==source.State&&v.Reason==parent.Reason))&&
                   directory.Videos.Count(v=>v.Aid==parent.Aid||v.Bvid==parent.Bvid)==1&&
                   predecessors.Add(parent.Aid))child=parent;
         }
@@ -673,7 +713,8 @@ public sealed partial class Store {
                 prior.Bvid==v.Bvid&&prior.Title==v.Title&&prior.Reason==v.Reason)return false;
             return !(v.State==-2&&!members.Contains(v.Aid)&&previous.TryGetValue(v.Aid,out var r)&&
                 r.Bvid==v.Bvid&&r.Title==v.Title&&!NativeReview.SubmissionForbidden(v.Reason)&&(target==null||r.Episode==target.Episode)&&
-                (r.Action==NativeReview.ReplacedAction?r.Reason==v.Reason:NativeReview.NormalReturn(v.Reason,r.HadPublicReceipt)));
+                (r.Action==NativeReview.ReplacedAction?r.Reason==v.Reason&&(!r.ReviewedRestart||predecessors.Contains(v.Aid)):
+                    NativeReview.NormalReturn(v.Reason,r.HadPublicReceipt)));
         }).ToArray();
         var groups=omit==0?directory.Seasons:directory.Seasons.Select(g=>
             g.Id==season&&g.Members.Contains(omit)?g with{Members=g.Members.Where(a=>a!=omit).ToArray(),Count=g.Count-1}:g).ToArray();

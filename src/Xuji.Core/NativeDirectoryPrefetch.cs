@@ -20,7 +20,8 @@ internal sealed class NativeDirectoryPrefetch(
     object owner,NativeIdentity account,CreatorDirectory expected,CreatorDirectory baseline,CreatorDirectory result,
     DateTimeOffset started,CancellationToken operation,Dictionary<long,(NativeDetail Detail,long Collection,long Page)> patches,
     Dictionary<long,NativeMembers> groups,List<long> pending,string issue,
-    Dictionary<long,NativeArchiveReadback>? traffic=null,Dictionary<long,PendingReadReason>? reasons=null){
+    Dictionary<long,NativeArchiveReadback>? traffic=null,Dictionary<long,PendingReadReason>? reasons=null,
+    Dictionary<long,NativeArchiveReadback>? returns=null){
     int consumed;
     internal static CreatorDirectory Copy(CreatorDirectory source)=>source with{
         Videos=[..source.Videos],
@@ -54,6 +55,10 @@ internal sealed class NativeDirectoryPrefetch(
     internal IReadOnlyDictionary<long,(NativeDetail Detail,long Collection,long Page)> Patches{get;}=patches.AsReadOnly();
     internal IReadOnlyDictionary<long,NativeArchiveReadback> TrafficDetails{get;}=
         (issue.Length==0&&traffic!=null?new Dictionary<long,NativeArchiveReadback>(traffic):new()).AsReadOnly();
+    // Only checked owner returns can drive a local render during another
+    // upload. Keep the exact CID sequence, not the raw response or a cookie.
+    internal IReadOnlyDictionary<long,NativeArchiveReadback> ReturnDetails{get;}=
+        (issue.Length==0&&returns!=null?new Dictionary<long,NativeArchiveReadback>(returns):new()).AsReadOnly();
     internal IReadOnlyDictionary<long,NativeMembers> Groups=>groups.ToDictionary(p=>p.Key,
         p=>NativeMemberTitles.CopyForPrefetch(p.Value)).AsReadOnly();
     internal bool CheckedGroup(long id)=>groups.ContainsKey(id);
@@ -233,13 +238,14 @@ public sealed partial class NativeCreator {
         var omittedParts=new HashSet<long>();
         var targetGroups=focus.Concat(posts.Where(p=>traffic.Contains(p.Aid)).Select(p=>p.Collection)).Distinct().Order().ToArray();
         var trafficDetails=new Dictionary<long,NativeArchiveReadback>();
+        var returned=new Dictionary<long,NativeArchiveReadback>();
         var patches=new Dictionary<long,(NativeDetail Detail,long Collection,long Page)>();
         var groups=new Dictionary<long,NativeMembers>();
         var pending=new List<long>();
         var reasons=new Dictionary<long,PendingReadReason>();
         void Defer(long aid,PendingReadReason reason){pending.Add(aid);reasons[aid]=reason;}
         NativeDirectoryPrefetch Finish(string issue,CreatorDirectory? result=null)=>
-            new(prefetchOwner,user,expected,baseline,result??baseline,started,ct,patches,groups,pending,issue,trafficDetails,reasons);
+            new(prefetchOwner,user,expected,baseline,result??baseline,started,ct,patches,groups,pending,issue,trafficDetails,reasons,returned);
         bool Current(){
             ct.ThrowIfCancellationRequested();
             if(!ReferenceEquals(Account,user))throw Expired();
@@ -385,6 +391,8 @@ public sealed partial class NativeCreator {
                 var prior=reason.Split(" · ",2);
                 status=prior[0];explanation=prior.Length>1?prior[1]:"";
             }
+            if(!focused&&row.State is -2 or -4&&row.OwnerConfirmed&&!row.ReviewPending&&
+                ArchiveReason(row.Status,row.Explanation)==reason)returned.Add(row.Aid,row);
             videos[row.Aid]=new(row.Aid,row.Bvid,row.Title,row.State,reason);
             var detail=new NativeDetail(row.Aid,row.Bvid,row.Title,row.State,status,explanation,row.Category,
                 S(arc,"typename") is {Length:>0} label?label:S(arc,"tname"),row.Copyright,row.Duration,N(arc,"ctime"),

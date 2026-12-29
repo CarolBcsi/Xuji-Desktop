@@ -10,11 +10,13 @@ namespace Xuji.Core;
 internal sealed partial class NativeAutoSlot {
     internal bool CoversMosaic(Store db,long user,PostingHold item){
         if(!Continuous||!Active(db,user,DateTimeOffset.UtcNow)||Volatile.Read(ref scopeInvalidated)!=0||
-           !item.RequiresManualCheck||!item.SeriesEnabled||item.CheckBlock!=""||item.Policy==null||
-           item.Review is not {SeriesRound:{} round,PendingEdit:null} review||review.Uid!=user||
+           !item.RequiresManualCheck||!item.SeriesEnabled||item.CheckBlock!=""||
+           item.Review is not {PendingEdit:null} review||review.Uid!=user||
+           item.Receipt is not {} receipt||receipt.Uid!=user||receipt.Aid!=review.Aid||
            !TryOwner(item.ShowId,out var bound)||bound.Subject!=item.Subject||
            bound.Collection!=item.Collection.ToString(CultureInfo.InvariantCulture)||
-           round.Show!=item.ShowId||round.Subject!=item.Subject||IsClaiming(item.Collection,item.Episode)||
+           review.SeriesRound is {} round&&(round.Show!=item.ShowId||round.Subject!=item.Subject)||
+           IsClaiming(item.Collection,item.Episode)||db.FinalSeriesBlocked(user,item.ShowId,item.Subject,item.Collection)||
            db.ActiveSeriesSplit(user,item.ShowId,item.Subject,item.Collection)!=item.Policy)return false;
         return !db.Pauses().Any(p=>p.Paused&&(p.Scope is "upload" or "preparation"||p.Scope=="show"&&p.Key==item.ShowId));
     }
@@ -30,21 +32,29 @@ public sealed partial class Store {
         if(!EnvironmentCheck.Pair(encoder))throw new InvalidDataException("请检查视频工具目录。");
         return (anchor.File,encoder);
     }
-    // Only an existing series grant can accept the operator's reviewed copy
-    // during full flow. Never widen its scope or send to the platform here.
-    internal async Task ResumeMosaicInFlow(long uid,PostingHold item,CreatorDirectory directory,
-        NativeAutoSlot grant,AnimeMosaicResult copy,Action<string> saved,Action current,CancellationToken token){
+    // A local approval never starts a workflow or sends a platform request.
+    internal Task ResumeMosaicInFlow(long uid,PostingHold item,CreatorDirectory directory,
+        NativeAutoSlot grant,AnimeMosaicResult copy,Action<string> saved,Action current,CancellationToken token)=>
+        ApplyReviewedMosaicAsync(uid,item,directory,grant,copy,MosaicPlan(uid,item,directory),saved,current,token);
+
+    internal async Task ApplyReviewedMosaicAsync(long uid,PostingHold item,CreatorDirectory directory,
+        NativeAutoSlot? grant,AnimeMosaicResult copy,MosaicPostingPlan expected,Action<string> saved,
+        Action current,CancellationToken token){
         void Check(){
             token.ThrowIfCancellationRequested();
             current();
             var now=DateTimeOffset.UtcNow;
             if(directory.Captured>now||now-directory.Captured>TimeSpan.FromMinutes(40)||
-               !grant.CoversMosaic(this,uid,item))
-                throw new InvalidDataException("请重新核对目录、授权和分 P 任务。");
+               grant!=null&&!grant.CoversMosaic(this,uid,item)||MosaicPlan(uid,item,directory)!=expected)
+                throw new InvalidDataException("目录、授权或本集投稿方式已变化，请重新审阅。");
         }
         Check();
         var media=MosaicInput(uid,item,directory,token);
         if(media.File!=copy.Source)throw new InvalidDataException("单集原片位置已变化。");
+        var anchor=ResolveChangedSource(item.Review!,false,token,out var earlier);
+        if(anchor.File!=copy.Source||earlier.Contains(copy.ResultHash)||
+           item.Review?.Reviewed is {} prior&&!string.Equals(copy.SourceHash,prior.Hash,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("当前审阅版本与本集原片不一致，不能换回旧原片。");
         void CheckFile(){
             Check();
             if(MosaicInput(uid,item,directory,token)!=media)
@@ -58,7 +68,12 @@ public sealed partial class Store {
         CheckFile();
         var proof=await InspectPostingHoldAsync(uid,item,directory,token).ConfigureAwait(false);
         if(!proof.Changed)throw new InvalidDataException("原片未变化。");
-        await ResumeVerifiedHoldAsync(uid,item,directory,token,item.Review!.SeriesRound!.Base,proof.Version,Check)
+        var reviewed=new ReviewedSource(item.Receipt!,item.ShowId,item.Subject,expected.Season,
+            expected.State,item.Review!.Reason,copy.Source,copy.SourceHash,copy.ResultHash,backup,
+            proof.Version,expected.Cids,expected.Selection?.Token,expected.Recipe){
+                Earlier=string.Join(",",earlier.Order(StringComparer.OrdinalIgnoreCase)),
+                GenerationLog=item.Review.Reviewed?.AppendGeneration()??""};
+        await ResumeVerifiedHoldAsync(uid,item,directory,token,expected.Recipe,proof.Version,Check,reviewed)
             .ConfigureAwait(false);
     }
     internal static void CheckMosaicFile(FileStream stream){
@@ -117,9 +132,15 @@ internal static class AnimeMosaic {
         if(!item.RequiresManualCheck||item.Review is not {} review||item.Receipt is not {} receipt||
            review.Uid!=receipt.Uid||item.Aid!=review.Aid||item.Aid!=receipt.Aid)
             throw new InvalidDataException("缺少对应的单集停投记录。");
-        var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
-            Version=1,review.Uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,
-            review.Bvid,review.Reason,receipt.Sha256,review.SeriesRound?.Cids})));
+        // Preserve verified v1 series previews. Ordinary previews previously
+        // had no source-bound index; do not adopt such files retroactively.
+        var identity=review.SeriesRound!=null&&review.Reviewed==null?
+            JsonSerializer.SerializeToUtf8Bytes(new{
+                Version=1,review.Uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,
+                review.Bvid,review.Reason,receipt.Sha256,review.SeriesRound.Cids}):
+            JsonSerializer.SerializeToUtf8Bytes(new{
+                Version=2,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,receipt,review});
+        var key=Convert.ToHexString(SHA256.HashData(identity));
         var cache=Path.Combine(Root,"记录",key+".json");
         MediaEngine.RejectLinks(cache);
         return cache;
@@ -132,7 +153,12 @@ internal static class AnimeMosaic {
         if(!File.Exists(index)||new FileInfo(index).Length is <=0 or >=16384)return null;
         var copy=JsonSerializer.Deserialize<AnimeMosaicResult>(File.ReadAllBytes(index));
         if(copy is not {Regions:>0,File.Length:>0,SourceHash.Length:64,ResultHash.Length:64,Summary:not null}||
-           copy.Source!=item.Review?.SeriesRound?.Source||!PreviewPath(copy.File))return null;
+           !Store.ValidRevisionDigest(copy.SourceHash)||!Store.ValidRevisionDigest(copy.ResultHash)||
+           string.IsNullOrWhiteSpace(copy.Source)||!Path.IsPathFullyQualified(copy.Source)||
+           copy.SourceHash.Equals(copy.ResultHash,StringComparison.OrdinalIgnoreCase)||
+           item.Review?.SeriesRound is {} round&&copy.Source!=round.Source||
+           item.Review?.Reviewed is {} approved&&(copy.Source!=approved.File||copy.SourceHash!=approved.Hash)||
+           !PreviewPath(copy.File))return null;
         MediaEngine.RejectLinks(copy.File);
         return File.Exists(copy.File)?copy:null;
     }

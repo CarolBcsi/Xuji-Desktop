@@ -42,8 +42,12 @@ static partial class Program {
             Check(grant.PriorityTurn.Active&&!grant.PriorityTurn.Allows(normal),"最后一集在传输时优先仍有效");
             Set(grant,"parallelSeries",null);
             grant.PriorityTurn=UploadPriorityTurn.For(order,[normal],grant.CurrentPriorityClaims());
+            Check(grant.PriorityTurn.Active&&!grant.PriorityTurn.Allows(normal),
+                "整部优先没有逐集完成证据时，传输结束不能释放普通排片");
+            PriorityPreparationChecks(grant,normal,request,another,pick);
+            grant.PriorityTurn=UploadPriorityTurn.For(new([focus with{ReadyOnly=true}]),[normal],grant.CurrentPriorityClaims());
             Check(!grant.PriorityTurn.Active&&grant.PriorityTurn.Allows(normal)&&
-                !CreatorWorkspace.UseSecondSeriesLane(grant,second,staged),"本轮可投的优先任务耗尽后接回普通排片");
+                !CreatorWorkspace.UseSecondSeriesLane(grant,second,staged),"显式仅优先可投时，本轮耗尽后接回普通排片");
             var single=order.Change("73",11,focus with{Episode=11});
             grant.PriorityTurn=UploadPriorityTurn.For(single,candidates,[]);
             Check(single.Rank(second)<single.Rank(first)&&AutoQueuePanel.ForegroundPick(ready,pick,grant).Next==second,
@@ -60,6 +64,8 @@ static partial class Program {
             PriorityFailureChecks(normal,local,extension);
             PrioritySortingChecks(normal);
             PriorityLinkedChecks(normal);
+            SeriesPriorityProofChecks(normal);
+            PausedPreparationChecks();
         }finally{
             Set(grant,"parallelSeries",null);
             grant.PriorityTurn=previous;
@@ -197,11 +203,13 @@ static partial class Program {
             permit.DeferPriorityPreparation(extension,issue,now)&&
             !permit.DeferPriorityPreparation(extension,issue,now.AddSeconds(20)),
             "仅暂缓实际失败的优先出片任务，重复回调不延长等待");
-        Check(!Turn().Active&&plan.Next(PriorityMode.Normal,true,permit)==local&&
+        Check(Turn().Active&&!Turn().Allows(normal)&&plan.Next(PriorityMode.Normal,true,permit)==local&&
             permit.LocalInputReady(extension,now)&&permit.EpisodeReady("72",extension.Raw.Episode,now)&&
             permit.PriorityPreparationReady(extension,now.AddMinutes(2))&&
             permit.PriorityPreparationReady(extension with{Raw=extension.Raw with{Bytes=extension.Raw.Bytes+1}},now),
-            "片尾失效时其他上传能接续，不记为原片异常，到期或替换素材即复核");
+            "片尾失效时其他准备能接续，整部仍保留优先，不记为原片异常，到期或替换素材即复核");
+        Check(!panel.BuildTurn(permit,new([order.Targets[0] with{ReadyOnly=true}]),[normal],plan,[]).Active,
+            "仅优先可投时，片尾待处理不阻塞普通稿");
         var review=new NativeReview(99,72,12,123,"BV0000000123","测试",0,true,NativeReview.Repair,"退回");
         Check(CreatorWorkspace.PreferLocalRender(order,PriorityMode.Normal,local with{Kind="新增"},review,false)==false&&
             CreatorWorkspace.PreferLocalRender(order,PriorityMode.Repairs,extension,review with{Collection=71},false)&&
@@ -226,7 +234,7 @@ static partial class Program {
             db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
             db.StartDrill();
             var grant=NativeAutoSlot.Arm(db,uid,null,true,DateTimeOffset.UtcNow,true);
-            var target=new UploadPriorityOrder([new("72",0,"linked",502)]);
+            var target=new UploadPriorityOrder([new("72",2,"linked",502)]);
             grant.PriorityTurn=new(target,int.MaxValue);
             var video=new DirectoryVideo(aid,"BV0000000033",title,0,"稿件流量受影响 · 稿件中发现问题。");
             var post=new NativePost(uid,72,2,title,new string('A',64),0,"","传输中",DateTimeOffset.UtcNow);
@@ -270,7 +278,7 @@ static partial class Program {
             grant.HoldEpisode("72",2,DateTimeOffset.UtcNow.AddMinutes(2));
             Check(Plan(current).Length==0&&!panel.BuildTurn(grant,target,[normal],null,candidates).Active&&
                 db.NativePosts(uid).Single().Aid==aid,"单集冷却即使遇到上一次排片也应让位，原稿回执不变");
-            PriorityPreuploadChecks(db,grant,panel,target,current,normal);
+            PriorityPreuploadChecks(db,grant,panel,new([new("72",0,"linked",502)]),current,normal);
             grant.Cancel();
         }finally{RuntimePaths.TestDirectory=prior;}
     }
@@ -327,11 +335,13 @@ static partial class Program {
             !Select(new([order.Targets[0] with{Episode=5}]),current).Active,
             "撤销优先立即让位，提交待核或缺少这次 406 证据不能占住普通稿");
         var duplicate=current with{Videos=[..current.Videos,new(34,"BV0000000034",held.Title,-2,"退回")]};
-        Check(!Select(order,duplicate).Active&&!Select(order,current with{Pages=2}).Active&&
-            !Select(order,current with{Seasons=[current.Seasons.Single() with{Title="别的作品"}]}).Active,
-            "线上出现同集、目录不完整和合集错绑均不保留 406 等待位置");
+        bool ProtectedWithoutRefusal(CreatorDirectory view)=>!Select(order,view).Allows(normal)&&panel.PriorityRecheckAt==null&&
+            !Select(single,view).Active&&panel.PriorityRecheckAt==null;
+        Check(ProtectedWithoutRefusal(duplicate)&&ProtectedWithoutRefusal(current with{Pages=2})&&
+            ProtectedWithoutRefusal(current with{Seasons=[current.Seasons.Single() with{Title="别的作品"}]}),
+            "线上出现同集、缺页和合集错绑均不保留 406 等待，整部优先仍独立等待完整核对，单集优先不扩权");
         Set(panel,"manualSnapshot",new ManualUploadQueueEntry[]{new("72",3,true,0)});
-        Check(!Select(order,current).Active&&panel.PriorityRecheckAt==null,"人工移出的 406 稿不能阻塞普通队列");
+        Check(ProtectedWithoutRefusal(current),"人工移出的 406 稿不占等待位，整部其他待核项仍受保护");
         Set(panel,"manualSnapshot",Array.Empty<ManualUploadQueueEntry>());
         Check(Select(order,current).Active,"恢复后按原稿件身份重新核对等待");
         var item=unbound with{Index=5,Episode=5,Title=interrupted.Title,File="5.mp4"};
@@ -353,7 +363,7 @@ static partial class Program {
         var expiry=now.AddMinutes(5);
         var pending=grant.InterruptedTransfers(99,expiry.AddTicks(-1)).Single();
         var cleared=pending with{Cleared=now.AddSeconds(1)};
-        var behind=UploadPriorityTurn.For(order,[normal],[]);
+        var behind=UploadPriorityTurn.For(new([order.Targets[0] with{ReadyOnly=true}]),[normal],[]);
         Check(!AutoQueuePanel.RetryCrossedDuringPick([cleared],behind,[],expiry.AddTicks(-1))&&
             AutoQueuePanel.RetryCrossedDuringPick([cleared],behind,[],expiry)&&
             AutoQueuePanel.RetryCrossedDuringPick([cleared],new(fifth,int.MaxValue),[],expiry.AddSeconds(1))&&
@@ -366,8 +376,8 @@ static partial class Program {
             !AutoQueuePanel.RetryCrossedDuringPick([cleared],new(single,int.MaxValue),[],expiry),
             "未核销、撤销优先、人工移出、同级已就绪或只优先别集均不触发重排");
         db.SetPermission("linked","upload",false);
-        Check(!Select(order,current).Active&&panel.PriorityRecheckAt==null&&panel.PriorityLocalRetryAt==null&&
+        Check(!Select(order,current).Allows(normal)&&panel.PriorityRecheckAt==null&&panel.PriorityLocalRetryAt==null&&
             db.NativePosts(99).SequenceEqual(posts),
-            "用户关闭投稿之后旧许可不再保留 406 优先，也不触碰待核回执");
+            "用户关闭投稿之后旧许可不再保留 406 等待，不碰待核回执，不视为整部已完成");
     }
 }

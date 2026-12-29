@@ -136,7 +136,7 @@ public sealed partial class CreatorWorkspace {
         panel.Children.Add(singleOptions);
         automate.Click+=async(_,_)=>{
             if(slot!=null){CancelAutomation();return;}
-            if(closed||running!=null||client?.Account==null||client.Directory==null||
+            if(closed||running!=null||ManualTransferBlock!=null||client?.Account==null||client.Directory==null||
                 rights.SelectedIndex!=0||CreatorProfile.Paused)return;
             try{
                 using var db=new Store(RuntimePaths.Database);
@@ -189,7 +189,7 @@ public sealed partial class CreatorWorkspace {
             automaticHint.Text;
         var automateContent=enabled&&!live?"取消本次自动投稿":"确认名单内自制作品发布权，自动投稿 1 条";
         if(!String.Equals(automate.Content as string,automateContent,StringComparison.Ordinal))automate.Content=automateContent;
-        var automateEnabled=!closed&&!live&&!waitingForFlow&&(enabled||running==null&&!controlling&&client?.Account!=null&&
+        var automateEnabled=!closed&&!live&&!waitingForFlow&&ManualTransferBlock==null&&(enabled||running==null&&!controlling&&client?.Account!=null&&
             client.Directory!=null&&rights.SelectedIndex==0&&!CreatorProfile.Paused);
         if(automate.IsEnabled!=automateEnabled)automate.IsEnabled=automateEnabled;
         var freshOnlyEnabled=!enabled&&running==null&&!controlling&&!waitingForFlow;
@@ -523,6 +523,8 @@ public sealed partial class CreatorWorkspace {
                 if(queue.RankingFailed){Disarm("held","排片失败，请核对原因。");return;}
                 if(permit.Continuous){
                     if(queue.ReadySeries is {} ready)TryStartParallelSeries(permit,account,ready);
+                    if(queue.Current is {} proposed&&WaitForTransferSlot(queue.IsMultipartCandidate(proposed),
+                        queue.ReadMultipartMode(db,account.Uid)))return;
                     // A second prepared episode can use the foreground transfer while
                     // the first owns the split lane. Commits remain serialized.
                     if(queue.Current is {} chosen&&queue.SeriesRequest(chosen)!=null&&
@@ -557,6 +559,10 @@ public sealed partial class CreatorWorkspace {
                     }
                     if(PriorityRecheck is {} recheck){
                         status.Text=automaticHint.Text=flowHint.Text=PriorityRecheckLabel(recheck,DateTimeOffset.UtcNow);
+                        return;
+                    }
+                    if(permit.Continuous&&queue.WholePriorityWait is {Length:>0} wait){
+                        status.Text=automaticHint.Text=flowHint.Text=wait;
                         return;
                     }
                     automaticHint.Text=$"正在等待可投成片 · {ScopeLabel(permit)} · 已受理 {permit.Accepted} 条 · 每 2 分钟核对本机队列。";
@@ -618,9 +624,22 @@ public sealed partial class CreatorWorkspace {
                         }
                     }
                 }
-                if(permit.Continuous&&!permit.PriorityTurn.Allows(item)){
+                if(permit.Continuous&&!permit.AllowsNewUpload(account.Uid,client.Directory,item)){
                     Handoff("优先顺序已变化，正在核对本轮下一集。");
                     return;
+                }
+                if(permit.Continuous){
+                    // A render, a 406 or a user change can arrive during
+                    // batch verification. Check again before taking the row.
+                    bool multipart=preparedParts!=null||queue.IsMultipartCandidate(item)||
+                        item.Fresh!=null&&db.SeriesSplitFor(account.Uid,item)!=null;
+                    bool exclusive=queue.ReadMultipartMode(db,account.Uid);
+                    if(WaitForTransferSlot(multipart,exclusive)){
+                        if(preparedParts!=null&&permit.PreparedSeries.Offer(preparedParts))preparedParts=null;
+                        return;
+                    }
+                    foregroundMultipart=multipart;
+                    foregroundExclusive=multipart&&exclusive;
                 }
                 queue.SetClaimedItem(item);
                 claimed=item;
@@ -746,6 +765,9 @@ public sealed partial class CreatorWorkspace {
             Disarm("transferring","已领取唯一名额，核验、传输和提交期间不会再次领取。");
             await Upload(ct);
             autoState="accepted";automaticHint.Text="平台已受理，自动额度已用完。后续状态请看「回执与核序」。";
+        }catch(PrioritySelectionChangedException)when(!ct.IsCancellationRequested&&slot==permit&&permit.Continuous&&
+            client?.Account==account){
+            Handoff("整部优先已变化，先核对本轮目录和待处理集。");
         }catch(SeriesPostingStopped stop)when(!ct.IsCancellationRequested&&slot==permit&&permit.Continuous&&
             claimed!=null&&client?.Account==account&&account.Uid==stop.Uid){
             using var stopped=new Store(RuntimePaths.Database);
@@ -792,6 +814,7 @@ public sealed partial class CreatorWorkspace {
         }finally{
             preparedParts?.Dispose();
             if(claimed!=null)queue.ReleaseClaimedItem(claimed);
+            foregroundExclusive=foregroundMultipart=false;
         }
     }
 

@@ -22,12 +22,14 @@ public sealed partial class AutoQueuePanel {
         priorityRechecks=db.PriorityPreuploadRechecks(uid,directory,permit,order);
     }
     internal const string PriorityWaitStage="等待优先项目";
-    internal static string PriorityWaitReason(DateTimeOffset? recheck,DateTimeOffset? localRetry=null)=>
+    internal static string PriorityWaitReason(DateTimeOffset? recheck,DateTimeOffset? localRetry=null,UploadPriorityTurn? turn=null)=>
         localRetry is {} retry&&(recheck==null||retry<recheck)?
         $"优先稿件传输中断，尚未提交。{retry.ToLocalTime():MM-dd HH:mm:ss} 后重新排片，仍需核实本次回执。":
         recheck is {} due?
         $"优先稿申请上传地址时收到 HTTP 406，尚未提交。{due.ToLocalTime():MM-dd HH:mm:ss} 后先核对完整目录，同集无冲突再排片。":
-        "优先项目正在准备或传输，完成后继续原排片。";
+        turn!=null&&turn.First>=0&&turn.First<turn.Order.Targets.Count&&turn.Order.Targets[turn.First] is {WholeSeries:true} target?
+            "整部优先 · "+(turn.Order.Report(target.Collection)?.Summary??"等待核对已播集和合集。")+" 详见「管理优先」。":
+            "优先项目正在准备或传输，完成后继续原排片。";
     // This is a reversible projection. Keep the saved order and the actual
     // authorization untouched while omitting currently unavailable positions.
     internal static CreatorQueueWorkflowItem ProjectPriorityWait(CreatorQueueWorkflowItem item,UploadPriorityTurn turn,
@@ -35,18 +37,22 @@ public sealed partial class AutoQueuePanel {
         if(item is not {Active:false,State:CreatorQueueWorkflowStates.Ready,ExecutionSequence:>0,RemovedSequence:null}||
            turn.Allows(item.Collection,item.Episode))return item;
         return item with{ExecutionSequence=null,Stage=PriorityWaitStage,
-            BlockingReason="已保留上传顺序。"+PriorityWaitReason(recheck,localRetry),ControlKey=null,Enabled=false};
+            BlockingReason="已保留上传顺序。"+PriorityWaitReason(recheck,localRetry,turn),ControlKey=null,Enabled=false};
     }
     UploadPriorityOrder uploadOrder=UploadPriorityOrder.Empty;
     internal event Action? PriorityTargetsChanged;
     string PriorityName(UploadPriorityTarget target)=>DisplayShow(target.Collection,target.Collection);
     string PriorityLabel(UploadPriorityTarget target)=>PriorityName(target)+
-        (target.Episode==0?" · 整部":" · 第 "+target.Episode+" 集");
+        (target.Episode==0?target.ReadyOnly?" · 仅优先可投":" · 整部":" · 第 "+target.Episode+" 集");
+    internal string WholePriorityWait => Scope?.PriorityTurn is {Active:true} turn&&
+        turn.First>=0&&turn.First<turn.Order.Targets.Count&&turn.Order.Targets[turn.First] is {WholeSeries:true} target?
+        PriorityName(target)+" · "+PriorityWaitReason(null,null,turn):"";
     internal string PrioritySummary=>!uploadOrder.Any?"":PriorityLabel(uploadOrder.Targets[0])+
         (uploadOrder.Targets.Count>1?$" 等 {uploadOrder.Targets.Count} 项":"");
     internal bool IsPriorityUpload(string collection,int episode)=>uploadOrder.Contains(collection,episode);
     internal object UploadPriorityTargets()=>new{
-        targets=uploadOrder.Targets.Select(t=>new{collection=t.Collection,episode=t.Episode,name=PriorityName(t)}).ToArray(),
+        targets=uploadOrder.Targets.Select(t=>new{collection=t.Collection,episode=t.Episode,name=PriorityName(t),
+            readyOnly=t.ReadyOnly,review=t.WholeSeries?uploadOrder.Report(t.Collection)?.Detail??"整部待核":""}).ToArray(),
         summary=PrioritySummary
     };
     string PriorityReason(CreatorQueueItem item,string previous){
@@ -55,7 +61,19 @@ public sealed partial class AutoQueuePanel {
         string prefix=uploadOrder.Targets[rank].Episode==0?"整部优先":"单集优先";
         return $"{prefix} {rank+1} · {previous}";
     }
-    internal async Task<CreatorQueueControlResult> PrioritizeUploadAsync(string collection,int episode,bool clear){
+    void ReviewUploadPriorities(Store db,UploadPriorityOrder order){
+        // Revoke a stale completion result *before* refreshing. If evidence
+        // becomes unreadable, later uploads must wait for the next good read.
+        uploadOrder=order.HasWhole?new(order.Targets):order;
+        if(Scope is {Continuous:true} grant)grant.PriorityTurn=UploadPriorityTurn.For(uploadOrder,[],grant.CurrentPriorityClaims());
+        if(!order.HasWhole)return;
+        try{uploadOrder=db.CheckSeriesPriorities(uid,uploadOrder,directory,manualSnapshot??[],NativePlan);}
+        catch(Exception error)when(error is IOException or InvalidDataException or System.Text.Json.JsonException or
+            Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException){/* A missing proof remains closed. */}
+    }
+    internal Task<CreatorQueueControlResult> PrioritizeUploadAsync(string collection,int episode,bool clear)=>
+        SaveUploadOrder(collection,episode,clear,null);
+    async Task<CreatorQueueControlResult> SaveUploadOrder(string collection,int episode,bool clear,bool? readyOnly){
         string block=QueueEditBlock();
         if(block.Length>0||directory==null)return new(false,"blocked",block);
         if(collection==""&&(!clear||episode!=0)||collection!=""&&!ArchiveCapture.Id(collection)||
@@ -69,12 +87,13 @@ public sealed partial class AutoQueuePanel {
         try{
             // No await between the live identity check and the atomic write.
             using var db=new Store(RuntimePaths.Database);
-            var order=db.ChangeUploadPriority(account,uploadOrder,collection,episode,clear,Scope,captured);
+            var order=db.ChangeUploadPriority(account,uploadOrder,collection,episode,clear,Scope,captured,readyOnly);
             uploadOrder=order;
-            if(Scope is {Continuous:true} grant&&workflowPick!=null){
+            if(Scope is {Continuous:true} grant){
+                ReviewUploadPriorities(db,order);
                 // An in-progress upload owns Current. Update only unclaimed rows
                 // in place and let the dispatcher revalidate at the next turn.
-                RefreshPriorityRechecks(db,grant,order);
+                RefreshPriorityRechecks(db,grant,uploadOrder);
                 if(!order.Any)SortPendingPriority();
                 ApplyQueueEdit();
                 PriorityTargetsChanged?.Invoke();
@@ -84,7 +103,10 @@ public sealed partial class AutoQueuePanel {
             if(uid!=account||directory!=captured||closed)return new(false,"stale","目录已变，请重新读取当前优先列表。");
             if(RankingFailed)return new(false,"stale","优先顺序已保存，等待重新核对排片。");
             string message=clear?(order.Any?"已取消该项优先。":"已取消优先，恢复原排片。"):
-                $"优先处理 {PriorityLabel(order.Targets[0])}。已领取的任务不变，处理完可投集后继续原排片。";
+                readyOnly==true?"本部改为仅优先可投，保留待处理项和原顺位。":
+                readyOnly==false?"本部恢复整部优先，逐集核对已播范围。":
+                $"优先处理 {PriorityLabel(order.Targets[0])}。已领取的任务不变。"+
+                    (order.Targets[0].WholeSeries?"已播集公开入集并核序或明确排除后再接续其他作品。":"可投任务处理后继续原排片。");
             queueEditHint.Text=message;
             return new(true,clear?"cleared":"prioritized",message);
         }catch(Exception e)when(e is InvalidOperationException or ArgumentException or IOException or
@@ -124,10 +146,11 @@ public sealed partial class AutoQueuePanel {
         if(selected!=null)uploadRows.SelectedItem=visibleQueueRows.FirstOrDefault(r=>ReferenceEquals(r.Item,selected.Item));
     }
     internal UploadPriorityTurn BuildTurn(NativeAutoSlot permit,UploadPriorityOrder order,CreatorQueueItem[] choices,
-        NativeQueuePlan? plan,NativeReview[] edits){
+        NativeQueuePlan? plan,NativeReview[] edits,SeriesQueue? currentSeries=null){
         PriorityRecheckAt=PriorityLocalRetryAt=null;
         var now=DateTimeOffset.UtcNow;
         if(!order.Any||!permit.Continuous||!permit.ValidAt(now))return UploadPriorityTurn.None;
+        order=order.ForDirectory(uid,directory,manualSnapshot??[]);
         var parked=(manualSnapshot??[]).Where(x=>x.Removed).Select(x=>(x.Collection,x.Episode)).ToHashSet();
         var interrupted=priorityLocalRetries.Count==0?Array.Empty<NativeAutoSlot.InterruptedTransfer>():
             permit.InterruptedTransfers(uid,now).Where(x=>ReferenceEquals(permit,Scope)&&
@@ -141,11 +164,12 @@ public sealed partial class AutoQueuePanel {
             !parked.Contains((pair.Key.Collection.ToString(),pair.Key.Episode))&&
             order.Rank(pair.Key.Collection,pair.Key.Episode)!=int.MaxValue&&workflowPosts.Contains(pair.Key)).ToArray();
         IEnumerable<(long,int)> Other(){
-            foreach(var (post,_) in waiting)yield return(post.Collection,post.Episode);
-            foreach(var retry in interrupted)yield return(retry.Post.Collection,retry.Post.Episode);
+            foreach(var (post,_) in waiting)if(!order.ReadyOnly(post.Collection,post.Episode))yield return(post.Collection,post.Episode);
+            foreach(var retry in interrupted)if(!order.ReadyOnly(retry.Post.Collection,retry.Post.Episode))yield return(retry.Post.Collection,retry.Post.Episode);
             if(plan!=null){
                 foreach(var local in plan.Candidates(Priority,Ascending,permit))
-                    if(!parked.Contains((local.Collection.ToString(),local.Raw.Episode)))yield return(local.Collection,local.Raw.Episode);
+                    if(!order.ReadyOnly(local.Collection,local.Raw.Episode)&&!parked.Contains((local.Collection.ToString(),local.Raw.Episode)))
+                        yield return(local.Collection,local.Raw.Episode);
             }
             var deferred=edits.Length>0?DeferredEdits?.Invoke(uid):null;
             foreach(var edit in edits){
@@ -165,6 +189,7 @@ public sealed partial class AutoQueuePanel {
             foreach(var t in permit.CurrentPriorityClaims())yield return t;
         }
         var turn=UploadPriorityTurn.For(order,choices.Where(x=>!parked.Contains((x.Collection,x.Episode))&&
+            (!(currentSeries??seriesQueue).Waiting(x)||!long.TryParse(x.Collection,out var id)||!order.ReadyOnly(id,x.Episode))&&
             DispatchReady(permit,x,now)),Other());
         if(waiting.Length>0)PriorityRecheckAt=waiting.Where(pair=>turn.Allows(pair.Key.Collection,pair.Key.Episode))
             .Select(pair=>(DateTimeOffset?)pair.Value).Min();
@@ -182,6 +207,6 @@ public sealed partial class AutoQueuePanel {
         var next=pick.Next!=null&&turn.Allows(pick.Next)?pick.Next:allowed.FirstOrDefault();
         return pick with{Choices=allowed,Next=next,Eligible=allowed.Length,Kind=next==null?"":next.Revision!=null?
             "补档":pick.KindsByIndex.GetValueOrDefault(next.Index,"新增"),
-            Basis=next==null?PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt):pick.Basis};
+            Basis=next==null?PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt,turn):pick.Basis};
     }
 }

@@ -16,7 +16,7 @@ public sealed partial class Store {
         bool removedCandidate=!resumed&&row.RemovedOriginal;
         if(row.Uid<=0||row.Aid<=0||row.Collection<=0||row.Episode<=0||row.RestartAid<0||
            ExistingOrder.Episode(row.Title)!=row.Episode||
-           (resumed?row.RestartAid==0||!row.CanEdit:!removedCandidate&&row.Action is not (NativeReview.Stop or NativeReview.SexualHold)&&
+           (resumed?row.RestartAid==0&&row.Reviewed==null||!row.CanEdit:!removedCandidate&&row.Action is not (NativeReview.Stop or NativeReview.SexualHold)&&
                !(series&&(row.Action is NativeReview.First or NativeReview.Second||row.Action==NativeReview.Repair&&row.HadPublicReceipt))))
             throw Missing();
         var reviews=NativeReviews(row.Uid);
@@ -30,10 +30,19 @@ public sealed partial class Store {
            !NativeSubjectsFor(row.Uid).TryGetValue(owner.Id,out var subject)||
            BangumiEntries().SingleOrDefault(x=>x.Id==subject) is not {} entry)throw Missing();
         int season=LocalOrdinal(owner,entry);
-        if(season<=0||(resumed||removedCandidate)&&(!NativeAutoSlot.Preview(this,row.Uid).Contains((owner.Id,subject,owner.Season))&&
-           !SingleSplitAuthorized(row.Uid,row)||
+        if(season<=0||(resumed||removedCandidate)&&(!(resumed?NativeAutoSlot.PreparationOwners(this,row.Uid):NativeAutoSlot.Preview(this,row.Uid)).Contains((owner.Id,subject,owner.Season))&&
+           !SingleSplitScope(row.Uid,row,resumed)||
            IsReviewBlocked(owner.Id,season,row.Episode)||!ReceptionRule(owner.Id,season).Includes(row.Episode)))throw Missing();
         var jobs=Intakes().Where(j=>j.Show==owner.Id&&j.Episode==row.Episode).ToArray();
+        if(row.Reviewed is {} approvedSource){
+            var file=jobs.Length==0&&MediaLibraryPaths.Enabled?
+                LocalEpisodeIndex.Read(MediaLibraryPaths.Read().Download,owners,ct)
+                    .SingleOrDefault(x=>x.Show==owner.Id&&x.Episode==row.Episode)?.Path:
+                jobs is [{State:"ready",Bind:false,Error:""} intake]&&intake.Season==season?
+                    DeskClipIdentity(owner.Id,season,row.Episode,intake.Id,false).Path:null;
+            if(file==null)throw Missing();
+            return ReviewedAnchor(row,post,approvedSource,owner.Id,subject,season,file,resumed,used);
+        }
         var history=PreviousForCleanup(row.Uid).ToDictionary(p=>p.Aid);
         if(OriginalEdits(row) is not {} edits)throw Missing();
         // Only an explicit confirmation can start a detached source chain.

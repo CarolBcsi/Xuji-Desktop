@@ -346,7 +346,9 @@ internal static class NativeLibraryQueue {
         return holds;
     }
     internal static NativeQueuePlan Build(Store db,CreatorDirectory? directory,long uid,CancellationToken ct,
-        CreatorQueueItem? active=null){
+        CreatorQueueItem? active=null)=>BuildForPreparation(db,directory,uid,null,ct,active);
+    internal static NativeQueuePlan BuildForPreparation(Store db,CreatorDirectory? directory,long uid,
+        NativeAutoSlot? permit,CancellationToken ct,CreatorQueueItem? active=null){
         ct.ThrowIfCancellationRequested();
         var owners=db.Shows().ToArray();
         if(directory!=null&&(uid<=0||directory.Pages!=Math.Max(1,(directory.Videos.Length+49)/50)||
@@ -354,7 +356,9 @@ internal static class NativeLibraryQueue {
             DateTimeOffset.UtcNow-directory.Captured>TimeSpan.FromMinutes(40)||directory.Captured>DateTimeOffset.UtcNow))
             throw new InvalidDataException("账号目录不完整或已过期，请同步后重新排片。");
         var titles=FromAccount(owners,directory);
-        var snapshot=new CreatorAutoSnapshot(DateTimeOffset.UtcNow,new([]),titles).WithFresh(db).ApplyLibrary(db);
+        var preparation=NativePreparation.For(db,uid,permit);
+        var snapshot=new CreatorAutoSnapshot(DateTimeOffset.UtcNow,new([]),titles)
+            .WithFreshForPreparation(db,preparation).ApplyForPreparation(db,preparation);
         var covered=db.PartCoverage(uid,active);
         if(covered.Count>0)snapshot=snapshot with{Queue=new(snapshot.Queue.Items.Where(r=>
             !long.TryParse(r.Collection,out var group)||!covered.Contains((group,r.Episode))).ToArray())};
@@ -378,14 +382,16 @@ internal static class NativeLibraryQueue {
         var folders=MediaLibraryPaths.Read();
         var hasDownloadDirectory=Directory.Exists(folders.Download);
         var files=hasDownloadDirectory?LocalEpisodeIndex.Read(folders.Download,owners,ct):[];
-        var scoped=NativeAutoSlot.Preview(db,uid).Where(r=>r.Collection!="").ToDictionary(r=>r.Show);
-        var singles=db.FreshSplitRows(uid).ToDictionary(r=>(r.Hold.Show,r.Raw.Episode));
+        var scoped=(preparation?.Owners??NativeAutoSlot.Preview(db,uid)).Where(r=>r.Collection!="").ToDictionary(r=>r.Show);
+        var singles=db.FreshSplitRows(uid,maintenance:preparation!=null)
+            .Where(s=>preparation==null||preparation.Grant.TracksFresh(s)).ToDictionary(r=>(r.Hold.Show,r.Raw.Episode));
         var stopped=db.NativeSeriesHolds(uid).ToDictionary(h=>(h.Show,h.Collection));
         var shows=owners.ToDictionary(x=>x.Id);
         var calendar=db.BangumiEntries().ToDictionary(x=>x.Id);
         var aliases=NativeAlias.Index(db,directory);
         var stored=db.NativePosts(uid).Where(p=>!IsActive(p,active)).ToArray();
-        var historical=db.HistoricalRepairTargets(uid,directory,includeParked:true)
+        var historical=(permit is {Continuous:true}?db.HistoricalForPreparation(uid,directory,permit,inspect:false):
+            db.HistoricalRepairTargets(uid,directory,includeParked:true))
             .GroupBy(x=>(x.ShowId,x.Episode)).Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.Single());
         var parked=historical.Count==0?[]:db.ManualUploadQueue(uid).Where(p=>p.Removed)
             .Select(p=>(p.Collection,p.Episode)).ToHashSet();
@@ -628,10 +634,12 @@ public sealed partial class Store {
         new(db.DataSource,local.Raw.Show,local.Subject,local.Season,0,0,evidence.OutputHash,item,local.Caption){Local=local};
     internal CreatorFreshProof SingleSplitProof(LocalQueueEntry local,CreatorQueueItem item,FreshSingleSplit selection)=>
         new(db.DataSource,local.Raw.Show,local.Subject,local.Season,0,0,selection.Digest,item,local.Caption){Local=local};
-    internal bool VerifyLocal(LocalQueueEntry local,CreatorFreshProof proof,CancellationToken ct){
+    internal bool VerifyLocal(LocalQueueEntry local,CreatorFreshProof proof,CancellationToken ct,
+        NativePreparation? preparation=null){
         ct.ThrowIfCancellationRequested();
-        if((local.HeldSplit is {} single?!single.Matches(local)||!FreshSplitRows(single.Hold.Uid).Contains(single):
-            !NativeAutoSlot.Preview(this).Contains((local.Raw.Show,local.Subject,proof.Item.Collection)))||
+        if((local.HeldSplit is {} single?!single.Matches(local)||!FreshSplitRows(single.Hold.Uid,maintenance:preparation!=null).Contains(single)||
+            preparation!=null&&!preparation.Grant.TracksFresh(single):
+            !(preparation?.Owners??NativeAutoSlot.Preview(this)).Contains((local.Raw.Show,local.Subject,proof.Item.Collection)))||
             local.HeldSplit==null&&!ProgrammeEpisodeAllowed(local.Raw.Show,local.Subject,local.Season,local.Raw.Episode,local:true)||
             IsReviewBlocked(local.Raw.Show,local.Season,local.Raw.Episode)||
             !ReceptionRule(local.Raw.Show,local.Season).Includes(local.Raw.Episode))return false;

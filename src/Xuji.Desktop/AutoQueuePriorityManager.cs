@@ -13,7 +13,7 @@ public sealed partial class AutoQueuePanel {
         UploadPriorityOrder Order,QueueRow[] Rows,bool Plan);
     sealed record ManagedPriority(int Position,UploadPriorityTarget Target,string Title,string State,string Detail,bool CanPromote){
         public int Episode=>Target.Episode;
-        public string ScopeLabel=>Episode==0?"整部":$"第 {Episode} 集";
+        public string ScopeLabel=>Episode==0?Target.ReadyOnly?"仅可投":"整部":$"第 {Episode} 集";
         public string Caption=>Title+"\n"+State;
         public string Label=>ScopeLabel+" · "+Title;
         public string Description=>Label+" · 合集 "+Target.Collection+"\n"+Detail;
@@ -23,12 +23,15 @@ public sealed partial class AutoQueuePanel {
     DataGrid priorityList=null!;
     TextBlock priorityNow=null!,priorityDetail=null!,priorityHeading=null!;
     Button priorityRemoveSeries=null!,priorityRemoveEpisode=null!,priorityClear=null!,priorityFirst=null!,priorityBack=null!;
+    Button priorityRelease=null!;
+    ScrollViewer priorityDetailScroll=null!;
 
     void BuildPriorityManager(){
         priorityRemoveSeries=PriorityButton("RemoveUploadSeriesPriority","取消整部");
         priorityRemoveEpisode=PriorityButton("RemoveUploadEpisodePriority","取消这集");
         priorityClear=PriorityButton("ClearUploadPriority","清空优先");
         priorityFirst=PriorityButton("MoveUploadPriorityFirst","移到首位");
+        priorityRelease=PriorityButton("ChangeUploadPriorityRelease","仅优先可投");
         priorityBack=PriorityButton("BackFromUploadPriority","关闭");
         priorityHeading=CreatorVisual.Text("",CreatorVisual.Ink,15,true);
         var heading=new DockPanel();
@@ -41,7 +44,8 @@ public sealed partial class AutoQueuePanel {
         foreach(var line in new[]{priorityNow,priorityDetail}){
             line.TextTrimming=TextTrimming.CharacterEllipsis;
             line.LineHeight=19;
-            line.MaxHeight=line==priorityNow?38:57;
+            line.TextWrapping=TextWrapping.Wrap;
+            if(line==priorityNow)line.MaxHeight=38;
             AutomationProperties.SetLiveSetting(line,AutomationLiveSetting.Polite);
         }
         priorityList=new DataGrid{Name="UploadPriorityList",AutoGenerateColumns=false,IsReadOnly=true,
@@ -61,13 +65,15 @@ public sealed partial class AutoQueuePanel {
             Binding=new Binding(nameof(ManagedPriority.Caption)),Width=new DataGridLength(1,DataGridLengthUnitType.Star)});
         priorityList.SelectionChanged+=(_,_)=>RefreshManagedSelection();
         var actions=new WrapPanel();
-        foreach(var button in new[]{priorityFirst,priorityRemoveEpisode,priorityRemoveSeries,priorityClear}){
+        foreach(var button in new[]{priorityFirst,priorityRelease,priorityRemoveEpisode,priorityRemoveSeries,priorityClear}){
             ToolTipService.SetShowOnDisabled(button,true);
             actions.Children.Add(button);
             button.Click+=async(_,_)=>await ApplyManagedPriority(button);
         }
         var content=new StackPanel();
-        foreach(var child in new UIElement[]{heading,priorityNow,priorityList,priorityDetail,actions,CreatorVisual.Text(PriorityRule,null,12)})
+        priorityDetailScroll=new ScrollViewer{MaxHeight=88,Content=priorityDetail,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        foreach(var child in new UIElement[]{heading,priorityNow,priorityList,priorityDetailScroll,actions,CreatorVisual.Text(PriorityRule,null,12)})
             content.Children.Add(child);
         KeyboardNavigation.SetTabNavigation(content,KeyboardNavigationMode.Cycle);
         priorityPopup=new Popup{PlacementTarget=priorityBar,Placement=PlacementMode.Bottom,StaysOpen=false,
@@ -116,7 +122,7 @@ public sealed partial class AutoQueuePanel {
         card.Width=Math.Clamp(priorityBar.ActualWidth,296,448);
         // Keep the actions visible on a scaled laptop display. Only the
         // list scrolls, and it never needs more than five visible rows.
-        priorityList.MaxHeight=Math.Clamp(SystemParameters.WorkArea.Height*.70-230,96,268);
+        priorityList.MaxHeight=Math.Clamp(SystemParameters.WorkArea.Height*.70-280,96,268);
         if(!priorityCancel.IsVisible||PresentationSource.FromVisual(priorityCancel)==null)return;
         priorityPopup.IsOpen=true;
         priorityList.CurrentCell=new DataGridCellInfo(priorityList.SelectedItem,priorityList.Columns[0]);
@@ -142,11 +148,17 @@ public sealed partial class AutoQueuePanel {
             if(!long.TryParse(target.Collection,out var id)||seasons[id].Count()!=1||!authorized||
                 owners!=null&&!owners.Contains((target.Show,target.Subject,target.Collection))&&
                     (whole||splits?.Contains((target.Show,target.Subject,target.Collection,target.Episode))!=true))
-                return Row("暂未就绪","请核对合集、投稿开关和本轮授权。仍可单独取消。");
+                return Row("暂未就绪",(session.Order.Report(target.Collection)?.Detail??"请核对合集、投稿开关和本轮授权。")+" 仍可单独取消。");
             var candidates=whole?queue[target.Collection]:episodes[(target.Collection,target.Episode)];
             var available=candidates.FirstOrDefault(x=>!IsCurrentTask(x.Item));
             if(!whole&&(session.Grant?.IsClaiming(id,target.Episode)==true||available==null&&candidates.Any()))
                 return Row("已在处理","任务已领取，取消优先也不会中断它。");
+            if(target.WholeSeries){
+                var report=session.Order.Report(target.Collection);
+                string status=report?.Summary??"已播集和合集待核";
+                return Row((index==active?"本轮优先 · ":"")+status,
+                    report?.Detail??"尚无完整的本账号目录和排期，保留整部优先，等待核对。",true);
+            }
             if(available==null&&index==active)
                 return Row("本轮优先 · 待就绪","本轮已优先，尚无可领取的集。准备或复核期间仍可单独取消。",whole);
             if(available==null)
@@ -162,6 +174,7 @@ public sealed partial class AutoQueuePanel {
     void RefreshManagedSelection(){
         var row=prioritySession==null?null:priorityList.SelectedItem as ManagedPriority;
         priorityDetail.Text=row==null?"":row.ScopeLabel+" · 合集 "+row.Target.Collection+"\n"+row.Detail;
+        priorityDetailScroll.ScrollToTop();
         priorityDetail.ToolTip=row?.Description;
         void Action(Button button,bool visible,bool enabled,string help){
             button.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
@@ -173,6 +186,10 @@ public sealed partial class AutoQueuePanel {
         Action(priorityFirst,prioritySession!=null,row is {Position:>1,CanPromote:true},row?.Position==1?"已在首位。":
             row is {CanPromote:true}?"将所选项移到首位，保留其他项的相对顺序。":row?.Detail??"请选择优先项。");
         Action(priorityRemoveSeries,row?.Episode==0,true,"仅取消所选整部优先，保留单集优先。");
+        priorityRelease.Content=row?.Target.ReadyOnly==true?"等整部完成":"仅优先可投";
+        Action(priorityRelease,row?.Episode==0,true,row?.Target.ReadyOnly==true?
+            "等本部已播集全部公开入集并核序后再接续其他作品。":
+            "保留本部优先顺序，缺片、审核中和停投项不再阻挡其他作品。不会解除停投，可随时改回。");
         Action(priorityRemoveEpisode,row?.Episode>0,true,"仅取消所选单集优先，保留整部优先。");
         Action(priorityClear,prioritySession!=null,true,"清空当前账号的全部优先，保留原手动顺序。");
     }
@@ -182,15 +199,18 @@ public sealed partial class AutoQueuePanel {
         if(prioritySession is not {} session||!CurrentPrioritySession()||RankingFailed||QueueEditBlock().Length!=0){
             ClosePriorityManager();return;
         }
-        bool clear=action!=priorityFirst;
+        bool mode=action==priorityRelease;
+        bool clear=action!=priorityFirst&&!mode;
         bool all=action==priorityClear;
         var row=priorityList.SelectedItem as ManagedPriority;
         if(!all&&(row==null||row.Position<1||row.Position>session.Order.Targets.Count||
             !ReferenceEquals(session.Order.Targets[row.Position-1],row.Target)||
             clear&&(row.Episode==0)!=(action==priorityRemoveSeries)||
-            !clear&&(row.Position==1||!row.CanPromote||!ManageablePriorities(session,-1)[row.Position-1].CanPromote))){
+            mode&&row.Episode!=0||action==priorityFirst&&
+            (row.Position==1||!row.CanPromote||!ManageablePriorities(session,-1)[row.Position-1].CanPromote))){
             ClosePriorityManager();return;
         }
-        await SavePriorityChange(all?"":row!.Target.Collection,all?0:row!.Episode,clear,action.IsKeyboardFocusWithin);
+        await SavePriorityChange(all?"":row!.Target.Collection,all?0:row!.Episode,clear,action.IsKeyboardFocusWithin,
+            mode?!row!.Target.ReadyOnly:null);
     }
 }

@@ -95,7 +95,7 @@ internal sealed class AutoTailWindow : Window {
         header.Children.Add(SourceUi.Heading("\uE8B2","加长视频与拼接顺序"));
         header.Children.Add(new TextBlock{Name="AutoTailUsage",Text=
             "普通投稿默认用快速版。允许加长修订时，依次改用第一档、第二档。\n"+
-            "整部分 P 默认不加片尾，可修订时依次用快速版、第一档、第二档。单集分 P 只试投一次。",
+            "整部分 P 默认不加片尾，指定单集也可依次用快速版、第一档、第二档。停投名单里恢复的单集分 P 只试投一次。",
             Foreground=SourceUi.Secondary,Margin=new Thickness(0,0,0,9),TextWrapping=TextWrapping.Wrap,
             ToolTip=EpisodeSplitEditor.SeriesRule+"\n"+EpisodeSplitEditor.TrialRule+"\n指定单独片尾的分段按自己的设置执行。"});
         var tabs=new UniformGrid{Rows=1,Columns=3,Margin=new Thickness(0,0,0,9)};

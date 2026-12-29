@@ -43,6 +43,7 @@ internal sealed class RepairPlanPanel:UserControl {
     Row[] rows=[];
     long owner;
     CreatorDirectory? directory;
+    NativeAutoSlot? preparation;
     Task<NativeRepairItem[]>? request;
 
     internal RepairPlanPanel(){
@@ -81,7 +82,7 @@ internal sealed class RepairPlanPanel:UserControl {
     }
 
     internal void Reset(){
-        owner=0;directory=null;request=null;rows=[];
+        owner=0;directory=null;preparation=null;request=null;rows=[];
         filter.IsEnabled=query.IsEnabled=false;
         filter.SelectedIndex=0;query.Clear();grid.ItemsSource=null;
         paths.Text=details.Text="";
@@ -89,37 +90,39 @@ internal sealed class RepairPlanPanel:UserControl {
     }
     internal bool Matches(long uid,CreatorDirectory current)=>owner==uid&&ReferenceEquals(directory,current);
 
-    internal Task<NativeRepairItem[]> LoadAsync(long uid,CreatorDirectory current,CancellationToken ct){
+    internal Task<NativeRepairItem[]> LoadAsync(long uid,CreatorDirectory current,CancellationToken ct,NativeAutoSlot? grant=null){
         ct.ThrowIfCancellationRequested();
-        if(Matches(uid,current)&&request!=null)return request.WaitAsync(ct);
+        bool Selected()=>Matches(uid,current)&&ReferenceEquals(preparation,grant);
+        if(Selected()&&request!=null&&(grant==null||grant.ValidAt(DateTimeOffset.UtcNow)))return request.WaitAsync(ct);
         Reset();
-        owner=uid;directory=current;
+        owner=uid;directory=current;preparation=grant;
         summary.Text="正在核对历史公开记录与原片目录…";
         return request=Load();
 
         async Task<NativeRepairItem[]> Load(){
             try{
-                var view=await Task.Run(()=>Read(uid,current,ct),ct);
+                var view=await Task.Run(()=>Read(uid,current,ct,grant),ct);
                 ct.ThrowIfCancellationRequested();
-                if(!Matches(uid,current))throw new OperationCanceledException(ct);
+                if(!Selected()||grant!=null&&!grant.ValidAt(DateTimeOffset.UtcNow))throw new OperationCanceledException(ct);
                 paths.Text=view.Paths;
                 rows=view.Rows;
                 filter.IsEnabled=query.IsEnabled=true;
                 Apply();
                 return view.Plan;
             }catch(OperationCanceledException){
-                if(Matches(uid,current))Reset();
+                if(Selected())Reset();
                 throw;
             }catch(Exception ex)when(ex is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException){
-                if(!Matches(uid,current))throw new OperationCanceledException(ct);
+                if(!Selected())throw new OperationCanceledException(ct);
                 summary.Text="历史或本地记录无法核对，已暂缓备片。请核对目录并重新同步。";
                 return [];
             }
         }
     }
-    static (NativeRepairItem[] Plan,Row[] Rows,string Paths) Read(long uid,CreatorDirectory current,CancellationToken ct){
+    static (NativeRepairItem[] Plan,Row[] Rows,string Paths) Read(long uid,CreatorDirectory current,CancellationToken ct,
+        NativeAutoSlot? grant){
         using var db=new Store(RuntimePaths.Database);
-        var plan=NativeRepairPlan.Build(db,uid,current,ct);
+        var plan=NativeRepairPlan.BuildForWorkflow(db,uid,current,grant,ct);
         string issue="",paths="";
         LocalEpisodeFile[] files=[];
         try{

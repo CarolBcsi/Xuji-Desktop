@@ -12,33 +12,35 @@ public sealed partial class CreatorWorkspace {
         using var db=new Store(database);
         if(!permit.SameWorkflow(db,uid,DateTimeOffset.UtcNow))return null;
         var policies=db.SeriesSplitSettings(uid).Where(s=>s.Collection>0).Select(s=>s.Collection.ToString()).ToHashSet();
-        if(policies.Count==0)return null;
-        var snapshot=NativeLibraryQueue.Build(db,directory,uid,ct,transmitting).Snapshot;
+        var singles=db.EpisodePostingModes(uid).Select(s=>(s.Collection.ToString(),s.Episode)).ToHashSet();
+        if(policies.Count==0&&singles.Count==0)return null;
+        var snapshot=NativeLibraryQueue.BuildForPreparation(db,directory,uid,permit,ct,transmitting).Snapshot;
         var order=permit.PriorityTurn;
-        var queue=new CreatorQueueIndex(snapshot.Queue.Items.Select(x=>order.Allows(x)&&policies.Contains(x.Collection)&&
+        var queue=new CreatorQueueIndex(snapshot.Queue.Items.Select(x=>(order.Allows(x)||order.Order.RequiredRank<int.MaxValue)&&
+            (policies.Contains(x.Collection)||singles.Contains((x.Collection,x.Episode)))&&
             x.Fresh!=null&&x.Fresh.Local?.HeldSplit==null&&permit.Includes(x)&&long.TryParse(x.Collection,out long id)&&
             !UploadingEpisode(transmitting,id,x.Episode)&&!permit.IsClaiming(id,x.Episode)?x:x with{Enabled=false}).ToArray());
         var manual=db.ManualUploadQueue(uid);
         var positions=manual.ToDictionary(x=>x.Collection+"/"+x.Episode,x=>x.Position);
-        var pick=CreatorSelection.Pick(queue,snapshot.Titles.Plans,snapshot.Titles.History,DateTimeOffset.Now,
+        var pick=CreatorSelection.PickForPreparation(permit,uid,queue,snapshot.Titles.Plans,snapshot.Titles.History,DateTimeOffset.Now,
             directory:directory,cancellation:ct,byCollection:NativeAlias.Index(db,directory),receipts:db.NativePosts(uid),
             ascending:ascending,manualOrder:positions,
             removed:manual.Where(x=>x.Removed).Select(x=>x.Collection+"/"+x.Episode).ToHashSet(),priorityMode:priority,priorityTarget:order.Order.Rank);
         if(pick.Next==null)return null;
         var series=AutoQueuePanel.SeriesQueue.Build(db,uid,permit,ref pick,ct,snapshot,positions,true,order.Order);
-        return series.PreparationOrder(pick).FirstOrDefault();
+        return AutoQueuePanel.SeriesQueue.PreparationGroup(series.PreparationOrder(pick),order).FirstOrDefault();
     }
     async Task<bool> PrepareSeriesCandidate(NativeAutoSlot permit,NativeIdentity owner,RenderWork work,
         Func<bool> current,Func<RenderTarget,Task<bool>> reserve,IProgress<string> progress,CancellationToken ct){
         if(!work.Split||!current()||!permit.PreparedSeries.Empty)return false;
-        async Task<bool> Reserve(SeriesPartRequest candidate)=>candidate.Uid==owner.Uid&&permit.PriorityTurn.Allows(candidate.Item)&&permit.Includes(candidate.Item)&&
+        async Task<bool> Reserve(SeriesPartRequest candidate)=>candidate.Uid==owner.Uid&&queue.MayPrepareSeries(permit,candidate.Item)&&permit.Includes(candidate.Item)&&
             permit.EpisodeReady(candidate.Item.Collection,candidate.Item.Episode,DateTimeOffset.UtcNow)&&
             await reserve(new(candidate.Collection,candidate.Item.Episode,
                 candidate.Item.Fresh!.Local?.Raw.Path??candidate.Item.File,candidate.Item.File));
         SeriesPartRequest? request=null;
         // A private read released a reservation that the foreground plan
         // still shows as pending. Do not consume an older candidate first.
-        bool rebuild=recheckSeriesFirst;
+        bool rebuild=recheckSeriesFirst||refreshSeriesPreparation&&queue.PreferPriorityRender;
         recheckSeriesFirst=false;
         if(!rebuild)foreach(var candidate in queue.PendingSeries){
             if(!current()||!permit.PreparedSeries.Empty)return false;
@@ -77,7 +79,7 @@ public sealed partial class CreatorWorkspace {
                         throw new InvalidDataException("分 P 预制授权、队列或同集回执已变化。");
                 }
                 Guard();
-                if(!proof.Verify(ct))throw new InvalidDataException("分 P 新集原片或成片凭据已变化。");
+                if(!proof.VerifyForPreparation(permit,owner.Uid,ct))throw new InvalidDataException("分 P 新集原片或成片凭据已变化。");
                 await NativePartRender.RenderFreshAsync(database,owner.Uid,row,request.Recipe,progress,ct,Guard,batch)
                     .ConfigureAwait(false);
                 Guard();
@@ -85,7 +87,7 @@ public sealed partial class CreatorWorkspace {
             },ct);
             if(!current())return false;
             using var latest=new Store(database);
-            if(!permit.PriorityTurn.Allows(row)||!request.Allowed(latest,permit)||!permit.PreparedSeries.Offer(batch))return false;
+            if(!queue.MayPrepareSeries(permit,row)||!request.Allowed(latest,permit)||!permit.PreparedSeries.Offer(batch))return false;
             offered=true;
             renderReady=true;
             splitReviewTurn=true;

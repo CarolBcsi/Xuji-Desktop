@@ -6,7 +6,7 @@ using Xuji.Core;
 namespace Xuji.Desktop;
 
 public sealed partial class AutoQueuePanel {
-    const string PriorityRule="保留暂停和已移出项，不打断在途任务。优先项投完后恢复原排片。";
+    const string PriorityRule="整部优先会等已播集公开入集并核序。选「仅优先可投」可让其他作品接续。保留暂停和已移出项，不打断在途任务。";
     readonly DockPanel priorityBar=new(){Name="UploadPriorityBar",Margin=new(0,0,0,3)};
     readonly WrapPanel priorityActions=new();
     readonly TextBlock priorityNote=new(){Name="UploadPriorityNote",FontSize=13,Margin=new(1,2,0,2),
@@ -82,13 +82,15 @@ public sealed partial class AutoQueuePanel {
             button.ToolTip=detail;
         }
         Action(prioritySeries,true,selected&&!series,"整部优先 "+name,
-            !selected?"先选中一部作品。":series?"整部已优先，可在「管理优先」中置顶或取消。":name+" 整部可投集优先。"+PriorityRule);
+            !selected?"先选中一部作品。":series?"整部已优先，可在「管理优先」中调整。":name+" 整部优先。"+PriorityRule);
         Action(priorityEpisode,true,target.Single&&!episode,"这集优先 "+one,
             episode?"这集已优先，可在「管理优先」中置顶或取消。":!target.Single?"请选择未移出、未领取的可排片单集。":one+" 优先。"+PriorityRule);
         Action(priorityCancel,active.Length>0,true,"管理优先","查看本账号全部优先项，可移到首位、单独取消或清空。");
-        priorityNote.Text=priorityError?.Message??(changingUploadPriority?block:active.Length>0?"优先  "+active:
+        string wait=WholePriorityWait;
+        priorityNote.Text=priorityError?.Message??(changingUploadPriority?block:active.Length>0?wait!=""?wait:"优先  "+active:
             !selected?"选一行设优先，投完后恢复原排片。":"暂停仍有效，在途不变，投完恢复原顺序。");
-        priorityNote.Foreground=priorityError!=null?CreatorVisual.Danger:active.Length>0?CreatorVisual.Success:CreatorVisual.Muted;
+        priorityNote.Foreground=priorityError!=null?CreatorVisual.Danger:wait!=""?CreatorVisual.Ink:
+            active.Length>0?CreatorVisual.Success:CreatorVisual.Muted;
         priorityNote.ToolTip=priorityNote.Text+"\n"+PriorityRule;
     }
 
@@ -104,14 +106,14 @@ public sealed partial class AutoQueuePanel {
         await SavePriorityChange(target.Collection,episode,false,priorityBar.IsKeyboardFocusWithin);
     }
 
-    async Task SavePriorityChange(string collection,int episode,bool clear,bool focused){
+    async Task SavePriorityChange(string collection,int episode,bool clear,bool focused,bool? readyOnly=null){
         var target=SelectedPriorityTarget();
         changingUploadPriority=true;
         ClosePriorityManager();
         priorityError=null;
         RefreshPriorityControls();
         try{
-            var result=await PrioritizeUploadAsync(collection,episode,clear);
+            var result=await SaveUploadOrder(collection,episode,clear,readyOnly);
             if(!result.Ok&&target.Owner==uid)priorityError=(SelectedPriorityTarget(),result.Message);
         }catch(Exception error)when(error is not OutOfMemoryException){
             if(target.Owner==uid)priorityError=(SelectedPriorityTarget(),"未能确认优先设置，请重新读取当前账号的排片。");

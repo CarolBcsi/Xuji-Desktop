@@ -16,6 +16,14 @@ internal sealed record RevisionRecipe(string Key,string SubmittedDigest,long Edi
             request.Start,request.End,request.Tail,TailSha=tailHash,request.Route,request.AutoQuality,request.Crf,request.Speed,
             Encoder=binary.FullName,binary.Length,binary.LastWriteTimeUtc,Boundary=boundary
         });
+        // Retain v1 keys for ordinary revisions. An explicitly approved source
+        // has a distinct provenance even when paths, media and tail coincide.
+        if(row.Reviewed is {} proof){
+            if(!proof.Binds(row)||media.Source!=proof.File||media.SourceDigest!=proof.Hash)
+                throw new InvalidDataException("出片原片与已审阅版本不一致。");
+            body=JsonSerializer.SerializeToUtf8Bytes(new{Version=2,Recipe=Convert.ToHexString(SHA256.HashData(body)),
+                proof.Show,proof.Subject,proof.Season,proof.Inspection,proof.Previous,proof.Hash});
+        }
         return new(Convert.ToHexString(SHA256.HashData(body)),submitted,sequence,boundary);
     }
 }

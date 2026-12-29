@@ -57,11 +57,22 @@ public sealed partial class Store {
             """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
         return Guid.TryParseExact(query.ExecuteScalar() as string,"N",out var token)&&token!=Guid.Empty?token:null;
     }
+    // Preserve the original serialization of the recipe: it is part of the
+    // protected checkpoint's purpose. A revoked token cannot match by recipe.
+    string? PartPolicyTable(long uid,long collection,int episode){
+        if(MigrationTable("native_episode_posting_mode")){
+            using var selected=Cmd("SELECT 1 FROM native_episode_posting_mode WHERE uid=$0 AND season=$1 AND ep=$2 AND enabled=1",
+                uid,collection,episode);
+            if(selected.ExecuteScalar()!=null)return CurrentEpisodeSetting(uid,collection,episode)!=null?"native_episode_posting_mode":null;
+        }
+        return MigrationTable("native_series_split_policy")?"native_series_split_policy":null;
+    }
     string? SeriesPartPurpose(NativePost claim){
-        if(!MigrationTable("native_series_part_claim")||!MigrationTable("native_series_split_policy"))return null;
-        using var cmd=Cmd("""
+        if(!MigrationTable("native_series_part_claim")||PartPolicyTable(claim.Uid,claim.Collection,claim.Episode) is not {} table)return null;
+        using var cmd=Cmd($"""
             SELECT p.token,p.show_id,p.subject,p.recipe,c.origin FROM native_series_part_claim c
-            JOIN native_series_split_policy p ON c.uid=p.uid AND c.season=p.season AND c.token=p.token AND p.enabled=1
+            JOIN {table} p ON c.uid=p.uid AND c.season=p.season AND c.token=p.token AND p.enabled=1
+                {(table=="native_episode_posting_mode"?"AND c.ep=p.ep":"")}
             WHERE c.uid=$0 AND c.season=$1 AND c.ep=$2 AND c.digest=$3
             """,claim.Uid,claim.Collection,claim.Episode,claim.Sha256);
         using var row=cmd.ExecuteReader();

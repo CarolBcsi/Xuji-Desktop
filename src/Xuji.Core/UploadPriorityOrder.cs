@@ -4,8 +4,11 @@ namespace Xuji.Core;
 
 // The order changes no authorization. Tie each preference to the original
 // account, local show, subject and collection. A rebind must not inherit it.
-internal sealed record UploadPriorityTarget(string Collection,int Episode,string Show,int Subject);
-internal sealed class UploadPriorityOrder {
+internal sealed record UploadPriorityTarget(string Collection,int Episode,string Show,int Subject){
+    internal bool ReadyOnly {get;init;}
+    internal bool WholeSeries=>Episode==0&&!ReadyOnly;
+}
+internal sealed partial class UploadPriorityOrder {
     internal const int Limit=256;
     internal static readonly UploadPriorityOrder Empty=new([]);
     internal IReadOnlyList<UploadPriorityTarget> Targets {get;}
@@ -18,6 +21,7 @@ internal sealed class UploadPriorityOrder {
                string.IsNullOrWhiteSpace(x.Show)||x.Subject<=0||!positions.TryAdd((x.Collection,x.Episode),i))
                 throw new InvalidDataException("本机优先排片数据不完整，请重新核对。");
         }
+        firstWhole=firstWaiting=FindWhole(_=>true);
     }
     internal bool Any=>Targets.Count>0;
     internal bool Contains(string collection,int episode)=>positions.ContainsKey((collection,episode));
@@ -43,10 +47,11 @@ internal sealed class UploadPriorityOrder {
     }
 }
 
-// Snapshot of this scheduling pass, shared by the foreground, split and
-// editing lanes. Never block the account on missing, held or unverified media.
-internal sealed record UploadPriorityTurn(UploadPriorityOrder Order,int First){
+// A queue pass tells us which rows can run. It can never establish that a
+// whole series is finished. All upload lanes share the same directory proof.
+internal sealed record UploadPriorityTurn(UploadPriorityOrder Order,int Candidate){
     internal static readonly UploadPriorityTurn None=new(UploadPriorityOrder.Empty,int.MaxValue);
+    internal int First=>Math.Min(Candidate,Order.RequiredRank);
     internal bool Active=>First<int.MaxValue;
     internal bool Allows(string collection,int episode)=>!Active||Order.Rank(collection,episode)<=First;
     internal bool Allows(long collection,int episode)=>!Active||Order.Rank(collection,episode)<=First;
@@ -77,11 +82,14 @@ public sealed partial class Store {
     internal UploadPriorityOrder UploadPriorities(long uid){
         if(uid<=0||!MigrationTable("native_upload_priority"))return UploadPriorityOrder.Empty;
         var saved=new List<UploadPriorityTarget>();
-        using(var query=Cmd("SELECT season,ep,show_id,subject FROM native_upload_priority WHERE uid=$0 ORDER BY position",uid))
+        string mode=HasPriorityMode()?"ready_only":"0";
+        using(var query=Cmd($"SELECT season,ep,show_id,subject,{mode} FROM native_upload_priority WHERE uid=$0 ORDER BY position",uid))
         using(var rows=query.ExecuteReader()){
             while(rows.Read()){
                 if(saved.Count>=UploadPriorityOrder.Limit)throw new InvalidDataException("优先列表超过上限。");
-                saved.Add(new(rows.GetString(0),rows.GetInt32(1),rows.GetString(2),rows.GetInt32(3)));
+                saved.Add(new(rows.GetString(0),rows.GetInt32(1),rows.GetString(2),rows.GetInt32(3)){
+                    ReadyOnly=rows.GetInt32(1)==0&&rows[4] is long value&&value==1
+                });
             }
         }
         if(saved.Count==0)return UploadPriorityOrder.Empty;
@@ -90,16 +98,24 @@ public sealed partial class Store {
         return new(saved.Where(x=>shows[x.Collection].Count()==1&&shows[x.Collection].Single().Id==x.Show&&
             subjects.GetValueOrDefault(x.Show)==x.Subject));
     }
+    bool HasPriorityMode(){
+        using var query=Cmd("PRAGMA table_info(native_upload_priority)");
+        using var rows=query.ExecuteReader();
+        while(rows.Read())if(rows.GetString(1)=="ready_only")return true;
+        return false;
+    }
     internal UploadPriorityOrder ChangeUploadPriority(long uid,UploadPriorityOrder expected,string collection,int episode,
-        bool clear,NativeAutoSlot? permit,CreatorDirectory directory){
+        bool clear,NativeAutoSlot? permit,CreatorDirectory directory,bool? readyOnly=null){
         if(uid<=0)throw new InvalidOperationException("请先登录投稿账号。");
         return Atomic(()=>{
             if(!NativeRepairPlan.CurrentTimestamp(directory.Captured,DateTimeOffset.UtcNow))
                 throw new InvalidOperationException("账号目录已过期，请先同步。");
             var current=UploadPriorities(uid);
             if(!current.Targets.SequenceEqual(expected.Targets))throw new InvalidOperationException("优先列表已变化，请先刷新。");
+            if(readyOnly!=null&&(clear||episode!=0||!current.Contains(collection,0)))
+                throw new InvalidOperationException("仅能调整当前整部优先的放行方式。");
             UploadPriorityTarget? target=null;
-            if(!clear){
+            if(!clear&&readyOnly==null){
                 if(!ArchiveCapture.Id(collection)||!long.TryParse(collection,out long id)||
                     directory.Seasons.Count(x=>x.Id==id&&x.State==0)!=1)
                     throw new InvalidOperationException("请先核对本账号的有效合集。");
@@ -112,20 +128,25 @@ public sealed partial class Store {
                 if(episode>0&&(permit?.IsClaiming(id,episode)==true||ManualUploadQueue(uid).Any(x=>
                    x.Collection==collection&&x.Episode==episode&&x.Removed)))
                     throw new InvalidOperationException("在途或已移出的集不能优先。");
-                target=new(collection,episode,owners[0].Show,owners[0].Subject);
+                target=new(collection,episode,owners[0].Show,owners[0].Subject){
+                    ReadyOnly=episode==0&&current.Targets.Any(t=>t.Collection==collection&&t.Episode==0&&t.ReadyOnly)
+                };
             }
-            var result=current.Change(collection,episode,target);
+            var result=readyOnly is {} only?new UploadPriorityOrder(current.Targets.Select(x=>
+                x.Collection==collection&&x.Episode==0?x with{ReadyOnly=only}:x)):current.Change(collection,episode,target);
             Exec("""
                 CREATE TABLE IF NOT EXISTS native_upload_priority(
                     uid INTEGER NOT NULL, season TEXT NOT NULL, ep INTEGER NOT NULL CHECK(ep>=0),
                     show_id TEXT NOT NULL, subject INTEGER NOT NULL, position INTEGER NOT NULL,
+                    ready_only INTEGER NOT NULL DEFAULT 0 CHECK(ready_only IN (0,1)),
                     PRIMARY KEY(uid,season,ep), UNIQUE(uid,position))
                 """);
+            if(!HasPriorityMode())Exec("ALTER TABLE native_upload_priority ADD COLUMN ready_only INTEGER NOT NULL DEFAULT 0 CHECK(ready_only IN (0,1))");
             Exec("DELETE FROM native_upload_priority WHERE uid=$0",uid);
             int index=0;
             foreach(var x in result.Targets)
-                Exec("INSERT INTO native_upload_priority(uid,season,ep,show_id,subject,position) VALUES($0,$1,$2,$3,$4,$5)",
-                    uid,x.Collection,x.Episode,x.Show,x.Subject,index++);
+                Exec("INSERT INTO native_upload_priority(uid,season,ep,show_id,subject,position,ready_only) VALUES($0,$1,$2,$3,$4,$5,$6)",
+                    uid,x.Collection,x.Episode,x.Show,x.Subject,index++,x.ReadyOnly?1:0);
             return result;
         });
     }

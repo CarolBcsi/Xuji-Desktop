@@ -39,7 +39,10 @@ public sealed partial class Store {
         saved?.Recipe.Validate();
         return saved;
     }
-    void SaveSeriesSplit(long uid,long collection,string show,int subject,EpisodeSplit? split){
+    void SaveSeriesSplit(long uid,long collection,string show,int subject,EpisodeSplit? split)=>
+        WriteSeriesSplit(uid,collection,show,subject,split,automatic:false);
+
+    void WriteSeriesSplit(long uid,long collection,string show,int subject,EpisodeSplit? split,bool automatic){
         split?.Validate();
         if(MigrationTable("native_series_split"))
             Exec("DELETE FROM native_series_split WHERE uid=$0 AND season=$1 AND show_id=$2 AND subject=$3",uid,collection,show,subject);
@@ -53,6 +56,7 @@ public sealed partial class Store {
         var prior=ReadSeriesSplitSettings(uid,true,collection).SingleOrDefault();
         if(prior!=null&&(prior.Show!=show||prior.Subject!=subject))
             throw new InvalidOperationException("原分 P 名单绑定已变化，请先核对原条目。");
+        if(!automatic&&split==null&&prior!=null)ClearCopyrightCount(uid,show,subject,collection);
         if(prior?.Recipe==split)return;
         Exec("""
             CREATE TABLE IF NOT EXISTS native_series_split_backlog(
@@ -62,7 +66,7 @@ public sealed partial class Store {
             """);
         if(split==null||prior==null)
             Exec("DELETE FROM native_series_split_backlog WHERE uid=$0 AND season=$1",uid,collection);
-        if(split!=null&&prior==null){
+        if(split!=null&&prior==null&&!automatic){
             // Pin the specific, already returned AIDs. A later stop, a changed
             // source, or the failure of a new split never inherits this grant.
             var records=NativeReviews(uid);
@@ -80,6 +84,7 @@ public sealed partial class Store {
         else Exec("INSERT OR REPLACE INTO native_series_split_policy VALUES($0,$1,$2,$3,1,$4,$5)",
             uid,collection,show,subject,JsonSerializer.Serialize(split),Guid.NewGuid().ToString("N"));
         if(prior!=null)UpdateSeriesRestarts(uid,prior,split);
+        else if(split!=null)ReplanEpisodeFallbacks(uid,collection,show,subject);
     }
     bool SeriesReturnEligible(NativePost post,NativeReview row,NativeReview[] records,NativePost[] history){
         if(!FinalReceipt(post,row)||row is not {HadPublicReceipt:false,Edit:null,PendingEdit:null,WebOrigin:null,
@@ -103,13 +108,17 @@ public sealed partial class Store {
         return read.Read()&&JsonSerializer.Deserialize<NativePost>(read.GetString(0))==post&&
             JsonSerializer.Deserialize<NativeReview>(read.GetString(1))==row;
     }
-    // Only the exact ordinary backlog adopted by this first switch leaves
-    // the old to-do list. A new episode hold always takes precedence.
+    // A receipt already queued for its first P also leaves the manual
+    // trial list. A later episode hold always takes precedence.
     internal bool SupersededBySeries(NativePost post,NativeReview row){
         if(row is not {Action:NativeReview.Stop,SeriesRound:null,PendingEdit:null,SingleSplit:null,
             Split:null,Restricted:false,BeforeRestart:null}||row.RemovedOriginal||row.HadPublicReceipt||
-            !ReceiptIdentityMatches(post,row)||!SafeSeriesReturn(row.Reason,false)||
-            ReadSeriesSplitSettings(post.Uid,true,post.Collection) is not [var policy]||
+            !ReceiptIdentityMatches(post,row)||!SafeSeriesReturn(row.Reason,false))return false;
+        if(row.AutoSplit is {} pending&&FallbackReceipt(row,post,pending)&&
+           SeriesReceiptOwner(row,pending.Show,pending.Subject,pending.Season)&&
+           Shows().Any(s=>s.Id==pending.Show&&s.Upload&&s.Tracking&&s.Download)&&
+           !HasSeriesStop(row.Uid,row.Collection))return true;
+        if(ReadSeriesSplitSettings(post.Uid,true,post.Collection) is not [var policy]||
             ActiveSeriesSplit(post.Uid,policy.Show,policy.Subject,post.Collection)!=policy||
             !Shows().Any(s=>s.Id==policy.Show&&s.Upload&&s.Tracking&&s.Download&&s.Season==post.Collection.ToString())||
             NativeSubjectsFor(post.Uid).GetValueOrDefault(policy.Show)!=policy.Subject)return false;
@@ -149,7 +158,7 @@ public sealed partial class Store {
         }
         recheck?.Invoke();
         SaveSeriesSplit(uid,collection,show,subject,recipe);
-        var message=recipe==null?"已移出分 P 名单，后续按普通流程投稿。":
+        var message=recipe==null?"已移出整部分 P 名单，单集指定不变，其余按普通规则投稿。":
             $"已加入分 P 名单，现有待投和后续各集均单独成稿，每 P {recipe.TargetSeconds} 秒，浮动 ±{recipe.JitterSeconds} 秒。";
         Event("NATIVE_SERIES_SPLIT",collection+" · "+message);
         return message+"已提交和待核稿件保持原状。";
@@ -160,10 +169,11 @@ public sealed partial class Store {
         foreach(var row in NativeReviews(uid)){
             if(row.Collection!=prior.Collection||row is not {SeriesChoice:true,Action:NativeReview.ReplacedAction,
                 Attempt:-1,PendingEdit:null,Edit:null,SingleSplit:null,BeforeRestart:{} before}||
-               row.Aid!=row.RestartAid||row.Split!=prior.Recipe||!current.TryGetValue(row.Aid,out var post)||
+               row.SeriesToken!=prior.Token||row.Aid!=row.RestartAid||row.Split!=prior.Recipe||!current.TryGetValue(row.Aid,out var post)||
                !FinalReceipt(post,row)&&!(before.HadPublicReceipt&&ReceiptIdentityMatches(post,row)&&
                    post.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核"))continue;
-            WriteReview(split==null&&before.Action is NativeReview.First or NativeReview.Second or NativeReview.Repair?before:
+            WriteReview(split==null&&(before.Action is NativeReview.First or NativeReview.Second or NativeReview.Repair||
+                before.AutoSplit!=null)?before:
                 row with{Split=split,SeriesChoice=split!=null,SeriesToken=token,Output="",Digest="",PartList=null,SplitCaption=null});
         }
     }
@@ -178,7 +188,7 @@ public sealed partial class Store {
             choice.Recipe.Validate();
             return choice.Recipe;
         }
-        if(ActiveSeriesSplit(uid,proof.ShowId,proof.Subject,collection) is {} policy)return policy.Recipe;
+        if(EffectiveEpisodeSplit(uid,proof.ShowId,proof.Subject,proof.Season,collection,item.Episode) is {} policy)return policy.Recipe;
         if(!MigrationTable("native_series_split"))return null;
         using var query=Cmd("""
             SELECT recipe FROM native_series_split

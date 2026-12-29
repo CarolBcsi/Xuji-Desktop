@@ -110,11 +110,12 @@ public sealed partial class Store {
         var item=request.Item;
         if(parts.Length<2||parts[0].Sha256!=hint.Head||item.Fresh is not {} proof||
            SeriesPartRequest.For(this,request.Uid,item) is not {} active||!request.Same(active)||
-           FindSeriesContinuation(request)!=hint)return false;
+           FindSeriesContinuation(request)!=hint||PartPolicyTable(request.Uid,request.Collection,item.Episode) is not {} table)return false;
         var now=DateTimeOffset.UtcNow;
-        using var query=Cmd("""
-            SELECT p.recipe,c.data FROM native_part_checkpoint c JOIN native_series_split_policy p
+        using var query=Cmd($"""
+            SELECT p.recipe,c.data FROM native_part_checkpoint c JOIN {table} p
               ON p.uid=c.uid AND p.season=c.season AND p.enabled=1
+                {(table=="native_episode_posting_mode"?"AND p.ep=c.ep":"")}
             WHERE c.uid=$0 AND c.season=$1 AND c.ep=$2 AND c.origin=$3 AND c.slot='ready' AND c.expires>$4
               AND p.token=$5 AND p.show_id=$6 AND p.subject=$7
             """,request.Uid,request.Collection,item.Episode,hint.Origin,now.UtcTicks,request.Token.ToString("N"),

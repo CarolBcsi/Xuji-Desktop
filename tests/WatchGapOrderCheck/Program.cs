@@ -167,6 +167,7 @@ try{
         try{request();return false;}
         catch(InvalidOperationException){return true;}
     }
+    await WatchUploadChecks.Run(path,gapOwner,first,ResetTurns,Sql,Tick,Check);
     ResetTurns();
     using(var db=new Store(path)){
         db.SetPermission(gapOwner.Id,"upload",false);

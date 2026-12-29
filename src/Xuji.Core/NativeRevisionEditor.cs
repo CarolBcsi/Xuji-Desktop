@@ -87,6 +87,14 @@ public sealed partial class NativeCreator {
             detail.State==manual.HeldState&&review.SameHeldReturn(expected.State,expected.Reason)&&
             (review.BeforeRestart is {HeldSeriesSource:true} held?held.MatchesSourceDetail(detail.State,reason):
                 detail.State==-2&&reason==review.Reason);
+        if(review.Reviewed is {Accepted:null} approved){
+            corrected=approved.Matches(review)&&approved.Binds(review,post)&&approved.State==detail.State&&
+                review.SameHeldReturn(expected.State,expected.Reason)&&review.BeforeRestart is {} prior&&
+                prior.MatchesSourceDetail(detail.State,reason)&&
+                (approved.OldCids==null?seriesSource==null:
+                    seriesSource!=null&&approved.OldCids==JsonSerializer.Serialize(seriesSource));
+            if(!corrected){reasonCode="reason_changed";return hold;}
+        }
         reasonCode=NativeReview.RightsComplaint(reason)?"rights_complaint":
             NativeReview.SexualReason(reason,review.HadPublicReceipt)&&!corrected?"sexual_hold":
             review.ManualSource!=null&&!corrected?"reason_changed":
@@ -99,7 +107,7 @@ public sealed partial class NativeCreator {
             !detail.OwnerConfirmed?"part_or_collection_mismatch":
             seriesSource==null&&detail.Cid is not >0?"cid_missing":
             detail.Category is not >0?"category_missing":
-            MediaEditHold(data,seriesSource==null) is {Length:>0} mediaHold?mediaHold:
+            MediaEditHold(data,seriesSource==null&&!review.ReviewedRestart) is {Length:>0} mediaHold?mediaHold:
             seriesSource!=null&&MediaPermission(data)=="missing"?"replace_unverified":
             detail.Copyright is not (1 or 2 or 3)?ArchiveTypeReason(arc):
             detail.Copyright==3&&MediaPermission(data)!="allowed"?"copyright_type_3":
@@ -131,15 +139,15 @@ public sealed partial class NativeCreator {
             if(allowed==null||permission.HasValue&&permission!=allowed)return hold;
             permission=allowed;
         }
-        if(seriesSource!=null&&MediaPermission(data)=="disabled"){
+        if((seriesSource!=null||review.ReviewedRestart)&&MediaPermission(data)=="disabled"){
             reasonCode="replace_disabled";
-            return NativeEditOutcome.Unavailable;
+            return detail.Copyright==3?hold:NativeEditOutcome.Unavailable;
         }
         reasonCode=permission==false?"edit_disabled":ExplicitEditRefusal(detail.Explanation)?"edit_denied":"locked";
         if(permission==false||ExplicitEditRefusal(detail.Explanation))
             return detail.Copyright==3?hold:NativeEditOutcome.Unavailable;
         // A lock without an explicit editing decision cannot authorize a new AID.
-        if(permission==null&&(detail.State==-4||review.ManualSource!=null))return hold;
+        if(permission==null&&(detail.State==-4||review.ManualSource!=null||review.ReviewedRestart))return hold;
         reasonCode="metadata_incomplete";
         if(string.IsNullOrWhiteSpace(S(arc,"tag"))||string.IsNullOrWhiteSpace(S(arc,"cover"))||
            Field(arc,"desc").ValueKind!=JsonValueKind.String||
@@ -195,6 +203,9 @@ public sealed partial class NativeCreator {
         bool HasTag,bool HasCover,bool HasDescription,bool ReasonMatches,long? Cid){
         public string[] ReasonTags {get;init;}=[];
         public string? ReasonDetail{get;init;}
+        public int? PartCount{get;init;}
+        public bool? PartOrderConfirmed{get;init;}
+        public string? ReturnCategory{get;init;}
         internal HistoricalReturnProof? ReturnProof{get;init;}
         public string[] EditFields {get;init;}=[];
         public bool RequiresTypeConversion {get;init;}
@@ -232,7 +243,10 @@ public sealed partial class NativeCreator {
         var historyDetail=ReadHistoricalReturn(data,post,review,expected,detail);
         var decision=ReadEditTarget(data,post,review,expected,out var body,out var code,historyDetail);
         string[] terms=["版权","申诉","违规","验证","风控","禁投","禁止","封禁","侵权","投诉","权利人","色情","露点",
-            "未授权","著作权","允许修改","修改后","重新投稿","锁定","无法编辑","清晰度","不适宜","受限"];
+            "未授权","著作权","允许修改","修改后","重新投稿","锁定","无法编辑","清晰度","不适宜","受限",
+            "版权问题","版权方","版权类型","版权声明","版权内容","版权原因","涉嫌版权","版权限制","版权保护",
+            "版权争议","版权受限","相关授权","获得授权","未经授权","提供授权","上传授权","请修改","请删除",
+            "不得重投","禁止投稿","不予通过","重复投稿","自行修改","重新提交","申诉通过","已解除"];
         string explanation=ArchiveReason(detail.Status,detail.Explanation);
         var richNodes=Field(arc,"desc_v2");
         bool web=detail.Copyright==3&&detail.WebOrigin!=null&&code=="edit_allowed"&&decision==null;
@@ -246,6 +260,15 @@ public sealed partial class NativeCreator {
             detail.Status.Length>0,S(arc,"tag").Length>0,S(arc,"cover").Length>0,
             Field(arc,"desc").ValueKind==JsonValueKind.String,EquivalentArchiveReason(detail.State,explanation,expected.Reason),detail.Cid){
                 ReasonTags=terms.Where(explanation.Contains).ToArray(),
+                PartCount=detail.OwnerConfirmed?detail.Parts:null,
+                PartOrderConfirmed=detail.OwnerConfirmed&&review.SeriesRound is {} round?
+                    detail.PartCids!=null&&detail.PartCids==round.Cids:null,
+                ReturnCategory=detail.State is not (-2 or -4)||!detail.OwnerConfirmed?null:
+                    detail.ReviewPending?"pending":NativeReview.RightsComplaint(explanation)?"rights_complaint":
+                    NativeReview.SexualReason(explanation,review.HadPublicReceipt)?"content_hold":
+                    NativeReview.SubmissionForbidden(explanation)?"publication_restricted":
+                    Store.ExplicitCopyrightReturn(detail.State,explanation)?"copyright_return":
+                    explanation.Contains("版权")?"copyright_check":null,
                 ReturnProof=editable?historyDetail:null,
                 ReasonDetail=editable&&historyDetail!=null?HistoricalReturnProof.Summary:
                     code=="reason_changed"&&HistoricalReturnProof.Generic(expected)&&explanation.Contains("露点")?
@@ -370,7 +393,8 @@ public sealed partial class NativeCreator {
         Action<long,long>? beforeSubmit=null,Action<string>? observe=null,Func<CancellationToken,Task>? waitForCommit=null,
         long? historicalCid=null,int? historicalCategory=null,NativeWebOrigin? historicalOrigin=null,string? historicalCaption=null,
         HistoricalReturnProof? historicalReturn=null,Action<EditInspection>? renewHistorical=null,SplitEdit? splitEdit=null,
-        Func<CancellationToken,Task>? checkSeries=null,Store? preuploadStore=null){
+        Func<CancellationToken,Task>? checkSeries=null,Store? preuploadStore=null,
+        Action<NativeArchiveReadback,string,string>? reviewedDenial=null){
         ct.ThrowIfCancellationRequested();
         const NativeEditOutcome hold=NativeEditOutcome.NeedsAttention;
         if(historicalReturn!=null&&(historicalCid!=historicalReturn.Cid||historicalOrigin==null||review.Action!=NativeReview.Repair)||
@@ -378,8 +402,18 @@ public sealed partial class NativeCreator {
            historicalCaption is not (null or "简中" or "繁中" or "简繁"))return (hold,0);
         long[]? seriesSource=null;
         if(review.SeriesRound!=null&&splitEdit==null)return (hold,0);
+        if(splitEdit!=null)preuploadStore=splitEdit.Db;
+        if(review.Reviewed is {Accepted:null} approvalSource){
+            if(!approvalSource.Matches(review)||!approvalSource.Binds(review,post)||
+                beforeSubmit==null&&splitEdit==null||historicalCid!=null||waitForCommit!=null||
+                preuploadStore!=null&&!preuploadStore.ReviewedOriginalParts(post,review))return (hold,0);
+            if(approvalSource.OldCids is {} ids){
+                if(preuploadStore==null||JsonSerializer.Deserialize<long[]>(ids) is not {Length:>1} previous)
+                    return (hold,0);
+                seriesSource=previous;
+            }
+        }
         if(splitEdit!=null){
-            preuploadStore=splitEdit.Db;
             if(beforeSubmit!=null||waitForCommit!=null||historicalCid!=null||historicalReturn!=null||
                historicalCategory!=null||renewHistorical!=null)return (hold,0);
             splitEdit=splitEdit with{Item=NativePartUpload.Freeze(splitEdit.Item)};
@@ -400,13 +434,13 @@ public sealed partial class NativeCreator {
            !post.Bvid.All(char.IsAsciiLetterOrDigit)||review.Aid!=post.Aid||review.Bvid!=post.Bvid||
            review.Collection!=post.Collection||review.Episode!=post.Episode||review.Title!=post.Title||
            review.PendingEdit!=null||splitEdit==null&&(review.Split!=null||review.PartList!=null||
-               review.Action is not (NativeReview.First or NativeReview.Second or NativeReview.Repair))||
+               !review.ReviewedRestart&&review.Action is not (NativeReview.First or NativeReview.Second or NativeReview.Repair))||
            review.Edit is {} edit&&(edit.Phase!=NativeTrafficEdit.Editing||!edit.Matches(review)||edit.FirstDigest!=review.Digest)||
            review.Output.Length==0||review.Digest.Length!=64||review.Input?.Digest is not {Length:64}||
            Directory is not {} directory||directory.Videos.Where(v=>v.Aid==post.Aid||v.Bvid==post.Bvid).Take(2).ToArray()
                is not [var expected]||expected.Aid!=post.Aid||expected.Bvid!=post.Bvid||expected.Title!=post.Title||
            EditProhibited(review.Reason)||
-           (review.ManualSource is {} approval?
+           (review.ReviewedRestart?!review.SameHeldReturn(expected.State,expected.Reason):review.ManualSource is {} approval?
                 seriesSource==null||!approval.Matches(review)||!review.SameHeldReturn(expected.State,expected.Reason):
                 expected.Reason!=review.Reason||NativeReview.SexualReason(review.Reason,review.HadPublicReceipt))||
            submittedTitle!=post.Title&&directory.Videos.Any(v=>v.Title==submittedTitle))
@@ -453,20 +487,35 @@ public sealed partial class NativeCreator {
         var before=await Get(view,ct);
         Check();
         var decision=ReadEditTarget(before,post,review,expected,out var initial,out var firstCode,historicalReturn,seriesSource);
+        if(firstCode is "copyright_restricted" or "rights_complaint"&&expected.State==-2&&
+           preuploadStore!=null&&historicalCid==null&&ReferenceEquals(Account,user)&&ReferenceEquals(Directory,directory))
+            preuploadStore.ObserveCopyrightDetail(post,review,directory,expected,ParseOwnArchive(before,post.Uid,post));
         observe?.Invoke(firstCode);
-        if(seriesSource!=null&&decision==NativeEditOutcome.Unavailable){
+        if((seriesSource!=null||review.ReviewedRestart)&&decision==NativeEditOutcome.Unavailable){
             // A refusal can lead to a separate upload. Require a second
             // owner-side decision on the unchanged, ordered original.
             await Identity(ct);
             Check();
             var denied=await Get(view,ct);
             Check();
-            if(csrf!=Csrf()||!splitEdit!.Matches(post,review)||!SameSeriesPermissions(before,denied)||
+            if(csrf!=Csrf()||splitEdit!=null&&!splitEdit.Matches(post,review)||!SameSeriesPermissions(before,denied)||
                ReadEditTarget(denied,post,review,expected,out _,out var denialCode,null,seriesSource)!=decision||
                denialCode!=firstCode||ArchiveCopyright(Field(before,"archive"))!=ArchiveCopyright(Field(denied,"archive"))||
                N(Field(before,"archive"),"tid")!=N(Field(denied,"archive"),"tid"))return (hold,0);
+            if(review.ReviewedRestart){
+                var confirmed=ParseOwnArchive(denied,post.Uid,post);
+                if(confirmed!=ParseOwnArchive(before,post.Uid,post))return (hold,0);
+                reviewedDenial?.Invoke(confirmed,firstCode,MediaPermission(denied));
+            }
         }
         if(decision is {} refusal)return (refusal,0);
+        if(seriesSource!=null&&(splitEdit==null||splitEdit.RegisterSeries==null||
+            splitEdit.Item.Parts?.Length!=seriesSource.Length)){
+            // Changing the number of existing parts can delete material.
+            // A replace flag cannot grant that separate operation or an add.
+            observe?.Invoke("part_count_change_unverified");
+            return (hold,0);
+        }
         // An imported manual archive has no old local file fingerprint.
         // Its independent, previous CID is mandatory on BOTH preflights.
         bool SameOrigin(JsonElement data)=>retained!=null?
@@ -539,7 +588,7 @@ public sealed partial class NativeCreator {
         var repeated=ReadEditTarget(fresh,post,review,expected,out var payload,out var nextCode,historicalReturn,seriesSource);
         if(repeated!=null)observe?.Invoke(nextCode);
         if(repeated!=null||!SameHistoricalPart(fresh)||!JsonNode.DeepEquals(initial,payload)||
-           csrf!=Csrf()||cid<=0||seriesSource!=null&&!SameSeriesPermissions(before,fresh))return (hold,0);
+           csrf!=Csrf()||cid<=0||(seriesSource!=null||review.ReviewedRestart)&&!SameSeriesPermissions(before,fresh))return (hold,0);
         if(splitEdit!=null&&ExtraPartPermission(fresh,files.Length)!=add){
             observe?.Invoke("add_video_changed");return (hold,0);
         }

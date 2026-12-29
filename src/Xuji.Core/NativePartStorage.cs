@@ -64,7 +64,7 @@ public sealed partial class Store {
             if(mark.ExecuteNonQuery()!=1)throw new InvalidDataException("单集分 P 授权已变化，未登记本次领取。");
             BindMergedPrefix(post);
         }else if(item.Revision==null&&item.ContinuousReview!=null&&item.PartOrigins is [{Fresh:{} proof}]&&
-            ActiveSeriesSplit(post.Uid,proof.ShowId,proof.Subject,post.Collection) is {} policy)
+            EffectiveEpisodeSplit(post.Uid,proof.ShowId,proof.Subject,proof.Season,post.Collection,post.Episode) is {} policy)
             RegisterSeriesPartClaim(post,proof,policy);
     }
     void WritePartManifest(NativePost post,int[] episodes,EpisodePart[] parts,string original){
@@ -163,7 +163,9 @@ public sealed partial class Store {
         if(row.Split==null||row.Action!=NativeReview.ReplacedAction||row.Output.Length!=0||
             !NativeReviews(row.Uid).Contains(row)||!NativePosts(row.Uid).Any(p=>p.Aid==row.Aid&&p.Episode==row.Episode&&p.Collection==row.Collection)||
             row.Input?.Digest!=sourceHash||row.Input.File!=file.Source||
-            row.SeriesRound!=null&&!AuthorizedSeriesRevision(row))throw new InvalidDataException("分 P 原片或回执有变化。");
+            row.Reviewed is {} approved&&(approved.Hash!=sourceHash||approved.File!=file.Source||
+                !NativePosts(row.Uid).Any(p=>approved.Binds(row,p))||!RevisionPreparationCurrent(row))||
+            row.SeriesRound!=null&&!CanRenderSeriesRevision(row))throw new InvalidDataException("分 P 原片或回执有变化。");
         var caption=ProgrammeAdGuard.ScreenCaption(sourceHash);
         if(ProgrammeAdGuard.NoSubtitles(caption))
             throw new InvalidDataException("明确没有中文字幕的原片不能关联分 P。");

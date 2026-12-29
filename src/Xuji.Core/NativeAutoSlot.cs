@@ -31,6 +31,7 @@ internal sealed partial class NativeAutoSlot {
     internal void ConfirmEditUnavailable(CreatorQueueItem item){
         if(!Continuous||claiming!=null||!Includes(item)||item.Revision is not
             {CanSubmitRevision:true,PendingEdit:null,WebOrigin:null} revision||
+            revision.ReviewedRestart&&!HasReviewedDenial(item)||
             revision.Split!=null&&(revision.Action!=NativeReview.ReplacedAction||item.Parts is not {Length:>0} parts||
                 revision.PartList!=System.Text.Json.JsonSerializer.Serialize(parts)||
                 NativePartUpload.Issue(item,revision.Digest)!=null))throw Changed();
@@ -426,6 +427,10 @@ internal sealed partial class NativeAutoSlot {
     }
     internal static IReadOnlySet<(string Show,int Subject,string Collection)> Preview(Store db,long uid=0)=>
         Allowed(db,true,uid).Values.Select(x=>(x.Show,x.Subject,x.Collection)).ToHashSet();
+    // This view can prove ownership of a local render only. New transfers
+    // and every submission still require the normal unpaused upload scope.
+    internal static IReadOnlySet<(string Show,int Subject,string Collection)> PreparationOwners(Store db,long uid)=>
+        Allowed(db,true,uid,maintenance:true).Values.Select(x=>(x.Show,x.Subject,x.Collection)).ToHashSet();
     internal bool MayPrepareLocal(Store db,long user,LocalQueueEntry task){
         if(!Continuous||!CoversFresh(task)||!SameWorkflow(db,user,DateTimeOffset.UtcNow))return false;
         var collection=task.Collection.ToString(CultureInfo.InvariantCulture);
@@ -569,12 +574,14 @@ internal sealed partial class NativeAutoSlot {
     }
     void TakeCore(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
         if(db.UploadQuotaUntil(user,now) is {} due)throw new UploadQuotaWaitException(user,due);
+        if(!ReferenceEquals(editUnavailable,item))RequirePriorityClaim(user,item);
         if(db.ManualUploadQueue(user).Any(x=>x.Removed&&x.Collection==item.Collection&&x.Episode==item.Episode))
             throw new InvalidOperationException("本集已由你移出上传队列，请先恢复后再投稿。");
         if(!SameScope(db,user,now)||!Includes(item)||!item.Enabled||item.Replacement||item.Review||item.HasReceipt||
             item.Fresh?.Local?.HeldSplit is {} fresh&&(db.SeriesSplitFor(user,item)==null||
                 db.NativePosts(user).Any(p=>p.Collection==fresh.Hold.Collection&&p.Episode==item.Episode))||
             Continuous&&item.Revision is {Split:not null,RestoredRemoval:false}&&!ReferenceEquals(editUnavailable,item)||
+            item.Revision is {ReviewedRestart:true}&&(!Continuous||!ReferenceEquals(editUnavailable,item)||!HasReviewedDenial(item))||
             Continuous&&item.Revision is {} mode&&!db.CurrentRevisionMode(mode)||
             item.Revision is {SingleSplit:not null} choice&&!HasCollection(choice.Collection)&&
                 (!db.SingleSplitAuthorized(user,choice)||!db.NativePosts(user).Any(p=>p.Aid==choice.Aid))||

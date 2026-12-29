@@ -81,20 +81,50 @@ partial class Program {
         void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         typeof(MainWindow).GetMethod("ShowWatchLibrary",access)!.Invoke(w,null);
         Drain();
-        var watch=Field<BangumiWatchPanel>(((ContentControl)w.FindName("SourceHost")).Content,"watch");
+        var pages=(TabControl)w.FindName("Pages");
+        var source=(SourceWorkspace)((ContentControl)w.FindName("SourceHost")).Content;
+        var tabs=Field<TabControl>(source,"tabs");
+        var watch=Field<BangumiWatchPanel>(source,"watch");
         var table=Field<DataGrid>(watch,"table");
         var open=Field<Button>(watch,"progress");
+        bool Attached()=>w.IsVisible&&watch.IsLoaded&&watch.IsVisible&&Window.GetWindow(watch)==w&&
+            table.IsLoaded&&table.IsVisible&&open.IsLoaded&&open.IsVisible&&table.Items.Count>0;
+        string State()=>$"主窗 {w.WindowState}/{w.IsVisible}，页面 {(pages.SelectedItem as TabItem)?.Header}，"+
+            $"来源页 {(tabs.SelectedItem as TabItem)?.Header}，挂载 {Window.GetWindow(watch)==w}，"+
+            $"追番 {watch.IsLoaded}/{watch.IsVisible}，列表 {table.IsLoaded}/{table.IsVisible}/{table.Items.Count}，"+
+            $"选中 {table.SelectedItems.Count}/{table.SelectedIndex}，按钮 {open.IsLoaded}/{open.IsVisible}/{open.IsEnabled}";
+        // The shell and SourceWorkspace both swap tab presenters. Let their
+        // host/Loaded work finish before interacting, never wait for a button
+        // state or repeat the selection in order to pass an assertion.
+        var loading=Stopwatch.StartNew();
+        var firstState=State();
+        while(!Attached()&&loading.Elapsed<TimeSpan.FromSeconds(8)){Thread.Sleep(10);Drain();}
+        if(!Attached())throw new InvalidOperationException($"我的追番未完成挂载 · 初始 {firstState} · 当前 {State()}");
+        if(loading.ElapsedMilliseconds>=10)Console.WriteLine($"我的追番加载 {loading.ElapsedMilliseconds} ms · {firstState} · 当前 {State()}");
+        void NoSelection(string label){
+            table.UnselectAll();
+            void AssertEmpty(string when){
+                if(!Attached()||table.SelectedItems.Count!=0||table.SelectedItem!=null||open.IsEnabled)
+                    throw new InvalidOperationException($"{label} · {when} · {State()}");
+            }
+            AssertEmpty("清空后立即");
+            Drain();
+            AssertEmpty("界面空闲后");
+            Check(true,label);
+        }
         object Item(string key)=>table.Items.Cast<object>().Single(o=>
             ((BangumiWatchRow)o.GetType().GetProperty("Item")!.GetValue(o)!).Show==key);
         var chosen=Item(id);
         Check(chosen.GetType().GetProperty("Result")!.GetValue(chosen) is "排期至第 4 话"&&
             chosen.GetType().GetProperty("Due")!.GetValue(chosen) is "—","本季更新结果使用已有排期，不借用第二季状态和下次复查时间");
-        table.UnselectAll();
-        Check(watch.IsVisible&&Window.GetWindow(watch)==w&&!open.IsEnabled,"我的追番未选中时禁用本番进度");
+        NoSelection("我的追番未选中时禁用本番进度");
         table.SelectedItem=Item(id);table.SelectedItems.Add(Item(second));
-        Check(!open.IsEnabled,"多选不猜目标作品");
+        Check(table.SelectedItems.Count==2&&!open.IsEnabled,"多选不猜目标作品");
         table.UnselectAll();table.SelectedItem=Item(id);
         Check(open.IsEnabled&&open.IsVisible,"单选追踪作品提供本番进度");
+        NoSelection("从单选清空后立即禁用本番进度，空闲刷新不复选");
+        table.SelectedItem=Item(id);
+        Check(open.IsEnabled&&open.IsVisible&&table.SelectedItems.Count==1,"再次单选时按当前追番恢复入口");
         table.ScrollIntoView(table.SelectedItem);
         CheckWidths(watch,open,"watch-selected");
         Click(open);Drain();

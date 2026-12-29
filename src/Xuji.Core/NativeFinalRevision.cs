@@ -41,8 +41,11 @@ public sealed partial class Store {
                v.Title!=row.Title&&match.SubmittedTitle!=row.Title||
                v.State!=-2&&!(v.State==-4&&v.Reason==(match.Aid==row.Aid?row:match).Reason&&
                    (v.Reason.Contains("锁定")||v.Reason.Contains("鎖定"))))return false;
-            if(NativeReview.SexualReason(v.Reason,(match.Aid==row.Aid?row:match).HadPublicReceipt)&&!(row.RestartAid>0&&match.Action==NativeReview.ReplacedAction&&
-               match.CanEdit&&match.Reason==v.Reason))return false;
+            if(NativeReview.SexualReason(v.Reason,(match.Aid==row.Aid?row:match).HadPublicReceipt)&&
+               !(row.RestartAid>0&&match.Action==NativeReview.ReplacedAction&&match.CanEdit&&match.Reason==v.Reason)&&
+               !(match.Reviewed is {Accepted:null} proof&&proof.Matches(match)&&match.Reason==v.Reason&&
+                 row.Reviewed is {Accepted:not null} accepted&&accepted.Inspection==proof.Inspection&&
+                 accepted.Hash==proof.Hash&&accepted.Binds(row,post)))return false;
         }
         return true;
     }
@@ -80,6 +83,11 @@ public sealed partial class Store {
             if(PreviousRevision(original,first.Replaces,edits,records,history) is not (var prior,var before)||
                !Follows(first,prior)||prior.Input!=first.Input)return null;
             if(prior.Passed&&prior.Action==NativeReview.Repair)return second;
+            if(prior.Reviewed is {Accepted:null} approval&&approval.Matches(prior)&&approval.Binds(prior,before)&&
+               first.Reviewed is {Accepted:not null} start&&start.Inspection==approval.Inspection&&start.Hash==approval.Hash&&
+               start.Binds(first,original)&&first.Input?.Digest==approval.Hash&&first.Input.File==approval.File&&
+               attempts.All(r=>r.Reviewed?.Inspection==approval.Inspection&&r.Reviewed.Hash==approval.Hash))
+                return second;
             if(row.RestartAid<=0||prior.Aid!=row.RestartAid||prior.Action!=NativeReview.ReplacedAction||
                !prior.CanEdit||!RestartReceipt(before,prior))return null;
         }else if(row.RestartAid>0)return null;

@@ -69,6 +69,7 @@ internal sealed partial class NativeAutoSlot {
         PreparedSeriesParts batch,NativeCategory selected,Action ready){
         var now=DateTimeOffset.UtcNow;
         var row=request.Item;
+        RequirePriorityClaim(user,row);
         if(user!=uid||request.Uid!=uid||!Continuous||category!=selected||!selected.Animation||
            !SameScope(db,user,now)||db.PostingHoldActive(user,now)||!request.Allowed(db,this)||
            !batch.Request.Same(request)||!batch.AvailableFor(PreparedSeries)||!batch.Current(db)||

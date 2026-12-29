@@ -97,8 +97,10 @@ static class ParallelSeriesCheck {
             peer.Series.Release.TrySetResult();
             await Until(ready.Task,split,"分 P 提交交接");
             check(staged.Waiting&&!split.IsCompleted&&peer.Writes==1&&peer.Merges==3&&
-                peer.Tickets.Count==3&&peer.Tickets.Zip(peer.Tickets.Skip(1)).All(t=>t.Second-t.First>=NativePreuploadSchedule.Gap),
-                "两路共用预上传时钟，三份文件合并后分 P 等候前台提交权");
+                peer.Tickets.Count==3&&peer.Tickets[1]-peer.Tickets[0]>=NativePreuploadSchedule.Gap&&
+                peer.Tickets[2]-peer.Tickets[1]==TimeSpan.FromSeconds(1)&&peer.SecondPartPrefetched&&
+                peer.Sessions.SequenceEqual([1,1,1]),
+                "不同稿共用预上传间隔，同集第二段仅提前取址，三份文件逐一确认后分 P 等候前台提交权");
             int priorReads=peer.ArchiveReads,priorSeason=peer.SeriesReads;
             peer.ChangeTarget=changeTarget;
             check(permit.AllowSeriesCommit(staged),"允许本轮唯一的分 P 最终提交");

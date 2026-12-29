@@ -37,20 +37,10 @@ public sealed partial class CreatorWorkspace {
                     if(finished.IsCompleted||slice?.NeedsFullSync==true)return;
                     if(slice!=null){
                         var snapshot=slice.Directory;
-                    // The upload retains its immutable directory. Do not park
-                    // a verified third return in the UI handoff until after POST.
-                    if(long.TryParse(uploading.Collection,out var season)&&
-                        targets.Any(p=>p.Collection==season&&slice.Patches.TryGetValue(p.Aid,out var patch)&&
-                            patch.Detail.State is -2 or -4)){
-                        using var journal=new Store(RuntimePaths.Database);
-                        var finals=journal.SeriesCommitTargets(owner.Uid,season,uploading.Episode)
-                            .Where(p=>targets.Contains(p)&&slice.CheckedAids.Contains(p.Aid)).ToArray();
-                        if(finals.Length>0&&active.ApplySeriesReturns(journal,owner,directory,slice,finals,ct)&&
-                            journal.HasSeriesStop(owner.Uid,season)){
+                        if(ApplyReturnsDuringTransfer(active,owner,grant,directory,uploading,slice,targets,ct)){
                             focusedLabel=" · 整部已停投，保留回执";
                             return;
                         }
-                    }
                         var handled=new HashSet<long>();
                         foreach(var post in targets){
                             if(finished.IsCompleted||closed||!session.Current)return;

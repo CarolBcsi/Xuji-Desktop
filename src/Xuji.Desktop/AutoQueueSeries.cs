@@ -25,6 +25,27 @@ public sealed partial class AutoQueuePanel {
         internal SeriesPartRequest[] PreparationOrder(CreatorPick pick)=>
             Ordered(pick.Choices.Where(Waiting)).OrderByDescending(x=>ReferenceEquals(x,preparing)&&
                 (preparationExpires==null||preparationExpires>DateTimeOffset.UtcNow)).ToArray();
+        // A whole series may wait days for review. The single local buffer
+        // can serve another show until a higher-ranked cut becomes possible.
+        // Upload selection below always uses the stricter turn.Allows.
+        internal static SeriesPartRequest[] PreparationGroup(IEnumerable<SeriesPartRequest> requests,UploadPriorityTurn turn){
+            var rows=requests.ToArray();
+            if(!turn.Active)return rows;
+            var first=rows.Where(x=>turn.Allows(x.Item)).ToArray();
+            if(first.Length>0||turn.Order.RequiredRank==int.MaxValue)return first;
+            return rows.OrderBy(x=>turn.Order.Rank(x.Item)).ToArray();
+        }
+        internal void RetainPreparation(NativeAutoSlot permit,IEnumerable<CreatorQueueItem> choices){
+            var all=Ordered(choices).ToArray();
+            var keep=PreparationGroup(all,permit.PriorityTurn);
+            if(keep.Length!=all.Length){
+                var selected=keep.Select(x=>x.Item.Index).ToHashSet();
+                foreach(var item in all)
+                    if(!selected.Contains(item.Item.Index)&&permit.PreparedSeries.Has(item))
+                        pending.Add(item.Item.Index);
+            }
+            permit.PreparedSeries.Retain(keep);
+        }
         internal CreatorQueueItem? VerifiedResume(CreatorQueueItem[] choices)=>
             resume is {} turn&&turn.Expires>DateTimeOffset.UtcNow&&choices.Any(x=>ReferenceEquals(x,turn.Item))?turn.Item:null;
         // Show the one-turn override in both the grid and the execution
@@ -114,9 +135,11 @@ public sealed partial class AutoQueuePanel {
             CreatorAutoSnapshot snapshot,IReadOnlyDictionary<string,int> manual,bool automatic,UploadPriorityOrder? priorities=null){
             var result=new SeriesQueue();
             var policies=db.SeriesSplitSettings(uid).Where(s=>s.Collection>0).Select(s=>s.Collection.ToString()).ToHashSet();
+            var singles=db.EpisodePostingModes(uid).Select(s=>(s.Collection.ToString(),s.Episode)).ToHashSet();
             var blocked=new HashSet<int>();
             foreach(var item in pick.Choices.Concat(pick.ParkedChoices)){
-                if(!policies.Contains(item.Collection)||item.Fresh==null||item.Fresh.Local?.HeldSplit!=null)continue;
+                if(!policies.Contains(item.Collection)&&!singles.Contains((item.Collection,item.Episode))||
+                   item.Fresh==null||item.Fresh.Local?.HeldSplit!=null)continue;
                 ct.ThrowIfCancellationRequested();
                 try{
                     if(SeriesPartRequest.For(db,uid,item) is {} request)result.Add(request,permit.PreparedSeries.Has(request));
@@ -136,8 +159,8 @@ public sealed partial class AutoQueuePanel {
                 bool Verified(SeriesPartRequest request,SeriesContinuation hint){
                     var item=request.Item;
                     if(permit.PreparedSeries.BorrowedParts(request) is not {} parts||
-                       !db.MatchesSeriesContinuation(request,hint,parts)||!item.Fresh!.Verify(ct))return false;
-                    var current=snapshot.ApplyLibrary(db).Queue.Items.SingleOrDefault(x=>x.Index==item.Index);
+                       !db.MatchesSeriesContinuation(request,hint,parts)||!item.Fresh!.VerifyForPreparation(permit,uid,ct))return false;
+                    var current=snapshot.ApplyForPreparation(db,NativePreparation.For(db,uid,permit)).Queue.Items.SingleOrDefault(x=>x.Index==item.Index);
                     return current is {Enabled:true,Review:false}&&request.Allowed(db,permit);
                 }
                 var candidates=blocked.Count==0?pick:pick with{Choices=pick.Choices.Where(i=>!blocked.Contains(i.Index)).ToArray()};
@@ -149,7 +172,7 @@ public sealed partial class AutoQueuePanel {
             if(blocked.Count!=0||pick.Next!=null&&result.Waiting(pick.Next)){
                 foreach(var item in pick.Choices){
                     if(blocked.Contains(item.Index)||result.Waiting(item))continue;
-                    if(ReferenceEquals(item,pick.Next)||item.Fresh==null||item.Fresh.Verify(ct))break;
+                    if(ReferenceEquals(item,pick.Next)||item.Fresh==null||item.Fresh.VerifyForPreparation(permit,uid,ct))break;
                     blocked.Add(item.Index);
                     pick.ExcludedByIndex[item.Index]="新成片、来源或权限已变化";
                 }
@@ -203,7 +226,11 @@ public sealed partial class AutoQueuePanel {
             Basis=next==null?"等待可投稿件。":"分 P 独立传输，继续处理已就绪的其他稿件。"};
     }
     internal SeriesPartRequest[] PendingSeries=>workflowPick==null?[]:
-        seriesQueue.PreparationOrder(workflowPick).Where(x=>Scope?.PriorityTurn.Allows(x.Item)!=false).ToArray();
+        SeriesQueue.PreparationGroup(seriesQueue.PreparationOrder(workflowPick),Scope?.PriorityTurn??UploadPriorityTurn.None);
+    internal bool PreferPriorityRender=>Scope?.PriorityTurn is {} turn&&turn.Order.RequiredRank<int.MaxValue&&
+        !PendingSeries.Any(x=>turn.Allows(x.Item));
+    internal bool MayPrepareSeries(NativeAutoSlot permit,CreatorQueueItem candidate)=>
+        permit.PriorityTurn.Allows(candidate)||ReferenceEquals(Scope,permit)&&PreferPriorityRender;
     internal SeriesPartRequest? RenderingSeries;
     const string SeriesStage="整部名单分 P";
     const string SeriesWait="等待分 P 切片并核验全部分段，完成后按原顺序排片。";

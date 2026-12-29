@@ -134,6 +134,7 @@ internal static class CreatorLabels {
         if(row.Edit!=null)return row.Summary;
         if(row.RemovedOriginal)return "原稿已移除，核对替换原片";
         if(row.Action==NativeReview.SexualHold)return "本集停投，换源后恢复";
+        if(row.PendingEpisodeSplit)return row.Summary;
         if(row.Action==NativeReview.Stop)return "本集停投，见「停投与恢复」";
         return row.Summary;
     }

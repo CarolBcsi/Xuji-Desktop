@@ -20,11 +20,15 @@ internal sealed record CreatorFreshProof(string Database, string ShowId, int Sub
     }
     internal static string FormatFreshTitle(string title,string caption)=>FormatTitle(title,caption);
     internal bool Matches(CreatorQueueItem row)=>row with{Fresh=null,BatchGate=null}==Item;
-    internal bool Verify(CancellationToken token){
+    internal bool Verify(CancellationToken token)=>VerifyForPreparation(null,0,token);
+    internal bool VerifyForPreparation(NativeAutoSlot? permit,long uid,CancellationToken token){
         try{
+            token.ThrowIfCancellationRequested();
             if(!File.Exists(Database))return false;
             using var db=new Store(Database);
-            if(Local is {} local)return db.VerifyLocal(local,this,token);
+            var preparation=NativePreparation.For(db,uid,permit);
+            if(permit is {Continuous:true}&&(preparation==null||!preparation.Includes(this)))return false;
+            if(Local is {} local)return db.VerifyLocal(local,this,token,preparation);
             using var clip=db.VerifyDeskClip(ShowId,Season,Item.Episode,Intake,true,token).GetAwaiter().GetResult();
             if(clip.File!=Item.File||clip.Sha256!=Digest||clip.Bytes<=1024*1024)return false;
             // Recheck ownership, sample exclusions, provenance and switches after hashing.
@@ -32,7 +36,7 @@ internal sealed record CreatorFreshProof(string Database, string ShowId, int Sub
             db.ReadHome(()=>{
                 var job=db.Intakes().SingleOrDefault(j=>j.Id==Intake);
                 var owner=db.Shows().SingleOrDefault(x=>x.Season==Item.Collection&&(Item.Collection!=""||x.Id==ShowId));
-                current=job!=null&&owner?.Id==ShowId&&db.FreshProof(job,owner,Item)==this;
+                current=job!=null&&owner?.Id==ShowId&&db.FreshProof(job,owner,Item,preparation)==this;
             });
             token.ThrowIfCancellationRequested();
             return current;
@@ -61,13 +65,15 @@ public sealed partial class Store {
         return null;
     }
 
-    internal CreatorFreshProof? FreshProof(IntakeJob job,ShowRow owner,CreatorQueueItem item){
+    internal CreatorFreshProof? FreshProof(IntakeJob job,ShowRow owner,CreatorQueueItem item,
+        NativePreparation? preparation=null){
         if(job.State!="ready"||job.Error!=""||job.Bind||job.RenderId<=0||job.Show!=owner.Id||
            job.Output!=item.File||job.Episode!=item.Episode||item.Collection!=owner.Season||
            !owner.Tracking||!owner.Download||!owner.Upload||MigrationExcluded(owner.Id)||IsShowRemoved(owner.Id)||
            !ReceptionRule(job.Show,job.Season).Includes(job.Episode)||IsReviewBlocked(job.Show,job.Season,job.Episode)||
-           Pauses().Any(p=>p.Paused&&(p.Scope=="upload"||p.Scope=="show"&&p.Key==job.Show)))return null;
+           Pauses().Any(p=>p.Paused&&(p.Scope==(preparation==null?"upload":"preparation")||p.Scope=="show"&&p.Key==job.Show)))return null;
         if(BangumiFor(job.Show) is not {} subject||
+           preparation!=null&&!preparation.Owners.Contains((job.Show,subject,item.Collection))||
            !ProgrammeEpisodeAllowed(job.Show,subject,job.Season,job.Episode,local:true)||
            BangumiEntries().SingleOrDefault(e=>e.Id==subject) is not {} entry||
            ReadRoute(job.Id,true) is not {} route||route.Source!=job.Site&&!AlternateVerified(job,route)||
@@ -120,7 +126,8 @@ public sealed partial class Store {
 }
 
 public sealed partial record CreatorAutoSnapshot {
-    public CreatorAutoSnapshot WithFresh(Store db){
+    public CreatorAutoSnapshot WithFresh(Store db)=>WithFreshForPreparation(db,null);
+    internal CreatorAutoSnapshot WithFreshForPreparation(Store db,NativePreparation? preparation){
         var legacy=Queue.Items.Where(x=>x.Fresh==null).ToArray();
         var ids=legacy.Select(x=>x.Index).ToHashSet();
         var fresh=new List<CreatorQueueItem>();
@@ -144,7 +151,7 @@ public sealed partial record CreatorAutoSnapshot {
                     var known=history[collection].Where(h=>h.Title=="").Select(h=>h.Episode).Distinct().ToArray();
                     var item=new CreatorQueueItem(index,collection,name,job.Episode,suggestion.Title,job.Output,
                         "done","pending",false,false,false,false,null,true,known);
-                    if(db.FreshProof(job,owner,item) is {} proof)fresh.Add(proof.Item with{Fresh=proof});
+                    if(db.FreshProof(job,owner,item,preparation) is {} proof)fresh.Add(proof.Item with{Fresh=proof});
                 }catch(Exception e)when(CreatorFreshProof.Rejected(e)){/* One damaged intake cannot admit or block another. */}
             }
         });

@@ -88,7 +88,7 @@ public sealed partial class CreatorWorkspace {
     }
     internal async Task<string?> ChangeSeriesRecipe(SeriesUiContext context,SeriesSplitRow row,EpisodeSplit? recipe,Func<string,bool> confirm){
         using var db=new Store(RuntimePaths.Database);
-        string message=recipe==null?$"从分 P 名单移出《{row.Name}》，以后按普通流程投稿。":
+        string message=recipe==null?$"移出《{row.Name}》的整部分 P 设置，保留单集指定。":
             $"《{row.Name}》当前和今后的适用集按分 P 投稿。{EpisodeSplitEditor.Describe(recipe,true)}\n{EpisodeSplitEditor.SeriesRule}";
         if(!PrepareSeriesChange(db,context,message,confirm,false))return null;
         return await ApplySeriesChange(context,(work,_,check)=>{

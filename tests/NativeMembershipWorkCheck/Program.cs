@@ -144,6 +144,7 @@ static partial class Program {
             "membership add/readback/sort neither clears nor extends posting gates");
         Assert(db.NativePosts(99).Length==0&&db.NativeReviews(99).Length==0,"membership work does not create posting or review receipts");
         await ReceiptReadback(client,fake,db,path,grant);
+        await PausedMembershipChecks(root);
         await MemberTitleWorkChecks(root);
         Console.WriteLine("PASS persisted daily-quota and frequency gates allow membership add, readback and numeric sorting without changing either gate");
         Console.WriteLine("PASS membership execution, independent readback, collection dedup, foreign fence, receipt isolation, fresh publication");

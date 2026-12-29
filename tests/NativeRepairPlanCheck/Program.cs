@@ -113,6 +113,9 @@ Check(keys.Post.Aid==3&&keys.Post.Sha256==""&&keys.Post.Updated==default&&keys.R
     "核对身份不伪造本机文件指纹、不新增本机已受理回执");
 var detail=new NativeCreator.EditInspection("NeedsAttention","copyright_restricted",-4,true,true,true,true,true,
     false,true,true,true,true,false,1003);
+PausedRepairChecks.Run(root,Show,Uid,current,plan,detail,Check);
+db.IndexPublished(session,Uid,current);
+db.IndexRepairPlan(session,Uid,current,[plan]);
 Check(db.HistoricalEvidence(plan)==null&&!db.SaveHistoricalInspection(plan,current,detail with{OwnerConfirmed=false})&&
     !db.SaveHistoricalInspection(plan,current,detail with{State=0}),"账号未核实或状态已变化时不记录结论");
 Check(db.SaveHistoricalInspection(plan,current,detail)&&db.HistoricalEvidence(plan) is {Prohibited:true} proof&&

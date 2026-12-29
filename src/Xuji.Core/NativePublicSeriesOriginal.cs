@@ -40,6 +40,20 @@ public sealed partial class Store {
 public sealed partial class NativeCreator {
     DateTimeOffset nextSeriesCandidate;
     readonly Dictionary<(long Uid,Guid Token,long Aid),DateTimeOffset> seriesProbes=new();
+    // A title is just an ordering hint for a read. PublicMemberTarget still
+    // checks the complete account, group and episode before any inspection.
+    internal static IEnumerable<(SeriesSplitSetting Policy,long Aid)> PublicSeriesProbeOrder(
+        CreatorDirectory directory,SeriesSplitSetting[] settings,UploadPriorityOrder order){
+        var groups=directory.Seasons.Where(g=>g.State==0).ToDictionary(g=>g.Id);
+        var members=settings.Where(s=>groups.ContainsKey(s.Collection))
+            .SelectMany(s=>groups[s.Collection].Members.Select(aid=>(Policy:s,Aid:aid)));
+        if(!order.Any)return members;
+        var singles=order.Targets.Where(t=>t.Episode>0).Select(t=>t.Collection).ToHashSet();
+        var titles=singles.Count>0?directory.Videos.ToDictionary(v=>v.Aid,v=>v.Title):null;
+        return members.OrderBy(x=>order.Rank(x.Policy.Collection,
+            titles!=null&&singles.Contains(x.Policy.Collection.ToString())&&titles.TryGetValue(x.Aid,out var title)?
+                ExistingOrder.Episode(title):0));
+    }
     // Called by a single long-preparation lane. One inspection per tick;
     // a read failure never grants a repost or occupies a submission slot.
     internal async Task ProbePublicSeriesAsync(Store db,long uid,CreatorDirectory directory,NativeAutoSlot grant,
@@ -52,32 +66,29 @@ public sealed partial class NativeCreator {
         var settings=db.SeriesSplitSettings(uid).Where(p=>p.Collection>0&&grant.HasCollection(p.Collection)).ToArray();
         if(settings.Length==0)return;
         var posts=db.NativePosts(uid).Select(p=>p.Aid).ToHashSet();
-        foreach(var policy in settings){
-            if(directory.Seasons.SingleOrDefault(g=>g.Id==policy.Collection) is not {State:0} group)continue;
-            foreach(var aid in group.Members){
-                var key=(uid,policy.Token,aid);
-                if(posts.Contains(aid)||seriesProbes.ContainsKey(key))continue;
-                if(!current()||!ReferenceEquals(Directory,directory))return;
-                if(PublicMemberTarget(db,uid,directory,aid) is not {} target||target.Setting!=policy||
-                   !allowed(policy.Collection,target.Episode)||db.PublicSeriesPending(uid,policy.Collection,target.Episode))continue;
-                seriesProbes[key]=now.AddMinutes(20);
-                string step="本人稿件";
-                using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                limit.CancelAfter(TimeSpan.FromSeconds(25));
-                try{
-                    var read=await ReadPublicSeriesSnapshotAsync(db,uid,directory,aid,policy.Token,limit.Token,
-                        stage:s=>step=s).ConfigureAwait(false);
-                    if(!current()||!ReferenceEquals(Directory,directory)||!allowed(policy.Collection,target.Episode))return;
-                    if(read!=null)db.OfferPublicSeriesSource(directory,read);
-                    db.NoteSeriesMember(policy.Collection,target.Episode,
-                        read==null?step+"待核，保留公开原稿":"已核对公开单 P 的原稿权限、声明及合集顺序，未修改稿件");
-                }catch(Exception ex)when(!ct.IsCancellationRequested&&ex is not OutOfMemoryException){
-                    if(VerificationRequired(ex))throw;
-                    if(RequiresPause(ex)||NeedsLogin(ex))nextSeriesCandidate=now.AddMinutes(30);
-                    if(current())db.NoteSeriesMember(policy.Collection,target.Episode,step+"只读核验未完成，保留公开原稿");
-                }
-                return;
+        foreach(var (policy,aid) in PublicSeriesProbeOrder(directory,settings,grant.PriorityTurn.Order)){
+            var key=(uid,policy.Token,aid);
+            if(posts.Contains(aid)||seriesProbes.ContainsKey(key))continue;
+            if(!current()||!ReferenceEquals(Directory,directory))return;
+            if(PublicMemberTarget(db,uid,directory,aid) is not {} target||target.Setting!=policy||
+               !allowed(policy.Collection,target.Episode)||db.PublicSeriesPending(uid,policy.Collection,target.Episode))continue;
+            seriesProbes[key]=now.AddMinutes(20);
+            string step="本人稿件";
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(25));
+            try{
+                var read=await ReadPublicSeriesSnapshotAsync(db,uid,directory,aid,policy.Token,limit.Token,
+                    stage:s=>step=s).ConfigureAwait(false);
+                if(!current()||!ReferenceEquals(Directory,directory)||!allowed(policy.Collection,target.Episode))return;
+                if(read!=null)db.OfferPublicSeriesSource(directory,read);
+                db.NoteSeriesMember(policy.Collection,target.Episode,
+                    read==null?step+"待核，保留公开原稿":"已核对公开单 P 的原稿权限、声明及合集顺序，未修改稿件");
+            }catch(Exception ex)when(!ct.IsCancellationRequested&&ex is not OutOfMemoryException){
+                if(VerificationRequired(ex))throw;
+                if(RequiresPause(ex)||NeedsLogin(ex))nextSeriesCandidate=now.AddMinutes(30);
+                if(current())db.NoteSeriesMember(policy.Collection,target.Episode,step+"只读核验未完成，保留公开原稿");
             }
+            return;
         }
     }
 }

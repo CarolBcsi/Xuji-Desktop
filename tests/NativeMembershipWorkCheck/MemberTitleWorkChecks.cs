@@ -119,9 +119,14 @@ static partial class Program {
             await Block(()=>Run());
         }
         fake.Mode="";
-        await Block(()=>Run(verify:()=>{db.SetScopePaused("upload","",true);return Task.CompletedTask;}));
-        db.SetScopePaused("upload","",false);
+        await Block(()=>Run(verify:()=>{db.SetScopePaused("preparation","",true);return Task.CompletedTask;}));
+        db.SetScopePaused("preparation","",false);
         Assert(!File.Exists(path)&&fake.Writes==0,"all preflight failures preserve the collection");
+        db.SetScopePaused("upload","",true);
+        Assert(!NativeMembershipAudit.Plan(db,99,client.Directory!).Any(i=>i.TitleReady)&&
+            NativeMembershipAudit.PlanForWorkflow(db,99,client.Directory!,grant).Single(i=>i.Video.Aid==1)==item,
+            "a paused upload does not grant title edits to a standalone session");
+        await Block(()=>Run(solo));
         fake.Mode="disconnect";
         try{await Run();throw new Exception("disconnect not observed");}catch(HttpRequestException){}
         Assert(fake.Writes==1&&NativeMemberTitleWork.Read(path)!=null,"uncertain response leaves durable title fence");
@@ -129,8 +134,10 @@ static partial class Program {
         File.WriteAllText(path,JsonSerializer.Serialize(pending with{
             MemberCids=null,Item=pending.Item with{Action="仅核展示名",Blocked="旧版待核"}}));
         fake.Mode="";
-        item=await Sync();
-        Assert((await Run()).Contains("回读")&&!File.Exists(path)&&fake.Writes==1,"independent recovery never repeats POST");
+        item=NativeMembershipAudit.PlanForWorkflow(db,99,await client.Sync(null,default),grant).Single(i=>i.Video.Aid==1);
+        Assert((await Run()).Contains("回读")&&!File.Exists(path)&&fake.Writes==1&&db.ManualUploadPaused()&&
+            !grant.SameScope(db,99,DateTimeOffset.UtcNow),"independent recovery never repeats POST or resumes posting");
+        db.SetScopePaused("upload","",false);
         fake.Current=Label(1).Replace("简中字幕","中文字幕");
         item=await Sync();
         await Block(()=>Run());

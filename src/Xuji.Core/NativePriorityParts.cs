@@ -70,8 +70,7 @@ public sealed partial class Store {
            !turn.Order.Targets.SequenceEqual(UploadPriorities(uid).Targets)||!grant.PriorityReadScope(this,uid,now))return [];
         var target=turn.Order.Targets[turn.First];
         if(!long.TryParse(target.Collection,out var collection)||!grant.HasCollection(collection)||
-           !grant.OriginReady(target.Subject,now)||HasSeriesStop(uid,collection)||SeriesUploadHeld(target.Show)||
-           ActiveSeriesSplit(uid,target.Show,target.Subject,collection) is not {} policy)return [];
+           !grant.OriginReady(target.Subject,now)||HasSeriesStop(uid,collection)||SeriesUploadHeld(target.Show))return [];
         var posts=NativePosts(uid);
         var input=foreground.Fresh!;
         var manual=ManualUploadQueue(uid);
@@ -79,7 +78,7 @@ public sealed partial class Store {
                x.Episode==foreground.Episode) is not {Stage:"传输中",Aid:0,Bvid:""} active||
            active.Title!=foreground.Title||active.Sha256!=input.Digest||active.Updated==default||active.Updated>cutoff||
            !ValidRevisionDigest(active.Sha256)||PartMembershipManifest(active)!=null||HasSeriesReservation(active)||
-           HasSeriesStop(uid,active.Collection)||ReadSeriesSplitSettings(uid,true,active.Collection).Length!=0||
+           HasSeriesStop(uid,active.Collection)||EffectiveEpisodeSplit(uid,input.ShowId,input.Subject,input.Season,active.Collection,active.Episode)!=null||
            manual.Any(x=>x.Removed&&x.Collection==foreground.Collection&&x.Episode==active.Episode)||
            !PriorityEpisodeAllowed(input.ShowId,input.Subject,active.Episode,input.Season))return [];
         var removed=manual.Where(x=>x.Collection==target.Collection&&x.Removed)
@@ -91,6 +90,8 @@ public sealed partial class Store {
                post.Updated>=cutoff||removed.Contains(post.Episode)||grant.IsClaiming(collection,post.Episode)||
                !grant.EpisodeReady(target.Collection,post.Episode,now)||!grant.SynopsisReady(target.Collection,post.Episode,now)||
                NativeAutoSlot.RefusalRecheck(this,post) is not {} due||due>cutoff||PartRefusalUntil(post)!=due||
+               CurrentEpisodeSetting(uid,collection,post.Episode) is not {} policy||
+               policy.Show!=target.Show||policy.Subject!=target.Subject||
                SubmittedSeriesToken(post)!=policy.Token||SeriesPartPurpose(post) is not {} purpose||
                PriorityPartOrigin(post) is not {} origin||PartMembershipManifest(post) is not {Length:>0} manifest||
                posts.Any(other=>other!=post&&(other.Title==post.Title||other.Sha256==post.Sha256))||

@@ -107,6 +107,20 @@ static partial class Program {
                 ButtonFor("priorityClear").ActualWidth>=54,"窄弹层可读且置顶和清空可达");
             Select(list,0);
             Check(top.IsEnabled&&ButtonFor("priorityRemoveSeries").IsEnabled,"弹层选择整部独立于下方的单集选择");
+            Check(ButtonFor("priorityRelease").Content as string=="仅优先可投"&&
+                Read<TextBlock>(panel,"priorityDetail").Text.Contains("待核"),
+                "默认整部优先会显示未核实的已播范围与明确放行入口");
+            await Apply("priorityRelease");
+            Check(db.UploadPriorities(account).Targets.ToArray() is [{Episode:8},{Episode:0,ReadyOnly:true}]&&
+                db.ManualUploadQueue(account).SequenceEqual(manual),"仅优先可投只改所选作品，不改同一部单集优先和原顺序");
+            Rows();Click("orderTab");Select(upload,8);PriorityList();
+            Check(ButtonFor("priorityRelease").Visibility==Visibility.Collapsed,"单集没有整部放行操作");
+            Select(list,0);
+            Check(ButtonFor("priorityRelease").Content as string=="等整部完成","仅可投可明确恢复整部优先");
+            await Apply("priorityRelease");
+            Check(db.UploadPriorities(account).Targets.ToArray() is [{Episode:8},{Episode:0,WholeSeries:true}],
+                "恢复后逐集核对，保留原优先顺位");
+            Rows();Click("orderTab");Select(upload,8);PriorityList();Select(list,0);
             await Apply("priorityFirst");
             Check(db.UploadPriorities(account).Targets.Select(x=>x.Episode).SequenceEqual([0,8])&&
                 db.ManualUploadQueue(account).SequenceEqual(manual),"整部可移回首位，原手动顺序不变");

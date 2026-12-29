@@ -66,7 +66,7 @@ try{
             fixture.Merged==(ok||merge?1:0)&&fixture.Other==0&&stream.Position==0,
             scenario+" · 仅复用原任务同一分片，不重发初始化、合并、投稿或编辑");
         if(ok){
-            Check(failure==null&&filename=="fixture"&&cid==73&&fixture.Progress.Count==3+retries&&
+            Check(failure==null&&filename=="fixture"&&cid==73&&fixture.WaitForMerge&&fixture.Progress.Count==3+retries&&
                 fixture.Progress.SequenceEqual(fixture.Progress.Order())&&fixture.Progress[^1]==expected.Length&&
                 fixture.Progress.Count(p=>p==Fixture.Block)==1+retries&&fixture.Buffer is {Length:65536},
                 scenario+" · 共用 64 KiB，按偏移重读，进度单调，合并清单无重复");
@@ -107,6 +107,7 @@ sealed class Fixture(string scenario,byte[] expected):HttpMessageHandler,IProgre
     internal int Tickets,Initialized,Merged,Other;
     internal readonly List<int> Puts=[];
     internal readonly List<long> Progress=[];
+    internal bool WaitForMerge;
     internal byte[]? Buffer;
     internal Action? Change,Backoff;
     public void Report(NativeProgress value){
@@ -115,6 +116,7 @@ sealed class Fixture(string scenario,byte[] expected):HttpMessageHandler,IProgre
                 throw new Exception("建立传输前不可虚增进度或倒退");
             return;
         }
+        if(value.Step.Contains("等待平台合并确认"))WaitForMerge=value.Total==value.Bytes&&value.Bytes>0&&Merged==0;
         Progress.Add(value.Bytes);
         if(value.Step.Contains("重试"))Backoff?.Invoke();
     }

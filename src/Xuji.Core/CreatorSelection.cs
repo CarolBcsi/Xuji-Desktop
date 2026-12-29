@@ -51,6 +51,18 @@ public static class CreatorSelection
                                    Dictionary<string,string[]>? byCollection=null,NativePost[]? receipts=null,
                                    bool ascending=false,CreatorQueueItem? requested=null,
                                    IReadOnlyDictionary<string,int>? manualOrder=null,IReadOnlySet<string>? removed=null,
+                                   PriorityMode? priorityMode=null,Func<CreatorQueueItem,int>? priorityTarget=null)=>
+        PickForPreparation(null,0,index,plans,history,now,gapFirst,directory,cancellation,observed,
+            byCollection,receipts,ascending,requested,manualOrder,removed,priorityMode,priorityTarget);
+
+    internal static CreatorPick PickForPreparation(NativeAutoSlot? permit,long uid,
+                                   CreatorQueueIndex index,TitlePlan[] plans,TitlePrior[] history,
+                                   DateTimeOffset now,bool gapFirst=false,CreatorDirectory? directory=null,
+                                   CancellationToken cancellation=default,
+                                   Action<CreatorQueueItem,CreatorDirectoryPlan>? observed=null,
+                                   Dictionary<string,string[]>? byCollection=null,NativePost[]? receipts=null,
+                                   bool ascending=false,CreatorQueueItem? requested=null,
+                                   IReadOnlyDictionary<string,int>? manualOrder=null,IReadOnlySet<string>? removed=null,
                                    PriorityMode? priorityMode=null,Func<CreatorQueueItem,int>? priorityTarget=null)
     {
         if (index?.Items == null || index.Items.Any(x => x == null) ||
@@ -171,7 +183,7 @@ public static class CreatorSelection
             if(requested!=null&&selected<0)return Unavailable();
             var firstChoice=selected<0?Choices()[0]:eligible[selected].Item;
             var pick=eligible.Single(x=>ReferenceEquals(x.Item,firstChoice));
-            if(pick.Item.Fresh is {} proof&&!proof.Verify(cancellation)){
+            if(pick.Item.Fresh is {} proof&&!proof.VerifyForPreparation(permit,uid,cancellation)){
                 const string why="新成片、来源或权限已变化";
                 excluded[why]=excluded.GetValueOrDefault(why)+1;
                 excludedByIndex[pick.Item.Index]=why;

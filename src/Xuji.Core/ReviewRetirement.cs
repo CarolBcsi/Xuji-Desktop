@@ -20,7 +20,7 @@ public sealed partial class Store {
         return c.ExecuteScalar() is long value?value:0;
     }
     void RetireReviewWork(string show,int season,int episode,string at){
-        InitIntakes();InitInbox();InitRenderQueue();InitShortBatch();InitDeliveries();InitTransfers();
+        InitIntakes();InitInbox();InitRenderQueue();InitShortBatch();InitDeliveries();InitTransfers();InitSubmissions();
         Exec("""
             CREATE TABLE IF NOT EXISTS review_stops(id INTEGER PRIMARY KEY,show_id TEXT NOT NULL,season INTEGER NOT NULL,
                 episode INTEGER NOT NULL,at TEXT NOT NULL,summary TEXT NOT NULL);

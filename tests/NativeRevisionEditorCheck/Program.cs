@@ -12,6 +12,7 @@ try{
     using(var output=File.Create(file))output.SetLength(1_200_000);
     using var input=File.OpenRead(file);
     var digest=Convert.ToHexString(SHA256.HashData(input));
+    await ReviewedSourceChecks.Run(file,digest);
     await EditHistoryTests.CheckReplies(file,digest);
     foreach(var scenario in new[]{"ok","caption","captionConflict","scalar","absent","missingType","badSwitch","badType","badNumber","traffic","stage","stageRefreshing","stageMissing","stageUnverified","stageUserChanged","stageChanged","stageStop","lockedIntent","locked","priorRejection","notEditable","conflict","wrongAccount",
         "wrongAid","foreignOwner","wrongTitle","pending","multipart","complaint","quota","missingCsrf",

@@ -3,6 +3,7 @@ namespace Xuji.Core;
 // The row carries the exact selection the operator saw. Re-read it before
 // committing a change so a later decision for the same episode cannot be reset.
 public sealed record PostingHold(string ShowId,string Title,long Collection,int Episode,long Aid,string Reason){
+    public bool FinalStop=>Series?.Final==true;
     public bool RemovedOriginal=>Review?.RemovedOriginal==true;
     public bool NeedsNewSource=>RemovedOriginal||Review?.Action==NativeReview.SexualHold;
     public bool RequiresManualCheck=>Review?.Action==NativeReview.SexualHold;
@@ -26,7 +27,15 @@ public sealed partial class Store {
         var posts=NativePosts(uid).Where(p=>p.Aid>0).ToLookup(p=>p.Aid);
         var reviews=NativeReviews(uid);
         var policies=ReadSeriesSplitSettings(uid,true).ToDictionary(p=>p.Collection);
-        foreach(var hold in NativeSeriesHolds(uid)){
+        var seriesHolds=NativeSeriesHolds(uid);
+        var final=seriesHolds.Where(h=>h.Final).Select(h=>h.Collection).ToHashSet();
+        foreach(var hold in seriesHolds){
+            if(hold.Final){
+                rows.Add(new(hold.Show,hold.Title,hold.Collection,0,0,hold.Reason){
+                    Series=hold,Subject=hold.Subject,Policy=policies.GetValueOrDefault(hold.Collection),
+                    CheckBlock="仅可在“停投与恢复”中单独解除最终停投，不可直接恢复投稿。"});
+                continue;
+            }
             var counted=AutoStopEpisodes(hold);
             var published=reviews.Where(r=>r.Uid==uid&&r.Collection==hold.Collection&&counted.Contains(r.Episode)&&
                 r.HadPublicReceipt&&posts[r.Aid].Any(p=>ReceiptIdentityMatches(p,r))).Select(r=>r.Episode).Distinct().Order().ToArray();
@@ -52,7 +61,8 @@ public sealed partial class Store {
             var id=owner?.Id??"";
             var policy=policies.GetValueOrDefault(row.Collection);
             var subject=subjects.GetValueOrDefault(id);
-            string block=row.PendingEdit!=null?"原稿编辑待核，请先核对平台回执。":
+            string block=final.Contains(row.Collection)?"整部已最终停投。解除最终停投后仍需单独核对本集。":
+                row.PendingEdit!=null?"原稿编辑待核，请先核对平台回执。":
                 manifest==""?"原分 P 稿涉及多集或清单不全，不能按单集恢复。":
                 NativeReview.PlatformHold(row.Reason)&&!row.MayCheckLockedSource||NativeReview.SubmissionForbidden(row.Reason)?
                     "原稿有平台限制，请先核对审核结果。":
@@ -79,6 +89,8 @@ public sealed partial class Store {
     RemovedSourceReceipt? RequirePostingHold(long uid,PostingHold item,CreatorDirectory directory){
         if(uid<=0||!NativeRepairPlan.Complete(directory))
             throw new InvalidDataException("请先同步当前账号，核对稿件和合集。");
+        if(item.FinalStop||FinalSeriesBlocked(uid,item.ShowId,item.Subject,item.Collection))
+            throw new InvalidDataException("整部已最终停投。请在“停投与恢复”查看原因，不能直接开启投稿或指定单集。");
         if(!PostingHolds(uid).Contains(item)||item.ShowId.Length==0||item.Subject<=0||
             Shows().Where(s=>s.Season==item.Collection.ToString()).ToArray() is not [var show]||
             show.Id!=item.ShowId||!show.Download||!show.Tracking||NativeSubjectsFor(uid).GetValueOrDefault(show.Id)!=item.Subject||
@@ -116,11 +128,11 @@ public sealed partial class Store {
         var owners=directory.Seasons.Where(s=>s.Members.Contains(prior.Aid)).ToArray();
         if(directory.Videos.Where(v=>v.Aid==item.Aid||v.Bvid==prior.Bvid).ToArray() is not [var video]||
            video.Aid!=item.Aid||video.Bvid!=prior.Bvid||video.Title!=prior.Title||!prior.SameHeldReturn(video.State,video.Reason)||
-           owners.Length!=0&&(!prior.HeldSeriesSource||owners is not [{Complete:true,State:0} own]||
+           owners.Length!=0&&(prior.Action!=NativeReview.SexualHold||owners is not [{Complete:true,State:0} own]||
                own.Id!=prior.Collection||own.Count!=own.Members.Length||own.Members.Count(a=>a==prior.Aid)!=1))
             throw new InvalidDataException("当前回执未确认退回或锁定，或原稿的合集归属不符。请同步后再核对。");
         var related=NativeReviews(uid).Where(x=>x.Collection==prior.Collection&&x.Episode==prior.Episode).ToArray();
-        var names=prior.HeldSeriesSource?new NativeAlias.Names(show.Site,NativeAlias.For(this,show.Season,directory)):null;
+        var names=prior.Action==NativeReview.SexualHold?new NativeAlias.Names(show.Site,NativeAlias.For(this,show.Season,directory)):null;
         if(directory.Videos.Any(v=>v.Aid!=prior.Aid&&(v.Title==prior.Title||related.Any(x=>x.Aid==v.Aid||x.Bvid==v.Bvid)||
             names!=null&&ExistingOrder.Episode(v.Title)==prior.Episode&&names.Exact(ExistingOrder.Stem(v.Title)))&&
             (v.State!=-2||NativeReview.PlatformHold(v.Reason)||NativeReview.SubmissionForbidden(v.Reason)||directory.Seasons.Any(s=>s.Members.Contains(v.Aid))||
@@ -129,10 +141,12 @@ public sealed partial class Store {
         return null;
     }
 
-    static string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source,CreatorDirectory directory)=>
+    string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source,CreatorDirectory directory)=>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
             new{uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,item.SeriesEnabled,
-                heldState=item.Review?.HeldSeriesSource==true?directory.Videos.Single(v=>v.Aid==item.Aid).State:0,
+                heldState=item.RequiresManualCheck?directory.Videos.Single(v=>v.Aid==item.Aid).State:0,
+                choice=item.Review?.Reviewed is {} approved?EpisodePostingMode(uid,item.ShowId,item.Subject,
+                    approved.Season,item.Collection,item.Episode)?.Token:null,
                 item.Receipt,item.Review,item.Policy,token=item.Policy?.Token,source.File,source.Digest,source.Changed})));
     // Compatibility for callers that only receive a message from Check.
     // UI and MCP pass the inspection version explicitly across Store instances.
@@ -160,18 +174,25 @@ public sealed partial class Store {
         ResumeVerifiedHoldAsync(uid,item,directory,ct,split,null,null);
     static NativeReview RestartPosting(NativeReview row,CreatorDirectory directory,
         (string File,string Digest,bool Changed) source,EpisodeSplit? split,RemovedSourceReceipt? removed=null,
-        ManualSeriesSource? manual=null){
+        ManualSeriesSource? manual=null,ReviewedSource? reviewed=null){
+        if(row.Reviewed is {} used&&reviewed==null&&(source.File!=used.File||source.Digest!=used.Hash))
+            throw new InvalidDataException("原片已变化，须先重新核对本集并明确确认替换。");
         var restored=row with{Attempt=-1,Passed=false,PreviouslyPublic=row.HadPublicReceipt,
             Action=NativeReview.ReplacedAction,RestartAid=row.Aid,RemovedSource=removed,
             BeforeRestart=row with{BeforeRestart=null,SingleSplit=null},Split=split,PartList=null,SingleSplit=null,
             Input=new(source.File,0,0,source.Digest),Output="",Digest="",OutputCaption=null,SplitCaption=null,Edit=null,
-            ManualSource=manual};
+            ManualSource=manual,Reviewed=reviewed??row.Reviewed};
+        if(reviewed!=null){
+            if(manual==null)restored=restored with{SeriesRound=null,SeriesChoice=reviewed.Token!=null,SeriesToken=reviewed.Token};
+            restored=restored with{AutoSplit=null};
+            if(!reviewed.Matches(restored))throw new InvalidDataException("换片凭据已变化，请重新审阅本集。");
+        }
         if(!restored.CanEdit||!AutomaticReview(restored,directory))
             throw new InvalidDataException("当前稿件状态不允许恢复，请同步并检查平台回执。");
         return restored;
     }
     internal async Task<string> ResumeVerifiedHoldAsync(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct,
-        EpisodeSplit? split,string? sourceVersion,Action? recheck){
+        EpisodeSplit? split,string? sourceVersion,Action? recheck,ReviewedSource? reviewed=null){
         ct.ThrowIfCancellationRequested();
         split?.Validate();
         var removed=RequirePostingHold(uid,item,directory);
@@ -196,12 +217,24 @@ public sealed partial class Store {
             var inspected=Interlocked.Exchange(ref checkedReplacement,null);
             sourceVersion??=inspected??throw new InvalidDataException("请先自行替换本集原片并点击“核对原片”，再确认恢复。");
         }
+        // The built-in approval path already pins its newly installed copy.
+        // For a later hand replacement, keep the exact bound path read-only
+        // across the full verification and the transaction that consumes it.
+        using var manualPin=reviewed==null&&item.RequiresManualCheck&&row.Reviewed is {Accepted:not null}?
+            File.OpenRead(ResolveChangedSource(row,false,ct,out _).File):null;
+        if(manualPin!=null)CheckMosaicFile(manualPin);
         var source=await ChangedEpisodeSourceAsync(row,ct).ConfigureAwait(false);
         if(sourceVersion!=null&&SourceVersion(uid,item,source,directory)!=sourceVersion)
             throw new InvalidDataException("所选原片已变化，请重新核对后再确认。");
         if(item.NeedsNewSource&&!source.Changed)throw new InvalidDataException("请先替换这集的原片。");
+        if(reviewed==null&&item.RequiresManualCheck&&row.Reviewed is {} approved&&item.Receipt is {} post&&
+           sourceVersion!=null&&source.Changed)
+            reviewed=approved.ConfirmChangedFile(row,post,MosaicPlan(uid,item,directory),source,sourceVersion,split);
         ManualSeriesSource? manual=null;
-        if(row.SeriesRound is {} submitted){
+        if(reviewed!=null&&(!item.RequiresManualCheck||reviewed.Held!=item.Receipt||reviewed.Inspection!=sourceVersion||
+           reviewed.File!=source.File||reviewed.Hash!=source.Digest||reviewed.Recipe!=split||!source.Changed))
+            throw new InvalidDataException("审阅记录与本次换片核对不一致。");
+        if(row.SeriesRound is {} submitted&&(reviewed==null||split!=null&&reviewed.Token==item.Policy?.Token)){
             if(split==null||item.Policy is not {} policy||policy.Show!=submitted.Show||policy.Subject!=submitted.Subject||
                !item.SeriesEnabled||!source.Changed||source.File!=submitted.Source||item.Receipt==null||
                PriorSeriesParts(item.Receipt,row)==null)
@@ -209,12 +242,14 @@ public sealed partial class Store {
             manual=new(policy.Token,source.File,source.Digest,split,SourceVersion(uid,item,source,directory)){
                 HeldState=directory.Videos.Single(v=>v.Aid==row.Aid).State};
         }
-        var restored=RestartPosting(row,directory,source,split,removed,manual);
+        var restored=RestartPosting(row,directory,source,split,removed,manual,reviewed);
         Atomic(()=>{
             ct.ThrowIfCancellationRequested();
             recheck?.Invoke();
             if(RequirePostingHold(uid,item,directory)!=removed)
                 throw new InvalidDataException("核对期间原投稿回执或换源授权已变化，未恢复。");
+            if(reviewed!=null&&ReviewedRestartModeCurrent(restored)!=true)
+                throw new InvalidDataException("本集的投稿模式或授权已变化，请重新核对。");
             if(!item.SeriesEnabled&&split!=null){
                 if(NativeSeriesHolds(uid).Where(s=>s.Collection==item.Collection&&s.Show==item.ShowId&&s.Subject==item.Subject)
                         .ToArray() is not [var hold]||
