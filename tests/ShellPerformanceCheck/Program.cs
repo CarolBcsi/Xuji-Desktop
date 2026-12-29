@@ -40,7 +40,15 @@ partial class Program {
         bool measureOnly=args is ["--measure-only"];
         var folder=Directory.CreateTempSubdirectory("xuji-window-check-");
         RuntimePaths.TestDirectory=folder.FullName;
-        try{Run(measureOnly);}
+        try{
+            if(args is ["--progress"]){ProgressReadCheck();return;}
+            if(!measureOnly)ProgressReadCheck();
+            Run(measureOnly);
+        }
+        catch(Exception ex){
+            Console.Error.WriteLine(ex);
+            Environment.ExitCode=1;
+        }
         finally{
             SqliteConnection.ClearAllPools();
             folder.Delete(true);
@@ -128,7 +136,12 @@ partial class Program {
             PanelActivationCheck(w,store);
             AccountReadCheck(store,writer);
             ReceiptStartupCheck();
+            JournalActionCheck(store);
+            ParallelCoverCheck(store);
             LifetimeCheck(w,store);
+            WatchProgressCheck(w,store);
+            SourceDecisionCheck(store,writer);
+            WorkspaceJourneyCheck(w,store,writer);
             w.WindowState=WindowState.Minimized;
             var minimized=Measure("minimized-10",()=>Repeat(10,tick));
             Check(minimized.Read<128*1024&&store.Control().Intent=="stopped","最小化不刷新，不改变队列状态");

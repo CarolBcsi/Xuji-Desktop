@@ -60,6 +60,9 @@ public sealed partial class Store {
         var bgm=DeclaredEpisodes(subject);
         TrackProof? proof;
         try{proof=Proof(row.Id);}catch(System.Text.Json.JsonException){proof=null;}
+        return VoteForProgramme(row,subject,season,now,bgm,proof);
+    }
+    EpisodeConsensus VoteForProgramme(ShowRow row,int subject,int season,DateTimeOffset now,int? bgm,TrackProof? proof){
         if(proof!=null&&(proof.Subject!=subject||proof.Season!=season||proof.Title!=row.Site||proof.At>now))proof=null;
         var air=proof?.Air??[];
         var today=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);

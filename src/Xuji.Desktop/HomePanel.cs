@@ -8,7 +8,7 @@ using Xuji.Core;
 
 namespace Xuji.Desktop;
 
-public sealed class HomePanel : UserControl {
+public sealed partial class HomePanel : UserControl {
     public event Action<string>? Navigate;
     static SolidColorBrush BrushOf(string color){
         var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
@@ -41,7 +41,6 @@ public sealed class HomePanel : UserControl {
     readonly DockPanel shortcut=new(){Margin=new Thickness(5,8,5,3)};
     readonly TextBlock stageTitle=Text("本机投稿回执",14,Ink,true);
     readonly TextBlock stageSummary=Text("",13,Soft);
-    readonly Grid meter=new(){Height=6,Margin=new Thickness(0,10,0,2)};
     readonly Button logLink,summaryLink;
     readonly DockPanel hero=new();
     readonly List<TextBlock> highlights=[];
@@ -78,7 +77,7 @@ public sealed class HomePanel : UserControl {
         SizeArt();
         stats.Visibility=settings.ShowStats?Visibility.Visible:Visibility.Collapsed;
         showSummary=settings.ShowStatus;
-        summaryLink.Visibility=showSummary&&stageSummary.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+        journalCard.Visibility=showSummary&&stageSummary.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
         logLink.Visibility=settings.ShowNews?Visibility.Visible:Visibility.Collapsed;
         steps.Visibility=shortcut.Visibility=settings.ShowShortcuts?Visibility.Visible:Visibility.Collapsed;
         quickTools.Visibility=settings.ShowShortcuts?Visibility.Visible:Visibility.Collapsed;
@@ -98,7 +97,9 @@ public sealed class HomePanel : UserControl {
         button.Tag=page;
         var title=page switch{
             "B站投稿与扫码登录"=>"B 站投稿与回查","多源追番与自动下载"=>"我的追番",
-            "实际逐集进度"=>"逐集进度","Bangumi"=>"添加追番",_=>page
+            "实际逐集进度"=>"逐集进度","Bangumi"=>"添加追番","receipt:all"=>"本机回执",
+            "receipt:pending"=>"提交待核回执","receipt:interrupted"=>"提交前中断回执",
+            "receipt:transfer"=>"传输记录",_=>page
         };
         button.ToolTip="打开"+title;
         AutomationProperties.SetName(button,title);
@@ -170,20 +171,12 @@ public sealed class HomePanel : UserControl {
         stats.Children.Add(Metric("已追踪","\uE8F1",tracking,"多源追番与自动下载","#ECEEFF","#5158D6"));
         stats.Children.Add(Metric("开启下载","\uE896",downloads,"多源追番与自动下载","#E0F5F0","#087963"));
         stats.Children.Add(Metric("开启投稿","\uE898",publishing,"多源追番与自动下载","#FFF0DE","#A76122"));
-        stats.Children.Add(Metric("账号回执","\uE8EF",receipts,"B站投稿与扫码登录","#F0EBFF","#8060CC"));
-        ((Button)stats.Children[3]).ToolTip="本机已记录 AID 和 BVID 的当前账号回执。打开投稿与回查。";
+        stats.Children.Add(Metric("本机回执","\uE8EF",receipts,"receipt:all","#F0EBFF","#8060CC"));
+        ((Button)stats.Children[3]).ToolTip="本机记录的当前账号投稿，含未确认受理的记录，不含试投。";
         body.Children.Add(stats);
-        var stageLine=new DockPanel();
-        stageTitle.Margin=new Thickness(0,0,16,0);
-        stageLine.Children.Add(stageTitle);stageLine.Children.Add(stageSummary);
-        foreach(string color in new[]{"#11977F","#D49326","#CC5468","#ADB8D1"}){
-            meter.ColumnDefinitions.Add(new ColumnDefinition());
-            var band=new Border{CornerRadius=new CornerRadius(3),Margin=new Thickness(0,0,2,0),Background=BrushOf(color)};
-            Grid.SetColumn(band,meter.Children.Count);meter.Children.Add(band);
-        }
-        summaryLink=Link("B站投稿与扫码登录",new StackPanel{Children={stageLine,meter}});
-        summaryLink.Visibility=Visibility.Collapsed;
-        body.Children.Add(summaryLink);
+        summaryLink=Link("receipt:all",Text("查看全部  ›",13,Accent,true));
+        BuildJournalCard(summaryLink);
+        body.Children.Add(journalCard);
         nextLink=Link("环境与路径",next,Tint);nextLink.Padding=new Thickness(10,5,10,5);
         nextLink.Margin=new Thickness(4,0,0,0);nextLink.BorderThickness=new Thickness(0);
         DockPanel.SetDock(nextLink,Dock.Right);shortcut.Children.Add(nextLink);
@@ -253,20 +246,13 @@ public sealed class HomePanel : UserControl {
         bool heldState=paused||status.Text.Contains("暂停");
         stateIcon.Text=heldState?"\uE769":active?"\uE768":"\uE9D2";
         stateIcon.Foreground=status.Foreground=heldState?Warning:active?Success:accent;
-        if(hasSummary){
-            stageSummary.Text=$"已公开核序 {done}    ·    回查中 {pending}    ·    其他状态 {held}    ·    待确认 {unresolved}";
-            int n=0;
-            foreach(int count in new[]{done,pending,held,unresolved}){
-                var column=meter.ColumnDefinitions[n++];
-                if(column.Width.Value!=count)column.Width=new GridLength(count,GridUnitType.Star);
-            }
-            summaryLink.ToolTip="按当前账号的本机投稿回执统计，点击查看稿件与回查记录。";
-        }else stageSummary.Text="";
-        summaryLink.Visibility=hasSummary?Visibility.Visible:Visibility.Collapsed;
+        int total=resolved+unresolved;
+        var journal=studio?.CurrentHomeJournal(total,DateTimeOffset.UtcNow);
+        DisplayHomeJournal(journal,hasSummary,total,unresolved);
         tracking.Text=bound.ToString("N0");
         downloads.Text=watched.ToString("N0");
         publishing.Text=allowed.ToString("N0");
-        receipts.Text=uid>0?resolved.ToString("N0"):"—";
+        receipts.Text=uid>0?total.ToString("N0"):"—";
         account.Text=uid<=0?"可先添加追番、核对本地素材，登录后同步账号目录。":
             directory==null?"账号已登录，正在等待完整目录。":
             $"账号目录   {directory.Videos.Length:N0} 条稿件    ·    {directory.Seasons.Length:N0} 个合集    ·    {directory.Captured.ToLocalTime():MM-dd HH:mm} 同步";
@@ -274,7 +260,13 @@ public sealed class HomePanel : UserControl {
         AutomationProperties.SetHelpText(taskLink,status.Text+"，"+current.Text);
         void Suggest(string message,string page){next.Text=message+"  ›";Target(nextLink,page);}
         if(suggest){
-            if(unresolved>0)Suggest($"有 {unresolved} 条投稿待核实回执","B站投稿与扫码登录");
+            int uncertain=journal?.Counts.GetValueOrDefault("pending")??0;
+            int interrupted=journal?.Counts.GetValueOrDefault("interrupted")??0;
+            int transfer=journal?.Counts.GetValueOrDefault("transfer")??0;
+            if(uncertain>0)Suggest($"有 {uncertain} 条提交结果待核","receipt:pending");
+            else if(interrupted>0)Suggest($"有 {interrupted} 条提交前中断","receipt:interrupted");
+            else if(transfer>0)Suggest($"查看 {transfer} 条传输记录","receipt:transfer");
+            else if(unresolved>0)Suggest($"有 {unresolved} 条尚无受理编号","receipt:all");
             else if(store.ConfiguredEncoder()==null)Suggest("配置 FFmpeg 与原片目录","环境与路径");
             else if(missing>0)Suggest($"有 {missing} 部已追踪作品待关联 Bangumi","多源追番与自动下载");
             else if(bound==0)Suggest("从 Bangumi 选择追番","Bangumi");

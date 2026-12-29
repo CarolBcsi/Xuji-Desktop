@@ -341,8 +341,9 @@ public sealed partial class Store {
         return preview;
     }
     DownloadPreview[] ReadDownloadPreview(string show,int season,IReadOnlyCollection<string>? heldHosts=null,
-        Func<SourceRoute,bool>? current=null){
+        Func<SourceRoute,bool>? current=null,EpisodeSourceProbe? probe=null){
         var options=SourceOptions(show,season);
+        if(probe!=null)options=options.Where(r=>r.Episode==probe.Episode).ToArray();
         if(options.Length==0)return [];
         var owner=ShelfShow(show,season);
         var subject=BangumiFor(show);
@@ -350,7 +351,8 @@ public sealed partial class Store {
         var reason=!owner.Download?"本番未开下载":entry==null?"待关联 Bangumi":
             WatchSeason(owner,entry)!=season?"季号待核对":!WatchAllowed(owner,entry.Id,season)?"本番已暂停":"";
         var holds=heldHosts??OnlineWatchHolds();
-        var access=SeasonProviders(show,season).ToDictionary(x=>x.Id,x=>DownloadRestriction(x,holds));
+        var providers=SeasonProviders(show,season);
+        var access=providers.ToDictionary(x=>x.Id,x=>DownloadRestriction(x,holds));
         var exact=SourceCandidates(show,season).Where(x=>x.Bound&&x.Verdict=="精确").Select(x=>x.Source).ToHashSet();
         var rule=ReceptionRule(show,season);
         var review=ReviewBlocks().Where(x=>x.Show==show&&x.Season==season).Select(x=>x.Episode).ToHashSet();
@@ -392,6 +394,17 @@ public sealed partial class Store {
                 .FirstOrDefault(r=>current==null||current(r));
             bool wait=candidate!=null&&Caption(candidate).Language=="繁中"&&entry!=null&&
                 (pending??=PendingSimplifiedSearch(owner,entry.Id,season))>0&&AwaitSimplified(owner,entry.Id,season,g.Key,now,false);
+            if(probe!=null){
+                foreach(var (route,restriction) in choices){
+                    string blocked=restriction==""&&current!=null&&!current(route)?"需更新分集":restriction;
+                    probe.Conditions[route.Source]=blocked;
+                    if(blocked=="")probe.Ranks[route.Source]=InspectionRank(Caption(route));
+                    else if(blocked=="播放线路暂停")probe.HeldHosts[route.Source]=WatchHost(route);
+                    else if(blocked=="站点暂停待复核"&&WatchCatalogHost(providers.First(p=>p.Id==route.Source)) is {} host)
+                        probe.HeldHosts[route.Source]=host;
+                }
+                probe.Preferred=candidate?.Source;
+            }
             return new DownloadPreview(first.Route with{Alternatives=choices.Length-1},
                 wait?$"繁中候补，先查简中（最多 {CaptionWaitMinutes} 分钟）":
                     first.Reason!=""?first.Reason:first.Route.Source=="AniCh"?"逐集核对字幕":Caption(first.Route).Language=="未知"?"需核实实片字幕":"已授权 · 待验片",
@@ -404,13 +417,14 @@ public sealed partial class Store {
             };
         }).ToArray();
     }
-    SourceRoute[] RawSourceOptions(string show,int season){
+    SourceRoute[] RawSourceOptions(string show,int season,EpisodeSourceProbe? probe=null,bool exactOnly=false){
         if(!ShelfShow(show,season).Tracking)return [];
         var pin=PinnedSource(show,season);
         var blocked=FeedPauses();
         var available=FeedObservations().Where(x=>x.Show==show&&x.Season==season).ToLookup(x=>x.Source);
         var rows=new List<SourceRoute>();
-        foreach(var item in SourceCandidates(show,season).Where(x=>x.Bound&&(pin==""||pin==x.Source)&&x.Verdict is "精确" or "待确认")){
+        foreach(var item in SourceCandidates(show,season).Where(x=>x.Bound&&(pin==""||pin==x.Source)&&
+                (x.Verdict=="精确"||!exactOnly&&x.Verdict=="待确认"))){
             if(blocked.Any(x=>x.Source==item.Source))continue;
             using var q=Cmd("SELECT episodes,revision FROM source_page WHERE provider=$0 AND show=$1 AND season=$2 AND chosen=$3",
                 item.Source,show,season,item.Link);
@@ -425,13 +439,20 @@ public sealed partial class Store {
                         string line=lines.GetValueOrDefault(n,map.Line);
                         if(!PlaybackLineBlocklist.Listed(item.Source,line))
                             rows.Add(new(show,season,n,item.Source,item.Provider,item.Title,rev,0,false){Line=line,Original=n-map.Shift});
+                        else if(probe?.Episode==n)probe.Conditions[item.Source]="线路已屏蔽";
                     }
                 }
                 continue;
             }
             foreach(var e in available[item.Source].Where(x=>seen.Contains(x.Episode))){
-                if(PlaybackLineBlocklist.ListedLink(item.Source,e.Mp4))continue;
-                if(e.Mp4!=""&&blocked.Any(x=>x.Host.Equals(new Uri(e.Mp4).Host,StringComparison.OrdinalIgnoreCase)))continue;
+                if(PlaybackLineBlocklist.ListedLink(item.Source,e.Mp4)){
+                    if(probe?.Episode==e.Episode)probe.Conditions[item.Source]="附件线路已屏蔽";
+                    continue;
+                }
+                if(e.Mp4!=""&&blocked.Any(x=>x.Host.Equals(new Uri(e.Mp4).Host,StringComparison.OrdinalIgnoreCase))){
+                    if(probe?.Episode==e.Episode)probe.Conditions[item.Source]="附件站点暂停";
+                    continue;
+                }
                 // Only the internal raw projection borrows Line for a feed episode's title.
                 // ApplyEdition restores the canonical empty attachment line before persistence.
                 rows.Add(new(show,season,e.Episode,e.Source,item.Provider,item.Title,rev,0,e.Mp4!=""){Line=e.Mp4!=""?e.Title:""});

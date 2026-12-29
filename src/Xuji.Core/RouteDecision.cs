@@ -116,26 +116,26 @@ public sealed partial class Store {
     }
     public RouteChoice[] ExplainRoute(RouteReview report,int episode,CancellationToken token=default){
         RouteChoice[] choices=[];
-        ReadHome(()=>{
-            var live=FreshRoute(report,token);
-            var row=live.Rows.SingleOrDefault(x=>x.Episode==episode)??throw new ArgumentException("请选择已有分集。");
-            var raw=RawSourceOptions(live.Show,live.Season).Where(x=>x.Episode==episode).ToArray();
-            var edition=CurrentEdition(live.Show,live.Season);
-            var options=ApplyEdition(raw,edition);
-            var mirror=options.FirstOrDefault(x=>x.Attachment);
-            choices=live.Sources.Select(s=>{
-                token.ThrowIfCancellationRequested();
-                var hit=options.FirstOrDefault(x=>x.Source==s.Id);
-                bool winner=s.Id==row.Source;
-                if(hit==null&&raw.FirstOrDefault(x=>x.Source==s.Id) is {} filtered)
-                    return new RouteChoice(s.Position,s.Id,s.Name,filtered.Line,"不可接收",
-                        "版本已排除 · "+Mark(filtered).Reason,false,false);
-                return new RouteChoice(s.Position,s.Id,s.Name,hit?.Line is {Length:>0}?hit.Line+" · "+hit.OriginalLabel:"—",
-                    hit?.Attachment==true?"已见附件 · 仍需本机授权":hit!=null?"仅观察":"—",
-                    winner?row.Reason:hit!=null?(edition.Active?"备选 · "+Mark(raw.First(x=>x.Source==s.Id)).Reason:"备选"):s.State=="可选"?"本集缺失或不可用":s.State,winner,mirror?.Source==s.Id);
-            }).ToArray();
-        });
+        ReadHome(()=>choices=ReadRouteChoices(FreshRoute(report,token),episode,token));
         return choices;
+    }
+    RouteChoice[] ReadRouteChoices(RouteReview live,int episode,CancellationToken token,EpisodeSourceProbe? probe=null){
+        var row=live.Rows.SingleOrDefault(x=>x.Episode==episode)??throw new ArgumentException("请选择已有分集。");
+        var raw=RawSourceOptions(live.Show,live.Season,probe).Where(x=>x.Episode==episode).ToArray();
+        var edition=CurrentEdition(live.Show,live.Season);
+        var options=ApplyEdition(raw,edition);
+        var mirror=options.FirstOrDefault(x=>x.Attachment);
+        return live.Sources.Select(s=>{
+            token.ThrowIfCancellationRequested();
+            var hit=options.FirstOrDefault(x=>x.Source==s.Id);
+            bool winner=s.Id==row.Source;
+            if(hit==null&&raw.FirstOrDefault(x=>x.Source==s.Id) is {} filtered)
+                return new RouteChoice(s.Position,s.Id,s.Name,filtered.Line,"不可接收",
+                    "版本已排除 · "+Mark(filtered).Reason,false,false);
+            return new RouteChoice(s.Position,s.Id,s.Name,hit?.Line is {Length:>0}?hit.Line+" · "+hit.OriginalLabel:"—",
+                hit?.Attachment==true?"已见附件 · 仍需本机授权":hit!=null?"仅观察":"—",
+                winner?row.Reason:hit!=null?(edition.Active?"备选 · "+Mark(raw.First(x=>x.Source==s.Id)).Reason:"备选"):s.State=="可选"?"本集缺失或不可用":s.State,winner,mirror?.Source==s.Id);
+        }).ToArray();
     }
     void WriteRoute(string show,int season,string[] ids,string pin){
         if(ids.Length>0){

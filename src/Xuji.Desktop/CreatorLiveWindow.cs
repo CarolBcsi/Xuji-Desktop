@@ -393,20 +393,27 @@ public sealed partial class CreatorWorkspace:UserControl {
         using var db=new Store(RuntimePaths.Database);
         var records=db.NativePosts(user.Uid);
         var observed=client.ObservedDirectory;
-        var index=new NativeReceiptIndex(observed);
-        var missing=observed!=null&&NativeRepairPlan.Complete(observed)?
+        bool complete=observed!=null&&NativeRepairPlan.Complete(observed);
+        var index=NativeReceiptIndex.ForJournal(observed,complete);
+        var missing=complete?
             db.MissingReceiptDiagnostics(user.Uid).ToDictionary(m=>m.Aid):null;
+        var revisions=complete?new ReceiptReviewIndex(observed):null;
+        IReadOnlyDictionary<long,NativeReview>? removalReviews=null;
         WorkNames? names=null;
         var views=records.Select(r=>{
             var view=index.View(r);
-            if(view.Online=="等待回查"&&missing?.GetValueOrDefault(r.Aid) is {} info&&observed!=null&&
-               index.NoTrace(r))
-                view=view with{Online=info.Evidence?.Deleted==true?
-                    info.Result!="Protected"?"已删除 · 待核补投":info.Evidence.Reasons.Any(r=>r.Code is
-                        "CopyrightMention" or "CopyrightRestriction" or "RightsComplaint" or "AuthorizationRequired")?
-                        "已删除 · 版权待核":"已删除 · 受限待核":
-                    info.Result=="Protected"?"原稿受限待核":"缺失待回查",
-                    Message=info.Message+(info.Checked is {} at?$" · {at.ToLocalTime():MM-dd HH:mm} 核对":"")};
+            if(view.Online=="未提交，待复核"&&db.PartRefusalUntil(r) is {} due)
+                view=view with{PreuploadReviewAt=due};
+            if(view.Online=="等待回查"&&revisions!=null&&observed!=null&&index.NoTrace(r)){
+                var info=missing?.GetValueOrDefault(r.Aid);
+                if(info!=null)view=ApplyAbsence(view,r,index,info);
+                if(view.Online=="等待回查"&&r.Updated<observed.Captured){
+                    if(removalReviews==null)db.ReadHome(()=>removalReviews=LatestReviews(db.NativeReviews(user.Uid)));
+                    var review=removalReviews!.GetValueOrDefault(r.Aid);
+                    if(revisions.ConfirmedRemoval(r,index,review,info,handoff.Latest(r,observed.Captured,DateTimeOffset.UtcNow)))
+                        view=RemovedRevisionView(view,review!);
+                }
+            }
             if(view.Collection!="待核对"&&view.Collection!=r.Collection.ToString()&&!string.IsNullOrWhiteSpace(view.Collection))return view;
             // The local name is a navigation hint only. Never claim remote membership from a binding.
             names??=CreatorLabels.Names(db);
@@ -417,7 +424,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             lastAccepted=view;
             if(result.Text.StartsWith("平台已受理 ·",StringComparison.Ordinal))
                 result.Text=$"平台已受理 · {view.Online}\n{view.Title}\nav{view.Aid} / {view.Bvid}";
-            if(queue.Current==null&&view.Online!="等待回查")queue.ShowReceipt(view);
+            if(queue.Current==null&&view.Online is not ("等待回查" or "目录待同步"))queue.ShowReceipt(view);
         }
         timer.Interval=TimeSpan.FromMinutes(records.Zip(views).Any(x=>CanFollow(x.First.Aid,x.First.Collection,x.First.Episode)&&
             x.Second.Online is not ("退回" or "锁定" or "仅自见" or "身份待核")&&
@@ -426,6 +433,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         var trials=SeasonTrialReceipts.ReadIndexed(user.Uid,index);
         var rows=trials.Length==0?views:views.Concat(trials).ToArray();
         BindJournal(user.Uid,rows,views.Length);
+        ReviewHomeJournal(observed,complete);
         UpdateMembershipAudit();
     }
     public static BitmapImage RenderQr(string link){

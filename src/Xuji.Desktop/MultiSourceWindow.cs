@@ -686,7 +686,11 @@ public sealed class SourceWorkspace:UserControl {
             Note("选一集播放或下载。自动候选优先简中或简繁，繁中候补。接收前核对缺集、时长和画质。"),
             Line(play,preview,save,saveAs,playDownload),
             Line(Act("按季工作台…",db=>{new SeasonDeskWindow(ShowId,Season){Owner=Window.GetWindow(this)}.ShowDialog();RefreshSearch(db);},"OpenSeasonDesk"),
-                Act("逐集选源…",db=>{new RouteReviewWindow(ShowId,Season){Owner=Window.GetWindow(this)}.ShowDialog();RefreshSearch(db);},"OpenRouteReview"),
+                Act("逐集选源…",db=>{
+                    var id=ShowId;int n=Season;
+                    int? focus=routes.SelectedItems.Count==1&&routes.SelectedItem is SourceRoute row&&row.Show==id&&row.Season==n?row.Episode:null;
+                    new RouteReviewWindow(id,n,focus){Owner=Window.GetWindow(this)}.ShowDialog();RefreshSearch(db);
+                },"OpenRouteReview"),
                 Act("按优先顺序",db=>{db.PinSource(ShowId,Season,"");RefreshSearch(db);}),
                 Act("只用上方来源",db=>{db.PinSource(ShowId,Season,ProviderId);RefreshSearch(db);}),verify),
             SourceUi.More("本机配对、离线投递与附件工具",Line(

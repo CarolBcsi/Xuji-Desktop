@@ -605,7 +605,8 @@ public sealed partial class Store {
         }
         return new(now,hosts.ToArray(),retries);
     }
-    internal Dictionary<int,DownloadPreview> QueueDownloadPreview(ShowRow owner,int subject,int season,QueueSourceState state){
+    internal Dictionary<int,DownloadPreview> QueueDownloadPreview(ShowRow owner,int subject,int season,QueueSourceState state,
+        EpisodeSourceProbe? probe=null){
         if(!owner.Tracking||!owner.Download||BangumiFor(owner.Id)!=subject)return [];
         var proof=Proof(owner.Id);
         bool fresh=proof!=null&&proof.Subject==subject&&proof.Title==owner.Site&&proof.Season==season&&
@@ -613,7 +614,7 @@ public sealed partial class Store {
         // The same no-proof fallback as WatchPlan. Retained Recent catalogues
         // show previously seen numbers, never evidence of a current download.
         return ReadDownloadPreview(owner.Id,season,state.Hosts,
-            route=>proof==null||fresh&&ProofHasRoute(proof,route)).ToDictionary(x=>x.Visible.Episode);
+            route=>proof==null||fresh&&ProofHasRoute(proof,route),probe).ToDictionary(x=>x.Visible.Episode);
     }
     internal CalendarEpisode[] QueueSchedule(string show,int subject,int season)=>PriorSchedule(show,subject,season);
     internal int LocalOrdinal(ShowRow row,BangumiEntry entry){

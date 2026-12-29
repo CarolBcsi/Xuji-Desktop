@@ -10,6 +10,8 @@ internal static class DeletedReceiptChecks {
     static string Code(int ep)=>$"BV{ep:D10}";
     sealed class Probe:HttpMessageHandler {
         internal int Nav;
+        internal long NavUid=Uid;
+        internal bool NavTimeout;
         internal List<int> Reads=[];
         internal Action<int>? OnRead;
         internal Func<int,object> Answer=ep=>new{code=0,data=new{archive=new{mid=Uid,aid=ep,bvid=Code(ep),
@@ -20,7 +22,8 @@ internal static class DeletedReceiptChecks {
             object payload;
             if(uri.AbsolutePath=="/x/web-interface/nav"){
                 Nav++;
-                payload=new{code=0,data=new{mid=Uid,uname="测试",isLogin=true}};
+                if(NavTimeout)throw new TaskCanceledException("本人复核超时");
+                payload=new{code=0,data=new{mid=NavUid,uname="测试",isLogin=true}};
             }else if(uri.AbsolutePath=="/x/vupre/web/archive/view"){
                 int ep=int.Parse(uri.Query.Split("BV")[1]);
                 Reads.Add(ep);
@@ -221,6 +224,9 @@ internal static class DeletedReceiptChecks {
                     Result:RemovedArchiveResult.Present}&&
                 await Observe(Detail(7,-100,"已删除","禁止重投")) is {StatusCode:RemovalStatus.Restricted,
                     Result:RemovedArchiveResult.Protected},"原稿锁定、主动删除、删除标签矛盾和禁投分别诊断");
+            var unclear=await Observe(Detail(7,-100,"无权限"));
+            check(unclear is {Result:RemovedArchiveResult.Uncertain,Evidence.Deleted:false}&&
+                !unclear.Evidence.Summary.Contains("已删除"),"权限不足的 -100 不能判断已删除");
             check(await Observe(new{code=-404,message="无权限"}) is {ApiCode:-404,ArchiveState:null,
                     StatusCode:RemovalStatus.Permission,Result:RemovedArchiveResult.Uncertain}&&
                 await Observe(new{code=-404,message="稿件不存在"}) is {ApiCode:-404,StatusCode:RemovalStatus.NotFound}&&
@@ -436,6 +442,33 @@ internal static class DeletedReceiptChecks {
                 using var cmd=sql.CreateCommand();
                 cmd.CommandText="SELECT COUNT(*) FROM events WHERE kind='NATIVE_REMOVAL_READ' AND detail LIKE '%private-%'";
                 check((long)cmd.ExecuteScalar()! ==0,"缺失回执事件不写任何原始敏感文案");
+            }
+            host.Answer=ep=>new{code=0,data=new{archive=new{mid=Uid,aid=ep,bvid=Code(ep),title=Title(ep),
+                state=-100,state_desc="已删除"}}};
+            {
+                const int ep=38;
+                Create(ep,NativeReview.First,"已锁定");
+                host.NavUid=Uid+1;
+                bool loginRequired=false;
+                try{await Read(fifth);}
+                catch(InvalidDataException e)when(NativeCreator.NeedsLogin(e)){loginRequired=true;}
+                check(loginRequired&&Has(ep)&&!Continued(ep)&&!db.MissingReceiptDiagnostics(Uid)
+                    .Any(row=>row.Aid==ep&&row.Evidence is {Deleted:true}),"本人账号变更要求重新登录，不能认定删除");
+                host.NavUid=Uid;
+                Assign("Account",new NativeIdentity(Uid,"测试"));
+                host.NavTimeout=true;
+                var mismatched=await Read(fifth);
+                host.NavTimeout=false;
+                var conflict=db.MissingReceiptDiagnostics(Uid).Single(d=>d.Aid==ep);
+                check(mismatched.Released==0&&Has(ep)&&!Continued(ep)&&conflict.Code=="OwnerMismatch"&&
+                    conflict.Evidence is not {Deleted:true}&&!conflict.Message.Contains("已删除"),
+                    "末次复核超时后不释放、不展示本人删除");
+                Sql("UPDATE native_missing_receipts SET evidence=$0 WHERE aid=$1",JsonSerializer.Serialize(
+                    new RemovalObservation(RemovedArchiveResult.Deleted,RemovalCode.Deleted){
+                        ApiCode=0,ArchiveState=-100,StatusCode=RemovalStatus.Deleted}),ep);
+                var legacy=db.MissingReceiptDiagnostics(Uid).Single(d=>d.Aid==ep);
+                check(legacy.Evidence is not {Deleted:true}&&!legacy.Message.Contains("已删除"),
+                    "旧诊断不能用本人复核前的删除码覆盖最终待核结果");
             }
             host.Answer=priorAnswer;
             Create(31,NativeReview.First,"已锁定");

@@ -72,24 +72,50 @@ internal static class CreatorLabels {
         "-2" or "rejected"=>"已退回","-50"=>"仅自己可见","-4" or "locked"=>"已锁定",
         "-6" or "1" or "2"=>"处理中","-60" or "transcoding"=>"转码中","pending"=>"等待确认",
         ""=>"状态未知",_ when int.TryParse(code,out _)=>"未识别状态",_=>code};
-    internal static string ReceiptStep(NativeReceiptView row)=>row.Stage switch{
-        "提交待核"=>"核对提交结果","未提交，待复核"=>"核查未提交原因",
-        "已受理" when row.Online is "退回" or "仅自见" or "锁定"=>"已收稿，见审核记录",
-        "已受理" when row.Online is "转码中" or "审核中" or "处理中"=>"等待平台处理",
-        "已受理" when row.Online.EndsWith("待核入集",StringComparison.Ordinal)=>"核对目标合集",
-        "已受理" when row.Online.EndsWith("已入集",StringComparison.Ordinal)=>"核对合集顺序",
-        "已受理" when row.Online is "状态待核" or "等待回查" or "身份待核"=>"核对稿件状态",
-        "已公开入集并核序"=>"已入集并排好序","入集待核"=>"确认是否入集","等待排序"=>"等待调整顺序",
-        "排序待核"=>"核对排序结果",_=>row.Stage};
+    internal static string PreuploadReason(DateTimeOffset due){
+        string when=due>DateTimeOffset.UtcNow?$"{due.ToLocalTime():MM-dd HH:mm:ss} 后复核本集":"复核时间已到";
+        return $"申请上传地址时收到 HTTP 406，仅本集未提交。{when}，需核对当前授权、账号目录和同集稿件，不能直接重投。";
+    }
+    // The saved stage describes what happened previously. A newer read can
+    // show a removal or another review even after a successful ordering.
+    internal static string ReceiptStep(NativeReceiptView row)=>row.Online switch{
+        "未提交，待复核" when row.PreuploadReviewAt!=null=>"406 · 核对同集",
+        "未确认受理"=>"核对提交结果","未提交，待复核"=>"核查未提交原因","尚未提交"=>"查看传输进度",
+        "退回" or "仅自见" or "锁定"=>"查看审核记录",
+        "转码中" or "审核中" or "处理中"=>"等待平台处理",
+        "已删除 · 版权待核"=>"核对版权授权",
+        "已删除 · 受限待核" or "原稿受限待核"=>"核对原稿限制",
+        "已删除 · 待核补投"=>"核对原稿与授权",
+        CreatorWorkspace.RemovedRevisionLabel=>"查看修订进度",
+        "目录待同步"=>"同步账号目录",
+        "缺失待回查" or "等待回查"=>"等待回查稿件",
+        "身份待核"=>"核对稿件身份","状态待核"=>"核对稿件状态",
+        _ when row.Online.StartsWith("公开限流",StringComparison.Ordinal)=>"查看修订进度",
+        _ when row.Stage=="已手动移出"=>"保留手动移出",
+        _ when row.Stage=="手动移出待核"=>"核对移出结果",
+        _ when row.Online.EndsWith("待核入集",StringComparison.Ordinal)=>"核对目标合集",
+        _ when row.Online.EndsWith("已入集",StringComparison.Ordinal)=>row.Stage switch{
+            "已公开入集并核序"=>"已入集并排好序","等待排序"=>"等待调整顺序",
+            "排序待核"=>"核对排序结果",_=>"核对合集顺序"},
+        _=>"核对稿件状态"};
     internal static string ReceiptNext(NativeReceiptView row)=>row.Online switch{
         "尚未提交"=>"已登记文件传输，尚未提交稿件。实时进度见「排片与投稿」",
+        "未提交，待复核" when row.PreuploadReviewAt is {} due=>PreuploadReason(due),
         "未提交，待复核"=>"提交前中断，等待自动核对原因",
         "未确认受理"=>"核对平台是否收到稿件，暂不重发",
         "身份待核"=>"核对稿件编号和标题，暂不重发",
-        "状态待核" or "等待回查"=>"等待平台返回稿件状态",
+        "状态待核"=>"平台状态尚未识别，等待回查，暂不重发",
+        "目录待同步"=>"同步完整账号目录后核对稿件与合集，保留本机记录",
+        "等待回查" or "缺失待回查"=>"等待回查原稿，未确认删除前暂不重发",
+        "已删除 · 版权待核"=>"核对原稿版权和授权，暂不重发",
+        "已删除 · 受限待核" or "原稿受限待核"=>"查看原稿限制和停投原因，暂不重发",
+        "已删除 · 待核补投"=>"核对投稿授权和同集现有稿件，暂不重发",
+        CreatorWorkspace.RemovedRevisionLabel=>"在「审核与修订」查看接续进度，保留原审核记录",
         "审核中" or "处理中" or "转码中"=>"等待平台处理完成，再核对公开状态",
-        "退回" or "仅自见" or "锁定"=>"见「审核记录」核对原因和下一步",
-        _ when row.Online.StartsWith("公开限流",StringComparison.Ordinal)=>"见「审核记录」查看修订进度",
+        "退回" or "仅自见" or "锁定"=>"在「审核与修订」查看退回原因或限制",
+        _ when row.Online.StartsWith("公开限流",StringComparison.Ordinal)=>"在「审核与修订」查看修订进度",
+        _ when row.Stage=="已手动移出"=>"已手动移出，保留原有选择",
+        _ when row.Stage=="手动移出待核"=>"等待核对手动移出结果，暂不重复操作",
         _ when row.Online.EndsWith("待核入集",StringComparison.Ordinal)=>"见「账号入集查漏」核对目标合集",
         _=>ReceiptStep(row)};
     internal static string Review(NativeReview row){

@@ -165,18 +165,21 @@ public sealed partial class Store {
         !Pauses().Any(p=>p.Paused&&(p.Scope=="preparation"||p.Scope=="show"&&p.Key==row.Id));
 
     // The legacy Season field is an upload collection ID, not an ordinal.
-    int WatchSeason(ShowRow row,BangumiEntry entry){
+    int WatchSeason(ShowRow row,BangumiEntry entry)=>ReadWatchSeason(row,entry,true);
+    int ReadWatchSeason(ShowRow row,BangumiEntry entry,bool hasCatalog){
         var parts=new[]{row.Site,row.Local,entry.Chinese,entry.Name}.Where(s=>!string.IsNullOrWhiteSpace(s))
             .Select(SourceMatching.Parse).ToArray();
         if(parts.Any(p=>p.Invalid||p.Year!=0&&entry.Year!=0&&entry.Year!=p.Year))return 0;
         if(parts.Where(p=>p.Part>0).Select(p=>p.Part).Distinct().Count()>1)return 0;
         var seasons=parts.Where(x=>x.Season>0).Select(x=>x.Season).ToHashSet();
-        using var q=Cmd("""
-            SELECT season FROM source_page WHERE show=$0 AND chosen!=''
-            UNION SELECT season FROM source_pin WHERE show=$0 AND provider!=''
-            """,row.Id);
-        using var r=q.ExecuteReader();
-        while(r.Read())seasons.Add(r.GetInt32(0));
+        if(hasCatalog){
+            using var q=Cmd("""
+                SELECT season FROM source_page WHERE show=$0 AND chosen!=''
+                UNION SELECT season FROM source_pin WHERE show=$0 AND provider!=''
+                """,row.Id);
+            using var r=q.ExecuteReader();
+            while(r.Read())seasons.Add(r.GetInt32(0));
+        }
         return seasons.Count switch{0=>1,1 when seasons.First() is >=1 and <=9999=>seasons.First(),_=>0};
     }
     void WatchSave(OnlineWatchStatus row)=>Exec(

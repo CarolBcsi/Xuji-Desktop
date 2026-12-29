@@ -46,7 +46,7 @@
     <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock Text="自定义设置"/></StackPanel>
    </Button>
    <Grid Margin="0,10,0,0">
-    <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" AutomationProperties.Name="查找功能" ToolTip="输入功能或关键词，例如缺集、出片、目录。回车打开，Esc 清空。"/>
+    <TextBox x:Name="PageFilter" Padding="8,6" MinHeight="32" FontSize="13" MaxLength="128" AutomationProperties.Name="查找功能" ToolTip="可搜片尾、打码、分 P、406 或停投。回车打开首项，↓ 选择，Esc 清空。"/>
     <TextBlock Text="查找功能    Ctrl + K" FontSize="13" Margin="9,0" VerticalAlignment="Center" Foreground="#727E94" IsHitTestVisible="False">
      <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=PageFilter}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
     </TextBlock>

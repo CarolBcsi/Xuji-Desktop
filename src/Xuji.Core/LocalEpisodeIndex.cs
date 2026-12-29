@@ -36,7 +36,12 @@ internal static class LocalEpisodeIndex {
         return episode;
     }
 
-    internal static LocalEpisodeFile[] Read(string root,IEnumerable<ShowRow> owners,CancellationToken ct=default){
+    internal static LocalEpisodeFile[] Read(string root,IEnumerable<ShowRow> owners,CancellationToken ct=default)=>
+        ReadWithConflicts(root,owners,ct,null);
+    // A conflicting candidate is neither a usable file nor evidence of a gap.
+    // Expose the discarded keys to read-only progress callers, never a file path.
+    internal static LocalEpisodeFile[] ReadWithConflicts(string root,IEnumerable<ShowRow> owners,CancellationToken ct,
+        ISet<(string Show,int Episode)>? rejected){
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(owners);
         var source=new DirectoryInfo(ShelfFiles.Folder(root));
@@ -46,6 +51,7 @@ internal static class LocalEpisodeIndex {
             if(Excluded.IsMatch(dir.Name))throw new InvalidDataException("请选择正式下载目录，避开备份、临时和已移出目录。");
 
         var byName=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
+        var shared=rejected==null?null:new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach(var row in owners){
             ct.ThrowIfCancellationRequested();
             if(Store.IsOfflineSample(row))continue;
@@ -55,7 +61,14 @@ internal static class LocalEpisodeIndex {
                 string key;
                 try{key=Key(MediaLibraryPaths.Title(name));}
                 catch(InvalidDataException){continue;}
-                if(!byName.TryAdd(key,row.Id)&&byName[key]!=row.Id)byName[key]=null;
+                if(!byName.TryAdd(key,row.Id)&&byName[key]!=row.Id){
+                    if(shared!=null){
+                        if(!shared.TryGetValue(key,out var ids))shared[key]=ids=new(StringComparer.Ordinal);
+                        if(byName[key] is {} prior)ids.Add(prior);
+                        ids.Add(row.Id);
+                    }
+                    byName[key]=null;
+                }
             }
         }
 
@@ -66,17 +79,26 @@ internal static class LocalEpisodeIndex {
                 ct.ThrowIfCancellationRequested();
                 if((file.Attributes&Blocked)!=0||file.Length<1048576)continue;
                 int episode=Episode(file.Name,out var title);
-                if(episode==0||!flat&&!dir.Name.Equals(title,StringComparison.OrdinalIgnoreCase)||
-                    !byName.TryGetValue(Key(title),out var id)||string.IsNullOrWhiteSpace(id))continue;
+                if(episode==0||!flat&&!dir.Name.Equals(title,StringComparison.OrdinalIgnoreCase))continue;
+                string lookup=Key(title);
+                if(!byName.TryGetValue(lookup,out var id))continue;
+                if(string.IsNullOrWhiteSpace(id)){
+                    if(shared!=null&&shared.TryGetValue(lookup,out var ids))
+                        foreach(var owner in ids)rejected!.Add((owner,episode));
+                    continue;
+                }
                 var key=(id,episode);
-                if(!unique.TryAdd(key,new(id,episode,file.FullName,file.Length,file.LastWriteTimeUtc)))unique[key]=null;
+                if(!unique.TryAdd(key,new(id,episode,file.FullName,file.Length,file.LastWriteTimeUtc))){
+                    unique[key]=null;
+                    rejected?.Add(key);
+                }
             }
         }
         Collect(source,flat:true);
         foreach(var sub in source.EnumerateDirectories()){
             ct.ThrowIfCancellationRequested();
             if((sub.Attributes&Blocked)!=0||sub.Name.StartsWith('.')||ExcludedLeaf(sub.Name.Normalize(NormalizationForm.FormKC))||
-                !byName.TryGetValue(Key(sub.Name),out var id)||string.IsNullOrWhiteSpace(id))continue;
+                !byName.TryGetValue(Key(sub.Name),out var id)||string.IsNullOrWhiteSpace(id)&&rejected==null)continue;
             Collect(sub,flat:false);
         }
         ct.ThrowIfCancellationRequested();

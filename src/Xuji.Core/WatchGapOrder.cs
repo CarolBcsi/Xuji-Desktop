@@ -68,14 +68,33 @@ public sealed partial class Store {
                 if(Proof(owner.Id) is not {} proof||proof.Season<=0||proof.Subject!=subject||proof.Title!=owner.Site)continue;
                 int season=proof.Season;
                 bool stale=now-proof.At>TimeSpan.FromHours(8);
-                int episode=MappedLibraryGap(owner,subject,season,files,proof,null,now,
-                    ep=>!cooling.Contains((owner.Id,season,ep))&&(stale||!retries.Contains((owner.Id,season,ep)))&&
-                        !ReadVerifiedPublished(owner.Id,season,ep)&&
-                        !IsReviewBlocked(owner.Id,season,ep)&&ReceptionRule(owner.Id,season).Includes(ep));
-                if(episode==0||!WatchAllowed(owner,subject,season)||episode>ProgrammeTotal(owner,subject,season,now).Total)continue;
-                if(SourceOptions(owner.Id,season).Where(r=>r.Episode==episode&&r.Original>0&&!r.Attachment&&
-                       providers.ContainsKey(r.Source)&&ProofHasRoute(proof,r)&&CanStageLine(r.Source,PlaybackMark(r)))
-                   .Select(r=>providers[r.Source]).Distinct().Take(2).Count()<2)continue;
+                // A higher outlier or a changed line must not hide the next
+                // eligible gap. Initialise the per-season evidence only after
+                // finding a plausible gap, and reuse it for the other candidates.
+                int? total=null;
+                bool? allowed=null;
+                ILookup<int,SourceRoute>? routes=null;
+                bool Eligible(int ep){
+                    ct.ThrowIfCancellationRequested();
+                    var key=(owner.Id,season,ep);
+                    if(cooling.Contains(key)||!stale&&retries.Contains(key))return false;
+                    if((allowed??=WatchAllowed(owner,subject,season))==false||
+                       ReadVerifiedPublished(owner.Id,season,ep)||IsReviewBlocked(owner.Id,season,ep)||
+                       ReadRepair(owner.Id,season,ep) is {Ready:false}||!ReceptionRule(owner.Id,season).Includes(ep))return false;
+                    if(routes==null){
+                        total=ProgrammeTotal(owner,subject,season,now).Total;
+                        // Manual candidates can include ambiguous bindings. An
+                        // accelerated turn needs two currently usable, exact sites.
+                        routes=ApplyEdition(RawSourceOptions(owner.Id,season,exactOnly:true),
+                            CurrentEdition(owner.Id,season)).ToLookup(r=>r.Episode);
+                    }
+                    if(ep>total)return false;
+                    return routes[ep].Where(r=>r.Original>0&&!r.Attachment&&providers.ContainsKey(r.Source)&&
+                            !WatchHostPaused(held,WatchHost(r))&&ProofHasRoute(proof,r)&&CanStageLine(r.Source,PlaybackMark(r)))
+                        .Select(r=>providers[r.Source]).Distinct().Take(2).Count()==2;
+                }
+                int episode=MappedLibraryGap(owner,subject,season,files,proof,null,now,Eligible);
+                if(episode==0)continue;
                 if(stale){
                     Exec("""
                         INSERT OR REPLACE INTO watch_gap_scan(show,subject,season,checked) VALUES($0,$1,$2,$3)

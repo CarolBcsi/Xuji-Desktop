@@ -165,16 +165,15 @@ public partial class MainWindow {
         ActualDatabasePath.Text=RuntimePaths.Database;
         Home.PostingTools=()=>EnsureCreator();
         Home.Navigate+=key=>{
-            if(key=="多源追番与自动下载")ShowWatchLibrary();
+            if(key.StartsWith("receipt:",StringComparison.Ordinal))OpenJournalShortcut(key[8..],true);
+            else if(key=="多源追番与自动下载")ShowWatchLibrary();
             else if(key=="Bangumi")ShowBangumi();
             else NavigatePage(key);
         };
         Pages.SelectionChanged+=(_,e)=>{if(e.OriginalSource==Pages) SyncPage();};
         PageFilter.TextChanged+=(_,_)=>{BuildMenu();if(string.IsNullOrEmpty(PageFilter.Text))RevealDestination();};
-        PageFilter.KeyDown+=(_,e)=>{
-            if(e.Key==Key.Escape){PageFilter.Clear();e.Handled=true;}
-            if(e.Key==Key.Enter&&navButtons.Values.FirstOrDefault(b=>b.Visibility==Visibility.Visible) is {} choice){choice.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));e.Handled=true;}
-        };
+        PageFilter.KeyDown+=SearchKeys;
+        Navigation.PreviewKeyDown+=SearchKeys;
         KeyDown+=(_,e)=>{
             if(fullScreen&&e.Key==Key.Escape&&Keyboard.Modifiers==ModifierKeys.None){SetFullScreen(false);e.Handled=true;}
         };
@@ -327,6 +326,7 @@ public partial class MainWindow {
         navButtons.Clear();Navigation.Children.Clear();
         string query=PageFilter.Text.Trim();
         var terms=query.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+        bool hasTools=AddToolResults(query,terms);
         string? group=null,topic=null;
         var pinned=desk.Pins;
         var entries=query.Length==0&&pinned.Length>0
@@ -391,7 +391,7 @@ public partial class MainWindow {
             button.ToolTip=(favorite?label+"  ·  Ctrl+"+(Array.IndexOf(pinned,key)+1):label)+"\n"+guide.Tip;
             Navigation.Children.Add(button);navButtons.Add(key,button);
         }
-        if(navButtons.Count==0)Navigation.Children.Add(new TextBlock{Text="没有匹配的功能\n按 Esc 清空搜索",Foreground=RailHint,Margin=new Thickness(10)});
+        if(navButtons.Count==0&&!hasTools)Navigation.Children.Add(new TextBlock{Text="没有匹配的功能\n按 Esc 清空搜索",Foreground=RailHint,Margin=new Thickness(10)});
         if(desk.Focus&&query.Length==0){
             var tools=new Button{Content="显示全部功能",Style=(Style)FindResource("NavButton"),Foreground=ActiveInk};
             tools.Click+=(_,_)=>SaveDesk(desk with{Focus=false});

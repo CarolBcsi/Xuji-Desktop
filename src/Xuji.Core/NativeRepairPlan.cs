@@ -71,12 +71,14 @@ internal static class NativeRepairPlan {
         return true;
     }
 
+    internal static bool CurrentTimestamp(DateTimeOffset captured,DateTimeOffset now)=>
+        captured<=now&&now-captured<=TimeSpan.FromMinutes(40);
     internal static bool Complete(CreatorDirectory data){
-        var age=DateTimeOffset.UtcNow-data.Captured;
+        if(!CurrentTimestamp(data.Captured,DateTimeOffset.UtcNow))return false;
         if(data.Videos.Length>10000||data.Seasons.Length>2000||data.Videos.Any(v=>v==null)||data.Seasons.Any(g=>g==null))return false;
         static bool Valid(long id)=>id is >0 and <=9007199254740991;
         var ids=data.Videos.Select(v=>v.Aid).ToHashSet();
-        return age>=TimeSpan.Zero&&age<=TimeSpan.FromMinutes(40)&&data.Pages==Math.Max(1,(data.Videos.Length+49)/50)&&
+        return data.Pages==Math.Max(1,(data.Videos.Length+49)/50)&&
             data.Videos.Length==ids.Count&&data.Videos.Select(v=>v.Bvid).Distinct().Count()==ids.Count&&
             data.Videos.All(v=>Valid(v.Aid)&&v.Bvid is {Length:12}&&v.Bvid.StartsWith("BV",StringComparison.Ordinal)&&
                 v.Bvid.All(char.IsAsciiLetterOrDigit)&&!string.IsNullOrWhiteSpace(v.Title)&&v.Title.Length<=1024&&!v.Title.Any(char.IsControl))&&

@@ -3,6 +3,8 @@ using System.Text.Json;
 namespace Xuji.Core;
 
 public sealed record WatchCount(int Episodes,int Latest,int Attachments,int Received,int Rendered,int Gaps){
+    internal int SeasonOrdinal {get;init;}
+    internal int? AiredLatest {get;init;}
     public int? UpdatedThrough {get;init;}
     public int? TotalEpisodes {get;init;}
     public bool TotalEstimated {get;init;}
@@ -15,9 +17,11 @@ public sealed partial class Store {
     sealed class WatchTotals {
         public readonly HashSet<(int Season,int Episode)> Seen=[],Files=[],Ready=[],Done=[],Missing=[];
         public EpisodeCoverage? Coverage;
+        public int SeasonOrdinal;
         public WatchCount Summary()=>new(Seen.Count,Seen.Select(x=>x.Episode).DefaultIfEmpty().Max(),
             Files.Count,Ready.Count,Done.Count,Missing.Count(ep=>!Ready.Contains(ep))){
             UpdatedThrough=Coverage?.UpdatedThrough,TotalEpisodes=Coverage?.TotalEpisodes,SourceLatest=Coverage?.SourceLatest,
+            SeasonOrdinal=SeasonOrdinal,AiredLatest=Coverage is {Aired.Length:>0}?Coverage.Aired[^1]:null,
             TotalEstimated=Coverage?.TotalEstimated==true
         };
     }
@@ -27,21 +31,22 @@ public sealed partial class Store {
         ReadHome(()=>{
             var owners=Shows();
             foreach(var row in owners)totals.Add(row.Id,new());
-            if(MigrationTable("bangumi_binding")){
-                InitShelf();
+            if(MigrationTable("bangumi_binding")&&MigrationTable("bangumi_calendar")){
+                var tables=ReadProgressTables();
                 var subjects=BoundSubjects();
-                var flags=LibraryFlags();
+                var flags=MigrationTable("library_flags")?LibraryFlags():[];
                 var entries=BangumiEntries().ToDictionary(e=>e.Id);
                 var now=DateTimeOffset.UtcNow;
                 foreach(var row in owners.Where(s=>s.Tracking&&!IsOfflineSample(s)&&!flags.GetValueOrDefault(s.Id).Removed)){
                     int subject=subjects.GetValueOrDefault(row.Id);
                     if(!entries.TryGetValue(subject,out var entry))continue;
                     TrackProof? proof;
-                    try{proof=Proof(row.Id);}
+                    try{proof=tables.Proof?Proof(row.Id):null;}
                     catch(JsonException){proof=null;}
-                    int season=WatchSeason(row,entry);
+                    int season=ReadWatchSeason(row,entry,tables.Catalog);
                     var count=totals[row.Id];
-                    count.Coverage=EpisodeProgress(row,season,subject,proof,now);
+                    count.SeasonOrdinal=season;
+                    count.Coverage=ReadBoundProgress(tables,row,season,subject,proof,now);
                     foreach(var n in count.Coverage.Available)count.Seen.Add((season,n));
                 }
             }

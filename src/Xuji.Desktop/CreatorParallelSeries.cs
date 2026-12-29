@@ -24,6 +24,12 @@ public sealed partial class CreatorWorkspace {
         if(running==null&&!controlling)
             ScheduleDirectoryRetry(retryDirectoryAt??DateTimeOffset.UtcNow.AddSeconds(1));
     }
+    // Capture the current queue selection on the UI thread, including an
+    // unsaved choice. The sampler only needs the mode and the first P's frames.
+    internal Func<VideoCoverFrame[],byte[]> CaptureParallelCover(){
+        var mode=queue.SelectedPreferences.Cover;
+        return frames=>PostingPreferences.SelectFrame(frames,mode).Jpeg;
+    }
     // Can start on a queue refresh or when a render finishes mid-upload.
     // A preparation lease is not a submission. Recheck it before claiming.
     void TryStartParallelSeries(NativeAutoSlot permit,NativeIdentity user,SeriesPartRequest request){
@@ -46,6 +52,7 @@ public sealed partial class CreatorWorkspace {
                 throw new InvalidDataException(reason);
             batch=permit.PreparedSeries.Take(request);
             if(batch==null)return;
+            var selectCover=CaptureParallelCover();
             ParallelSeries? owner=null;
             staged=permit.StageSeries(db,user.Uid,request,batch,category,()=>{
                 _=Dispatcher.InvokeAsync(()=>{
@@ -56,7 +63,7 @@ public sealed partial class CreatorWorkspace {
                 });
             });
             var run=parallelSeries=owner=new ParallelSeries(permit,staged);
-            run.Work=ProcessParallelSeries(active,user,category,run,batch);
+            run.Work=ProcessParallelSeries(active,user,category,run,batch,selectCover);
             batch=null;
             staged=null;
         }catch(Exception error)when(error is not OutOfMemoryException){
@@ -76,7 +83,7 @@ public sealed partial class CreatorWorkspace {
         }
     }
     async Task ProcessParallelSeries(NativeCreator active,NativeIdentity user,NativeCategory category,
-        ParallelSeries run,PreparedSeriesParts batch){
+        ParallelSeries run,PreparedSeriesParts batch,Func<VideoCoverFrame[],byte[]> selectCover){
         await Task.Yield();
         var grant=run.Grant;
         var transfer=run.Transfer;
@@ -94,8 +101,7 @@ public sealed partial class CreatorWorkspace {
         try{
             Guard();
             var digest=transfer.Item.Parts![0].Sha256;
-            // Use the first actual P and the saved frame preference. Never
-            // replace the ordinary foreground video's selected cover.
+            // Never replace the ordinary foreground video's selected cover.
             var jpeg=await Task.Run(async ()=>{
                 using var db=new Store(RuntimePaths.Database);
                 if(!await batch.VerifyAsync(db,request,token).ConfigureAwait(false)||
@@ -104,7 +110,7 @@ public sealed partial class CreatorWorkspace {
                 var file=transfer.Item.File;
                 var seconds=await db.CoverProgrammeAsync(encoder,file,digest,token,null).ConfigureAwait(false);
                 var frames=await VideoCoverFrames.SampleAsync(encoder,file,token,seconds).ConfigureAwait(false);
-                return PostingPreferences.SelectFrame(frames,db.GetPostingPreferences().Cover).Jpeg;
+                return selectCover(frames);
             },token);
             Guard();
             using(var db=new Store(RuntimePaths.Database)){

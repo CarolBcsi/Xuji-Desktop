@@ -3,6 +3,11 @@ namespace Xuji.Core;
 // Display-only, owned by one projection. Never retain across directory refresh,
 // account change or publication. A duplicate key poisons that identity.
 internal sealed class NativeReceiptIndex {
+    // A partial or expired directory can still have a perfectly matching
+    // AID. Keep historical stages, but give the journal no stale online rows.
+    bool AwaitingDirectory {get;init;}
+    internal static NativeReceiptIndex ForJournal(CreatorDirectory? source,bool current)=>
+        current&&source!=null?new(source):new(null){AwaitingDirectory=true};
     readonly Dictionary<long,DirectoryVideo?> videos;
     readonly Dictionary<string,long> bvids;
     readonly Dictionary<long,DirectorySeason?> groups;
@@ -45,6 +50,9 @@ internal sealed class NativeReceiptIndex {
     internal DirectoryVideo? Exact(NativePost post)=>UniqueVideo(post.Aid) is {} v&&
         v.Bvid==post.Bvid&&v.Title==post.Title?v:null;
     internal NativeReceiptView View(NativePost post){
+        if(AwaitingDirectory&&post.Aid>0)
+            return NativeReceiptView.Project(post,null,null,false,false) with{
+                Online="目录待同步",Message="本机记录已保留，需同步完整账号目录后核对稿件与合集。"};
         var entry=Exact(post);
         bool conflict=entry==null&&(post.Bvid.Length==0||videos.ContainsKey(post.Aid)||bvids.ContainsKey(post.Bvid));
         return NativeReceiptView.Project(post,Collection(post.Collection),entry,conflict,IsMember(post));

@@ -126,6 +126,73 @@ static partial class Program
         Set(panel,"workflowRefusals",new Dictionary<NativePost,DateTimeOffset>{{post,due}});
         Check(project(post).Reason.Contains("HTTP 406")&&project(post).Reason.Contains(due.ToLocalTime().ToString("HH:mm:ss"))&&
             !project(post with{Stage="提交待核"}).Reason.Contains("406"),"精确未提交记录显示 406 与本集复查时间，不覆盖提交待核");
+        Check(project(post).State==CreatorQueueWorkflowStates.Blocked&&project(post).Reason.Contains("仅本集")&&
+            !project(post).Reason.Contains("已到"),"明确 406 的等待只标记本集，未到期不显示已到期");
+        Set(panel,"workflowRefusals",new Dictionary<NativePost,DateTimeOffset>{{post,DateTimeOffset.UtcNow.AddHours(-1)}});
+        Check(project(post).Reason.Contains("复核时间已到")&&project(post).Reason.Contains("不能直接重投")&&
+            !project(post).Reason.Contains("后复核")&&!project(post with{Episode=post.Episode+1}).Reason.Contains("406"),
+            "复查时间已过明确显示待核条件，不沿用旧倒计时或影响其他集");
+        // Publication deliberately rebuilds refusal evidence from the
+        // account database. Inject the exact expired event in the test DB.
+        if(RuntimePaths.TestDirectory==null)throw new InvalidOperationException("仅使用隔离库");
+        using(var db=new Store(RuntimePaths.Database))db.RememberPartRefusal(post,1,3,null);
+        using(var connection=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+RuntimePaths.Database)){
+            connection.Open();
+            using var change=connection.CreateCommand();
+            change.CommandText="UPDATE native_part_refusal SET due=$now WHERE uid=99 AND season=72 AND ep=8";
+            change.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.AddHours(-1).UtcTicks);
+            Check(change.ExecuteNonQuery()==1,"复核到期事件只注入本账号本集");
+        }
+        Set(panel,"workflowPosts",new[] {post});
+        typeof(AutoQueuePanel).GetMethod("PublishWorkflowSnapshot",Flags)!.Invoke(panel,null);
+        var held=CreatorCommandServer.SafeQueueSnapshot(panel.WorkflowSnapshot).Items.Single(i=>i.Episode==post.Episode);
+        Check(held.State==CreatorQueueWorkflowStates.Blocked&&held.Review&&!held.Enabled&&held.ExecutionSequence==null&&
+            held.ControlKey==null&&held.BlockingReason.Contains("复核时间已到"),"已到期 406 的 MCP 行无执行序号和控制键，保留复核原因");
+        var ordered=accepted with{Stage="已公开入集并核序",Updated=DateTimeOffset.UtcNow.AddMinutes(-15)};
+        var exact=new DirectoryVideo(ordered.Aid,ordered.Bvid,ordered.Title,0,"");
+        var season=new DirectorySeason(ordered.Collection,"作品",0,1,[ordered.Aid],true);
+        var current=new CreatorDirectory(DateTimeOffset.UtcNow,[exact],[season],1);
+        CreatorQueueWorkflowItem ObservePost(NativePost receipt,CreatorDirectory snapshot){
+            Set(panel,"directory",snapshot);
+            Set(panel,"workflowPosts",new[]{receipt});
+            typeof(AutoQueuePanel).GetMethod("PublishWorkflowSnapshot",Flags)!.Invoke(panel,null);
+            return CreatorCommandServer.SafeQueueSnapshot(panel.WorkflowSnapshot).Items.Single(i=>i.Episode==receipt.Episode);
+        }
+        var vanished=current with{Videos=[],Seasons=[season with{Count=0,Members=[]}]};
+        var unseen=ObservePost(ordered,vanished);
+        Check(unseen.State==CreatorQueueWorkflowStates.Blocked&&unseen.Stage=="目录未见"&&unseen.HasReceipt&&
+            unseen.BlockingReason.Contains("不能直接重投")&&unseen.Review&&!unseen.Active&&!unseen.Enabled&&
+            unseen.ExecutionSequence==null&&unseen.ControlKey==null,
+            "上轮已核序而本轮消失，既不算完成也不当成已删除");
+        Check(ObservePost(ordered with{Stage="已受理"},vanished).Stage=="目录未见"&&
+            ObservePost(ordered with{Stage="已受理",Updated=current.Captured.AddMinutes(1)},vanished).Stage=="已受理",
+            "新受理时间晚于目录时等待新回执，旧受理消失才提示目录未见");
+        Check(ObservePost(ordered,vanished with{Captured=current.Captured.AddHours(-2)}).Stage=="目录待同步"&&
+            ObservePost(ordered,current with{Seasons=[season with{Complete=false}]}).Stage=="目录待同步",
+            "过期、未核全目录都不展示当前已核序或删除结论");
+        Check(ObservePost(ordered,current with{Videos=[exact with{Title="改名"}]}).Stage=="身份待核"&&
+            ObservePost(ordered,current with{Videos=[exact with{Bvid="BV0000000555"}]}).Stage=="身份待核"&&
+            ObservePost(ordered,vanished with{Videos=[exact with{Aid=55}]}).Stage=="身份待核",
+            "AID、BV 及标题任意失配都不能沿用历史已核序");
+        foreach(var history in new[]{"已受理","入集待核","等待排序","排序待核","已公开入集并核序"}){
+            var stale=current with{Captured=current.Captured.AddHours(-2),
+                Videos=[exact with{State=-4,Bvid="BV0000000555",Title="别的稿件"}]};
+            var previous=ordered with{Stage=history};
+            var waiting=ObservePost(previous,stale);
+            var incomplete=ObservePost(previous,stale with{Captured=current.Captured,Seasons=[season with{Complete=false}]});
+            Check(!panel.WorkflowSnapshot.AccountSynchronized&&waiting.Stage=="目录待同步"&&incomplete.Stage=="目录待同步"&&waiting.ControlKey==null&&
+                waiting.ExecutionSequence==null&&!waiting.Enabled&&waiting.BlockingReason.Contains(history)&&
+                waiting.State!=CreatorQueueWorkflowStates.Completed,
+                "旧目录或缺页中的同编号锁定状态不覆盖本地"+history);
+        }
+        Check(ObservePost(ordered,current with{Seasons=vanished.Seasons}).State==CreatorQueueWorkflowStates.Membership&&
+            ObservePost(ordered,current).State==CreatorQueueWorkflowStates.Completed,
+            "稿件还在但已不在目标合集与重新入集能够区分");
+        foreach(var (code,expected) in new[]{(-50,"仅自见"),(-6,"处理中"),(-60,"转码中"),(-33,"状态待核"),(-30,"审核中"),(-4,"稿件锁定")}){
+            var changed=ObservePost(ordered,current with{Videos=[exact with{State=code}]});
+            Check(changed.Stage==expected&&changed.State!=CreatorQueueWorkflowStates.Completed&&changed.ControlKey==null,
+                "已核序后状态变化优先采用当前观察 "+expected);
+        }
         panel.EndSession();
     }
 

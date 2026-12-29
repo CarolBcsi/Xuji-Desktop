@@ -172,6 +172,9 @@ static class Program {
         await ResponsiveTables();
         await CheckPartWindows();
         ReceiptStages();
+        Check(CreatorTitles.DefaultTags("  星港记  ")=="动画,动漫,星港记"&&
+              CreatorTitles.DefaultTags("星港，假期")=="动画,动漫"&&CreatorTitles.DefaultTags("星港,假期")=="动画,动漫"&&
+              CreatorTitles.DefaultTags("动画")=="动画,动漫","番名含中英文逗号都不拆为额外标签，普通片名保留");
         Check(CreatorLabels.OfflineNames()==WorkNames.Empty&&!File.Exists(RuntimePaths.Database),"未初始化的离线窗口不会创建资料库");
         using var db=new Store(RuntimePaths.Database);
         Check(!CreatorProfile.Exists&&db.Control().Intent=="stopped","隔离资料库未登录且流程关闭");
@@ -250,6 +253,21 @@ static class Program {
         var returned=receipt with{Aid=101,Bvid="BV0000000101",Online="退回",Stage="已受理"};
         Check(CreatorLabels.ReceiptStep(returned).Contains("审核记录")&&returned.Stage=="已受理",
             "退回稿不只显示已受理，保留真实回执用于查证");
+        var old=returned with{Stage="已公开入集并核序"};
+        foreach(var (online,hint) in new[]{
+            ("已删除 · 版权待核","版权"),("已删除 · 受限待核","限制"),("已删除 · 待核补投","授权"),
+            ("原稿受限待核","限制"),("缺失待回查","回查"),("身份待核","编号"),("等待回查","回查")}){
+            var changed=old with{Online=online};
+            var nextStep=CreatorLabels.ReceiptNext(changed);
+            Check(!CreatorLabels.ReceiptStep(changed).Contains("排好序")&&nextStep.Contains(hint)&&
+                nextStep.Contains("暂不重发")&&changed.Stage==old.Stage,"原始回执不覆盖后续状态 · "+online);
+        }
+        Check(CreatorLabels.ReceiptStep(old with{Online="审核中"}).Contains("等待")&&
+              CreatorLabels.ReceiptStep(old with{Online="已公开 · 待核入集"}).Contains("核对")&&
+              CreatorLabels.ReceiptStep(old with{Online="已公开 · 已入集"}).Contains("排好序"),
+              "旧稿重新审核和归属变更后按最新状态显示下一步");
+        Check(CreatorLabels.ReceiptNext(old with{Online="已公开 · 待核入集",Stage="已手动移出"}).Contains("手动"),
+            "手工移出的稿件不可提示自动补入");
         var copy=new DataGrid{ItemsSource=new[]{returned}};
         string copied="";
         CreatorLabels.CopyDetails<NativeReceiptView>(copy,"复制所选回执与编号",r=>$"{r.Aid}/{r.Bvid}/{r.Stage}",s=>copied=s);

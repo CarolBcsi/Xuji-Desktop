@@ -206,9 +206,10 @@ public sealed partial class CreatorWorkspace
                 int start = Math.Min(receiptOffset, allPosts.Length);
                 string directoryState = DirectoryState(receiptDirectory);
                 string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
-                var index=new NativeReceiptIndex(receiptDirectory);
+                var index=NativeReceiptIndex.ForJournal(receiptDirectory,directoryState=="current");
+                var revisions=new ReceiptReviewIndex(receiptDirectory);
                 var page = allPosts.Skip(start).Take(receiptLimit)
-                    .Select(post => IndexedReceiptRow(post,index,latestReviews,directoryState,
+                    .Select(post => IndexedReceiptRow(post,index,revisions,latestReviews,directoryState,
                         directoryState=="current"&&receiptDirectory!=null?
                             handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
                         missing.GetValueOrDefault(post.Aid))).ToArray();
@@ -440,12 +441,59 @@ public sealed partial class CreatorWorkspace
         };
     }
 
+    // Read-only eligibility for the current receipt. An upload still requires
+    // its own active grant, series policy, verified media and submission checks.
+    internal sealed class ReceiptReviewIndex(CreatorDirectory? source)
+    {
+        Dictionary<string,long>? titles;
+        HashSet<long>? members;
+        // Only use a complete current directory, as for ApplyAbsence. A
+        // matching explicit review survives removal of the transient probe.
+        internal bool ConfirmedRemoval(NativePost post,NativeReceiptIndex index,NativeReview? review,
+            MissingReceiptDiagnostic? missing=null,ReviewHandoff.Observation? latest=null)=>
+            source!=null&&post.Updated!=default&&post.Updated<source.Captured&&
+            post.Stage is "已受理" or "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核"&&
+            review?.Reason==NativeReview.ConfirmedRemoval&&missing?.Describes(post)!=true&&index.NoTrace(post)&&
+            CanRevise(post,index,review,null,true,latest,null);
+        internal bool CanRevise(NativePost post,NativeReceiptIndex index,NativeReview? review,
+            DirectoryVideo? observed,bool absent,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
+        {
+            if(source==null||review is not {CanSubmitRevision:true}||post.Uid<=0||post.Aid<=0||post.Episode<=0||
+               post.Bvid is not {Length:12}||!post.Bvid.StartsWith("BV",StringComparison.Ordinal)||
+               !post.Bvid.All(char.IsAsciiLetterOrDigit)||string.IsNullOrWhiteSpace(post.Title)||
+               (review.Uid,review.Collection,review.Episode,review.Aid,review.Bvid,review.Title)!=
+               (post.Uid,post.Collection,post.Episode,post.Aid,post.Bvid,post.Title)||
+               !index.Verified(post.Collection)||index.Collection(post.Collection)?.State!=0||
+               missing!=null||latest!=null&&(latest.PlatformState!=observed?.State||latest.Bvid!=post.Bvid||latest.Title!=post.Title)||
+               observed==null&&(!absent||review.Reason!=NativeReview.ConfirmedRemoval)||
+               observed!=null&&(review.Reason==NativeReview.ConfirmedRemoval||NativeReview.SubmissionForbidden(observed.Reason)))
+                return false;
+            // Build once per page, only when a review can actually qualify.
+            if(titles==null){
+                titles=new(source.Videos.Length,StringComparer.Ordinal);
+                foreach(var video in source.Videos)
+                    if(!titles.TryAdd(video.Title,video.Aid))titles[video.Title]=0;
+            }
+            if(titles.TryGetValue(post.Title,out var aid)&&aid!=observed?.Aid)return false;
+            if(observed!=null&&!index.IsMember(post)){
+                members??=source.Seasons.SelectMany(s=>s.Members).ToHashSet();
+                if(members.Contains(post.Aid))return false;
+            }
+            // Exact/NoTrace already checked AID and BV on the full directory.
+            // Title and collection conflicts were resolved above. Run the
+            // shared review rules on this identity without rescanning the list.
+            return Store.AutomaticReview(review,source with{Videos=observed==null?[]:[observed],Seasons=[]});
+        }
+    }
     static object ReceiptRow(NativePost post, CreatorDirectory? directory, IReadOnlyDictionary<long, NativeReview> reviews,
         string? directoryState=null,ReviewHandoff.Observation? latest=null,MissingReceiptDiagnostic? missing=null)
     {
-        return IndexedReceiptRow(post,new NativeReceiptIndex(directory),reviews,directoryState??DirectoryState(directory),latest,missing);
+        directoryState??=DirectoryState(directory);
+        return IndexedReceiptRow(post,NativeReceiptIndex.ForJournal(directory,directoryState=="current"),
+            new ReceiptReviewIndex(directory),reviews,directoryState,latest,missing);
     }
-    static object IndexedReceiptRow(NativePost post, NativeReceiptIndex index, IReadOnlyDictionary<long,NativeReview> reviews,
+    static object IndexedReceiptRow(NativePost post, NativeReceiptIndex index,ReceiptReviewIndex revisions,
+        IReadOnlyDictionary<long,NativeReview> reviews,
         string directoryState,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
     {
         var view = index.View(post);
@@ -454,6 +502,12 @@ public sealed partial class CreatorWorkspace
         string reviewState = NormalizeReviewState(review);
         var observed = directoryState=="current"?index.Exact(post):null;
         var absent=directoryState=="current"&&index.NoTrace(post);
+        if(!absent||missing?.Describes(post)!=true)missing=null;
+        bool removed=absent&&revisions.ConfirmedRemoval(post,index,review,missing,latest);
+        // Keep the platform field free of local interpretations. Add the
+        // same evidence-based grouping the desktop uses as a separate field.
+        var displayed=removed?RemovedRevisionView(view,review!):missing==null?view:ApplyAbsence(view,post,index,missing);
+        var groupKey=directoryState=="current"?HomeReceiptKey(displayed):null;
         bool inCollection = index.IsMember(post);
         bool membershipKnown = index.Verified(post.Collection);
         return new
@@ -468,13 +522,13 @@ public sealed partial class CreatorWorkspace
             episode = post.Episode, title = SafeLabel(post.Title, 1024), aid = post.Aid > 0 ? post.Aid : (long?)null,
             bvid = post.Bvid.Length == 12 && post.Bvid.StartsWith("BV", StringComparison.Ordinal) && post.Bvid.All(char.IsAsciiLetterOrDigit) ? post.Bvid : null,
             localStage = NormalizeReceiptStage(post.Stage), onlineState = NormalizeOnlineState(view.Online),
-            absenceCheck=absent?missing:null,
+            absenceCheck=missing,workbenchGroup=groupKey,workbenchLabel=groupKey==null?null:ReceiptTitle(groupKey),
             updatedAt = post.Updated, directoryState,
             review = new
             {
                 state = reviewState, attempt = review?.Attempt, passed = review?.Passed, restricted = review?.Restricted,
-                canSubmitRevision = review?.CanSubmitRevision==true&&!NativeReview.SubmissionForbidden(review.Reason)&&
-                    (observed!=null||absent&&review.Reason==NativeReview.ConfirmedRemoval),
+                canSubmitRevision = removed||observed!=null&&revisions.CanRevise(post,index,review,observed,absent,latest,missing),
+                removalConfirmed=removed,
                 seriesSplitLevel=review?.SeriesRound?.Level,
                 seriesNextLevel=review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
                 hadPublicReceipt=review?.HadPublicReceipt, pendingEdit=review?.PendingEdit!=null,
@@ -524,7 +578,7 @@ public sealed partial class CreatorWorkspace
     static string NormalizeOnlineState(string value) => value switch
     {
         "尚未提交" => "not_submitted", "未提交，待复核" => "pre_submit_interrupted",
-        "未确认受理" => "submission_uncertain", "等待回查" => "lookup_pending", "身份待核" => "identity_mismatch",
+        "未确认受理" => "submission_uncertain", "等待回查" or "目录待同步" => "lookup_pending", "身份待核" => "identity_mismatch",
         "状态待核" => "status_unknown", "退回" => "returned", "锁定" => "locked", "仅自见" => "self_visible",
         "审核中" => "under_review", "转码中" => "transcoding", "处理中" => "processing",
         "已公开 · 已入集" => "published_in_collection", "已公开 · 待核入集" => "published_membership_pending",

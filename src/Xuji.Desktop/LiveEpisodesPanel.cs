@@ -8,10 +8,10 @@ using Xuji.Core;
 
 namespace Xuji.Desktop;
 
-public sealed class LiveEpisodesPanel:UserControl {
+public sealed partial class LiveEpisodesPanel:UserControl {
     readonly ComboBox shows=new(){Name="LiveSeries",DisplayMemberPath="Label",MinWidth=100,MaxDropDownHeight=380};
     readonly TextBox search=new(){Name="LiveSearch",Width=162,MaxLength=150,ToolTip="搜索中文名、原名、别名或 Bangumi ID，支持 #编号。"};
-    readonly ComboBox filter=new(){Name="LiveFilter",Width=113,ItemsSource=new[]{"全部集数","缺集线索","待核对","已入集","有原片","有出片"},SelectedIndex=0};
+    readonly ComboBox filter=new(){Name="LiveFilter",Width=113,ItemsSource=new[]{"全部集数","缺集线索","待核对","已入集","有原片","有出片","未见原片","已到排期","来源已见"},SelectedIndex=0};
     readonly Button refresh=new(){Name="RefreshLiveSeries",Content="刷新进度",Padding=new Thickness(14,5,14,5)};
     readonly ComboBox scope=new(){Name="LiveScope",Width=122,SelectedIndex=0,Margin=new Thickness(0,2,8,2),
         ItemsSource=new[]{"全部作品","有缺集线索","有待核对","缺集或待核对","已有入集记录"}};
@@ -65,7 +65,9 @@ public sealed class LiveEpisodesPanel:UserControl {
         foreach(var button in new[]{previous,next,copy}){
             button.Margin=new Thickness(0,2,7,2);button.Padding=new Thickness(9,4,9,4);button.IsEnabled=false;
         }
-        var actions=new WrapPanel{Children={scope,previous,next,copy}};
+        allShows.Margin=previous.Margin;allShows.Padding=previous.Padding;
+        allShows.Click+=(_,_)=>{SetFocus(null);SelectShows();};
+        var actions=new WrapPanel{Children={allShows,scope,previous,next,copy}};
         var navigation=new WrapPanel{Children={rollup,actions}};
         head.Children.Add(navigation);head.Children.Add(info);head.Children.Add(details);
         var totals=new DockPanel{Margin=new Thickness(0,8,0,10)};
@@ -75,9 +77,14 @@ public sealed class LiveEpisodesPanel:UserControl {
         totals.Children.Add(summary);head.Children.Add(totals);
         var help=Line();
         help.FontSize=13;help.Foreground=MediaSurface.Muted;help.Margin=new Thickness(0,10,0,0);
-        help.Text="来源取自最近一次查集。文件和本机回执不能证明已公开，投稿前会重新验片、查重。";
-        DockPanel.SetDock(help,Dock.Bottom);dock.Children.Add(help);
-        void Column(string title,string path,double size,double minimum,string? positive=null){
+        help.Text="双击一集查看选源。缺集线索指账号目录未见，未见原片指本地待找素材。";
+        ToolTipService.SetShowOnDisabled(sourceDetails,true);
+        sourceDetails.Click+=(_,_)=>ViewSourceDetails();
+        UpdateSourceDetails();
+        var foot=new DockPanel();
+        DockPanel.SetDock(sourceDetails,Dock.Right);foot.Children.Add(sourceDetails);foot.Children.Add(help);
+        DockPanel.SetDock(foot,Dock.Bottom);dock.Children.Add(foot);
+        void Column(string title,string path,double minimum,string? positive=null){
             var cell=MediaSurface.Cell(path);
             if(positive!=null)cell.Triggers.Add(new DataTrigger{Binding=new Binding(positive),Value=true,
                 Setters={new Setter(TextBlock.ForegroundProperty,MediaSurface.Success),new Setter(TextBlock.FontWeightProperty,FontWeights.SemiBold)}});
@@ -85,30 +92,37 @@ public sealed class LiveEpisodesPanel:UserControl {
                 cell.Triggers.Add(new DataTrigger{Binding=new Binding("Gap"),Value=true,Setters={new Setter(TextBlock.ForegroundProperty,MediaSurface.Primary)}});
                 cell.Triggers.Add(new DataTrigger{Binding=new Binding("Review"),Value=true,Setters={new Setter(TextBlock.ForegroundProperty,MediaSurface.Danger)}});
             }
-            // Give extra space to the variable-length text. Other fields can
-            // shrink to their readable minimum in the smallest workspace.
             grid.Columns.Add(new DataGridTextColumn{Header=title,Binding=new Binding(path),MinWidth=minimum,
-                ElementStyle=cell,Width=path is "Source" or "Note"?new DataGridLength(size,DataGridLengthUnitType.Star):new DataGridLength(size)});
+                ElementStyle=cell,Width=new DataGridLength(minimum)});
         }
         grid.FontSize=13;
-        Column("集数","Episode",54,46);Column("预定播出","Air",100,93);Column("来源记录","Source",103,77);
-        Column("原片","Raw",85,49,"HasRaw");Column("出片","Output",121,65,"HasOutput");Column("本机投稿","Receipt",94,72);
-        Column("平台状态","Online",89,72);Column("合集","Member",78,58,"Joined");Column("进度提示","Note",137,107);
+        Column("集数","Episode",52);Column("预定播出","Air",98);Column("来源记录","Source",90);
+        Column("原片","Raw",83,"HasRaw");Column("出片","Output",76,"HasOutput");Column("本机投稿","Receipt",92);
+        Column("平台状态","Online",83);Column("合集","Member",78,"Joined");Column("进度提示","Note",145);
         grid.FrozenColumnCount=1;
+        grid.MouseDoubleClick+=(_,e)=>{
+            if(e.ChangedButton!=System.Windows.Input.MouseButton.Left||e.OriginalSource is not DependencyObject origin||
+               ItemsControl.ContainerFromElement(grid,origin) is not DataGridRow{Item:LiveEpisodeLine row})return;
+            e.Handled=true;
+            grid.SelectedItem=row;
+            if(sourceDetails.IsEnabled&&ReferenceEquals(grid.SelectedItem,row))ViewSourceDetails();
+        };
         string guide=help.Text;
         grid.SelectionChanged+=(_,_)=>{
+            UpdateSourceDetails();
             if(grid.SelectedItem is not LiveEpisodeLine row){help.Text=guide;help.ToolTip=null;return;}
             selectedEpisode=row.Episode;
-            var detail=new[]{("播出",row.Air),("来源",row.Source),("原片",row.Raw),("出片",row.Output),
-                ("投稿",row.Receipt),("平台",row.Online),("合集",row.Member),("提示",row.Note)};
-            help.Text=$"第 {row.Episode} 集　"+string.Join("　",detail.Where(x=>WorkNames.HasText(x.Item2)).Select(x=>x.Item1+" "+x.Item2));
+            var detail=new[]{("排期",row.Air),("来源",row.Source),(row.MissingOriginal?"":"原片",row.Raw),("出片",row.Output),
+                ("投稿",row.Receipt),("平台",row.Online),("合集",row.Member),("提示",row.Note==row.Raw?"":row.Note)};
+            help.Text=$"第 {row.Episode} 集　"+(row.Aired?"已到排期　":"")+(row.SourceSeen?"来源已见　":"")+
+                string.Join("　",detail.Where(x=>WorkNames.HasText(x.Item2)).Select(x=>x.Item1==""?x.Item2:x.Item1+" "+x.Item2));
             help.ToolTip=help.Text;
         };
         help.MaxHeight=44;help.TextTrimming=TextTrimming.CharacterEllipsis;
         grid.SizeChanged+=(_,e)=>{if(e.WidthChanged&&grid.ItemsSource is LiveEpisodeLine[] list)FitRows(list);};
         dock.Children.Add(MediaSurface.DataView(grid,empty));Content=dock;
         IsVisibleChanged+=(_,_)=>{
-            if(!IsVisible){Clear();return;}
+            if(!IsVisible){Clear();SetFocus(null);return;}
             refresh.IsEnabled=false;
             info.Text="正在读取追踪名单、媒体目录和账号状态…";
             // Let the shell supply the current account first. Opening this tab
@@ -119,7 +133,7 @@ public sealed class LiveEpisodesPanel:UserControl {
         };
         refresh.Click+=(_,_)=>Refresh();
         expiry.Tick+=(_,_)=>{expiry.Stop();if(IsVisible)Refresh();};
-        search.TextChanged+=(_,_)=>SelectShows();
+        search.TextChanged+=(_,_)=>{if(search.Text.Length>0&&focus!=null)SetFocus(null);SelectShows();};
         scope.SelectionChanged+=(_,_)=>SelectShows();
         previous.Click+=(_,_)=>NavigateIssue(-1);
         next.Click+=(_,_)=>NavigateIssue(1);
@@ -163,15 +177,27 @@ public sealed class LiveEpisodesPanel:UserControl {
         refresh.IsEnabled=false;
         info.Text="正在读取追踪名单、媒体目录和账号状态…";
         var uid=account;var snapshot=directory;
+        Task<LiveEpisodeBook> ReadSnapshot()=>Task.Run(()=>{
+            using var db=new Store(RuntimePaths.Database);
+            var local=db.ReadLiveEpisodes(uid,snapshot,source.Token);
+            if(local.Shows.All(x=>WorkNames.IsName(x.Title,x.Key,x.Subject)))return local;
+            var names=WorkNames.Read(db);
+            return local with{Shows=local.Shows.Select(x=>WorkNames.IsName(x.Title,x.Key,x.Subject)?x:
+                x with{Title=names.ForShow(x.Key)}).ToArray()};
+        },source.Token);
         try{
-            var data=await Task.Run(()=>{
-                using var db=new Store(RuntimePaths.Database);
-                var local=db.ReadLiveEpisodes(uid,snapshot,source.Token);
-                if(local.Shows.All(x=>WorkNames.IsName(x.Title,x.Key,x.Subject)))return local;
-                var names=WorkNames.Read(db);
-                return local with{Shows=local.Shows.Select(x=>WorkNames.IsName(x.Title,x.Key,x.Subject)?x:
-                    x with{Title=names.ForShow(x.Key)}).ToArray()};
-            },source.Token);
+            LiveEpisodeBook data;
+            try{data=await ReadSnapshot();}
+            catch(Microsoft.Data.Sqlite.SqliteException ex)when(ex.SqliteErrorCode is 5 or 6){
+                if(request!=source||source.IsCancellationRequested)return;
+                // A concurrent commit can invalidate the read snapshot before
+                // legacy readers initialise optional tables. Retry BUSY/LOCKED
+                // only, using a new transaction and the same account.
+                if(RuntimePaths.TestDirectory!=null)Console.Error.WriteLine($"逐集进度重读 SQLite {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode}");
+                info.Text="资料库正在更新，稍候自动重读进度…";
+                await Task.Delay(180,source.Token);
+                data=await ReadSnapshot();
+            }
             if(request!=source||source.IsCancellationRequested)return;
             book=data;
             all=data.Shows.Select(x=>new Series(x,x.Rows.Count(r=>r.Gap),x.Rows.Count(r=>r.Review),x.Rows.Count(r=>r.Joined))).ToArray();
@@ -185,7 +211,8 @@ public sealed class LiveEpisodesPanel:UserControl {
             }
             SelectShows();
         }catch(OperationCanceledException)when(source.IsCancellationRequested){}
-        catch(Exception){
+        catch(Exception ex){
+            if(RuntimePaths.TestDirectory!=null)Console.Error.WriteLine("逐集进度读取失败 "+ex);
             if(request==source)info.Text="进度读取失败，请核对本机资料库及目录，再点刷新进度。";
         }finally{
             if(request==source){request=null;refresh.IsEnabled=true;}
@@ -195,7 +222,7 @@ public sealed class LiveEpisodesPanel:UserControl {
     void SelectShows(){
         if(book==null)return;
         string query=search.Text.Trim();
-        visible=all.Where(x=>x.Show.Matches(query)&&(scope.SelectedIndex switch{
+        visible=all.Where(x=>focus!=null?focus.Matches(x.Show):x.Show.Matches(query)&&(scope.SelectedIndex switch{
             1=>x.Gaps>0,2=>x.Reviews>0,3=>x.Issue,4=>x.Joined>0,_=>true
         })).ToArray();
         int gaps=visible.Sum(x=>x.Gaps);
@@ -228,20 +255,33 @@ public sealed class LiveEpisodesPanel:UserControl {
     }
 
     void FitRows(LiveEpisodeLine[] lines){
-        var width=grid.ActualWidth;
+        // WPF star widths can remain at their minimum after a resize that also
+        // hides columns. Keep readable widths even after repeated narrow/wide
+        // transitions, and distribute spare pixels to provider and note text.
+        var width=Math.Floor(grid.ActualWidth-SystemParameters.VerticalScrollBarWidth-
+            grid.BorderThickness.Left-grid.BorderThickness.Right-2);
         // Keep the episode, result, and explanation visible. The selection
         // line retains every populated field when a compact view is needed.
         bool[] show=[true,lines.Any(x=>WorkNames.HasText(x.Air)),lines.Any(x=>WorkNames.HasText(x.Source)),
             lines.Any(x=>WorkNames.HasText(x.Raw)),lines.Any(x=>WorkNames.HasText(x.Output)),
             lines.Any(x=>WorkNames.HasText(x.Receipt)),true,lines.Any(x=>WorkNames.HasText(x.Member)),true];
         if(lines.Length==0)Array.Fill(show,true);
-        int[] sizes=[54,100,115,85,121,94,89,78,141];
-        int needed=Enumerable.Range(0,show.Length).Where(i=>show[i]).Sum(i=>sizes[i]);
-        foreach(var i in new[]{1,2,5,3}){
-            if(needed+24<=width)break;
+        var sizes=grid.Columns.Select(c=>c.MinWidth).ToArray();
+        if(lines.Any(x=>x.Output.Length>4))sizes[4]=120;
+        if(lines.Any(x=>x.Episode>=10000))sizes[0]=60;
+        var needed=Enumerable.Range(0,show.Length).Where(i=>show[i]).Sum(i=>sizes[i]);
+        foreach(var i in new[]{1,2,5,7}){
+            if(width<=0||needed<=width)break;
             if(show[i]){show[i]=false;needed-=sizes[i];}
         }
-        for(int i=0;i<show.Length;i++)grid.Columns[i].Visibility=show[i]?Visibility.Visible:Visibility.Collapsed;
+        double extra=Math.Max(0,width-needed);
+        double provider=show[2]?Math.Floor(extra*.45):0;
+        sizes[2]+=provider;sizes[8]+=extra-provider;
+        for(int i=0;i<show.Length;i++){
+            var column=grid.Columns[i];
+            column.Visibility=show[i]?Visibility.Visible:Visibility.Collapsed;
+            if(show[i]&&column.Width.Value!=sizes[i])column.Width=new DataGridLength(sizes[i]);
+        }
     }
     void Display(){
         grid.ItemsSource=null;details.Text=summary.Text=empty.Text="";
@@ -249,7 +289,8 @@ public sealed class LiveEpisodesPanel:UserControl {
         shows.ToolTip=null;
         previous.IsEnabled=next.IsEnabled=visible.Any(x=>x.Issue&&!ReferenceEquals(x,shows.SelectedItem));
         if(shows.SelectedItem is not Series series){
-            empty.Text=book.Shows.Length==0?"暂无追踪作品，请先从 Bangumi 名单开启追踪。":"未找到匹配作品，请检查片名、条目编号或作品筛选。";
+            empty.Text=focus is {} target?$"《{target.Title}》的追踪状态、条目或季号已变化。请返回我的追番重新选择。":
+                book.Shows.Length==0?"暂无追踪作品，请先从 Bangumi 名单开启追踪。":"未找到匹配作品，请检查片名、条目编号或作品筛选。";
             return;
         }
         var show=series.Show;
@@ -257,18 +298,30 @@ public sealed class LiveEpisodesPanel:UserControl {
         selected=show.Key;shows.ToolTip=show.Label;
         var rows=show.Rows;
         var shown=rows.Where(x=>filter.SelectedIndex switch{
-            1=>x.Gap,2=>x.Review,3=>x.Joined,4=>x.HasRaw,5=>x.HasOutput,_=>true
+            1=>x.Gap,2=>x.Review,3=>x.Joined,4=>x.HasRaw,5=>x.HasOutput,6=>x.MissingOriginal,
+            7=>x.Aired,8=>x.SourceSeen,_=>true
         }).ToArray();
-        var progress=show.UpdatedThrough is int latest?$"已更新至 {latest} 话":"更新集数待确认";
+        var progress=rows.LastOrDefault(x=>x.Aired) is {} aired?$"排期至第 {aired.Episode} 话":"排期待核";
         var total=show.TotalEpisodes is int count?show.TotalEstimated?$"约 {count} 话（来源推定）":$"共 {count} 话":"总集数未公布";
-        var source=show.SourceLatest is int highest?$" · 来源已见 {highest} 话":"";
+        var source=show.SourceLatest is int highest?$" · 来源已见至第 {highest} 话":" · 来源待核";
         details.Text=$"{progress} · {total}{source}   ·   {show.Permissions}   ·   {(show.Season>0?$"第 {show.Season} 季":"季号待核")}   ·   查集 {show.LastCheck}   ·   {show.Collection}";
-        summary.Text=$"显示 {shown.Length} / {rows.Length} 集   ·   原片 {rows.Count(x=>x.HasRaw)}   ·   出片 {rows.Count(x=>x.HasOutput)}"+
-            $"   ·   已入集 {series.Joined}   ·   缺集线索 {series.Gaps}   ·   待核 {series.Reviews}";
+        string raw=show.RawScanned?$"原片 {rows.Count(x=>x.HasRaw)}":"原片待核";
+        string output=show.OutputScanned?$"出片 {rows.Count(x=>x.HasOutput)}":"出片待核";
+        int missing=rows.Count(x=>x.MissingOriginal);
+        var counts=new List<string>{shown.Length==rows.Length?$"共 {rows.Length} 集":$"显示 {shown.Length} / {rows.Length} 集",raw};
+        if(missing>0)counts.Add($"未见原片 {missing}");
+        counts.Add(output);
+        if(series.Joined>0)counts.Add($"已入集 {series.Joined}");
+        if(series.Gaps>0)counts.Add($"缺集线索 {series.Gaps}");
+        if(series.Reviews>0)counts.Add($"待核 {series.Reviews}");
+        summary.Text=string.Join(" · ",counts);
         if(shown.Length==0)empty.Text=rows.Length==0?"尚未取得这部作品的分集记录。可在追番页查集，或同步当前账号后再刷新。":"没有符合此筛选的集数。";
         FitRows(shown);
         grid.ItemsSource=shown;
-        if(selectedEpisode is int ep&&shown.FirstOrDefault(x=>x.Episode==ep) is {} row){
+        var targetRow=selectedEpisode is int ep?shown.FirstOrDefault(x=>x.Episode==ep):null;
+        if(focus!=null)targetRow??=shown.FirstOrDefault(x=>x.Gap||x.Review||x.MissingOriginal)
+            ??shown.LastOrDefault(x=>x.SourceSeen||x.Aired)??shown.FirstOrDefault();
+        if(targetRow is {} row){
             grid.SelectedItem=row;grid.ScrollIntoView(row);
         }
     }

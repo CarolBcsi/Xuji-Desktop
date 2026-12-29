@@ -20,6 +20,22 @@ static partial class Program {
             Groups=[new("72","作品",2,1,1,0,0,0,0,0)]
         };
         Set(panel,"uid",99L);
+        foreach(var invalid in new[]{captured.AddHours(-2),captured.AddHours(2)}){
+            var done=ready with{Episode=10,State=CreatorQueueWorkflowStates.Completed,Stage="已公开入集并核序",
+                ExecutionSequence=null,HasReceipt=true};
+            var active=ready with{Episode=11,State=CreatorQueueWorkflowStates.Transmitting,Stage="传输中",
+                ExecutionSequence=null,Active=true};
+            Set(panel,"workflowSnapshot",original with{DirectoryCapturedAt=invalid,Items=[ready,parked,done,active],TotalCount=4});
+            var stale=CreatorCommandServer.SafeQueueSnapshot(panel.GetWorkflowSnapshot(0,20,0,20));
+            Check(stale.Available&&!stale.AccountSynchronized&&stale.State.Contains("待同步")&&
+                stale.ExecutableCount==0&&stale.Groups.Single().ExecutableCount==0&&
+                stale.Items.All(i=>i.ControlKey==null&&i.ExecutionSequence==null)&&
+                stale.Items.Single(i=>i.Episode==8).State==CreatorQueueWorkflowStates.Blocked&&
+                stale.Items.Single(i=>i.Episode==9).RemovedSequence==1&&
+                stale.Items.Single(i=>i.Episode==10).Stage=="目录待同步"&&
+                stale.Items.Single(i=>i.Episode==11).Active,
+                "空闲后目录时间失效，保留移出和在途状态，撤回旧控制键、序号及已核序结论");
+        }
         Set(panel,"workflowSnapshot",original);
         var begin=typeof(AutoQueuePanel).GetMethod("BeginRecheck",Flags);
         Check(begin!=null,"上传结束与只读刷新具有保留计划的待复核入口");

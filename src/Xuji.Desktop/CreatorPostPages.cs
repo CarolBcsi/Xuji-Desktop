@@ -29,10 +29,10 @@ public sealed partial class CreatorWorkspace {
     readonly Button postShortcut=Button("投稿"),auditShortcut=Button("审核");
     readonly TextBlock pagePurpose=CreatorVisual.Text("");
 
+    bool CanOpenPostPage(int index)=>!closed&&pagePicker.IsEnabled&&tabs.IsEnabled&&tabs.Visibility==Visibility.Visible&&
+        index>=0&&index<tabs.Items.Count&&tabs.Items[index] is TabItem {IsEnabled:true};
     void OpenPostPage(int index){
-        if(!closed&&pagePicker.IsEnabled&&tabs.IsEnabled&&tabs.Visibility==Visibility.Visible&&
-           index>=0&&index<tabs.Items.Count&&tabs.Items[index] is TabItem {IsEnabled:true})
-            tabs.SelectedIndex=index;
+        if(CanOpenPostPage(index))tabs.SelectedIndex=index;
     }
 
     MenuItem PostDestination(int index){

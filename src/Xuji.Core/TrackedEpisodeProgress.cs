@@ -145,9 +145,32 @@ public sealed partial class Store {
             if(at<=now&&now-at<=TimeSpan.FromHours(8))yield return check with{ObservedAt=at};
         }
     }
-    EpisodeCoverage EpisodeProgress(ShowRow row,int season,int subject,TrackProof? proof,DateTimeOffset now){
+    // Both pages already obtained the binding, season, and proof from one
+    // read transaction. Reuse those exact records instead of querying the
+    // entire calendar again for every show. Never cache them across reads.
+    readonly record struct ProgressTables(bool Catalog,bool Totals,bool Proof);
+    ProgressTables ReadProgressTables(){
+        bool catalog=MigrationTable("source_page")||MigrationTable("source_list")||MigrationTable("source_pin")||
+            MigrationTable("mikan_observation")||MigrationTable("animeko_observation");
+        // Only existing, partially migrated catalogues need the compatibility path.
+        if(catalog)InitShelf();
+        return new(catalog,MigrationTable("bangumi_episode_meta"),MigrationTable("tracking_proof"));
+    }
+    EpisodeCoverage ReadBoundProgress(ProgressTables tables,ShowRow row,int season,int subject,TrackProof? proof,
+        DateTimeOffset now,List<(int Episode,string Provider)>? sources=null){
         if(!row.Tracking||season<=0||subject<=0)return new([],[],null);
-        var vote=ProgrammeTotal(row,subject,season,now);
+        int? declared=tables.Totals?DeclaredEpisodes(subject):null;
+        if(!tables.Catalog){
+            if(proof!=null&&(proof.Title!=row.Site||proof.Subject!=subject||proof.Season!=season||proof.At>now))proof=null;
+            var window=new EpisodeWindow(proof?.Air??[],DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime),declared);
+            return new(window.Aired,[],declared);
+        }
+        return EpisodeProgress(row,season,subject,proof,now,sources,VoteForProgramme(row,subject,season,now,declared,proof));
+    }
+    EpisodeCoverage EpisodeProgress(ShowRow row,int season,int subject,TrackProof? proof,DateTimeOffset now,
+        List<(int Episode,string Provider)>? sources=null,EpisodeConsensus? boundVote=null){
+        if(!row.Tracking||season<=0||subject<=0)return new([],[],null);
+        var vote=boundVote??ProgrammeTotal(row,subject,season,now);
         int? declared=vote.Total;
         if(proof!=null&&(proof.Title!=row.Site||proof.Subject!=subject||proof.Season!=season||proof.At>now))proof=null;
         var today=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);
@@ -162,8 +185,14 @@ public sealed partial class Store {
         // Catalogue observations and permission to receive media are independent.
         // Recheck active providers, season, current binding, pin, caption line and
         // mapped episode. Raw numbers may include trailers and discarded lines.
+        // The episode table needs provider names for the *same* validated
+        // observations. Do not reconstruct these later from raw site numbers.
+        int Observe(int episode,string provider){
+            sources?.Add((episode,provider));
+            return episode;
+        }
         var checkedCatalogs=recent.Where(s=>s is {CatalogSource.Length:>0})
-            .SelectMany(s=>CatalogEpisodes(row,season,s,now)).Where(window.Allows);
+            .SelectMany(s=>CatalogEpisodes(row,season,s,now).Where(window.Allows).Select(ep=>Observe(ep,s.Provider)));
         if(recent.All(s=>s.CatalogSource!=""))
             return new(window.Aired,checkedCatalogs.Concat(supplied).Distinct().Order().ToArray(),declared){Mikan=mikan,Animeko=animeko,TotalEstimated=vote.Estimated};
         var exact=SourceCandidates(row.Id,season).Where(h=>h.Bound&&h.Verdict=="精确")
@@ -172,7 +201,7 @@ public sealed partial class Store {
             .Where(r=>window.Allows(r.Episode)&&exact.Contains((r.Source,r.Title))&&
                 !PlaybackLineBlocklist.Listed(r.Source,r.Line)&&!EditionTags.Classify(r.Title,r.Line).Extra&&
                 ProofHasRoute(display,r))
-            .Select(r=>r.Episode).Concat(checkedCatalogs).Concat(supplied).Distinct().Order().ToArray();
+            .Select(r=>Observe(r.Episode,r.Provider)).Concat(checkedCatalogs).Concat(supplied).Distinct().Order().ToArray();
         return new(window.Aired,observed,declared){Mikan=mikan,Animeko=animeko,TotalEstimated=vote.Estimated};
     }
 }

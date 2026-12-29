@@ -83,6 +83,8 @@ public sealed partial class NativeCreator {
 }
 
 public sealed record NativeReceiptView(string Title,string Stage,string Online,string Collection,int Episode,long Aid,string Bvid,DateTimeOffset Updated,string Message){
+    // Set only for an exact pre-submit refusal. A timestamp here is not a retry grant.
+    internal DateTimeOffset? PreuploadReviewAt {get;init;}
     // NativePublish persists 提交待核 before sending the add request. A complete local
     // claim in an earlier stage is not an ambiguous reply or evidence of a live transfer.
     // Read-only trial imports omit the media digest. Keep those conservative.

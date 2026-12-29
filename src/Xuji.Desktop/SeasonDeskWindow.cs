@@ -96,7 +96,7 @@ public sealed class SeasonDeskWindow:Window {
         };
         edition.Click+=(_,_)=>Run(token=>ShowAndRefresh(new EditionWindow(show,season),token));
         subscribe.Click+=(_,_)=>Run(token=>ShowAndRefresh(new EpisodeSubscriptionWindow(show,season),token));
-        routesButton.Click+=(_,_)=>Run(token=>ShowAndRefresh(new RouteReviewWindow(show,season),token));
+        routesButton.Click+=(_,_)=>Run(token=>ShowAndRefresh(new RouteReviewWindow(show,season,Single?.Episode),token));
         sweep.Click+=(_,_)=>Run(token=>ShowAndRefresh(new SweepWindow(show,season),token));
         inbox.Click+=(_,_)=>OpenBatch(false);mirror.Click+=(_,_)=>OpenBatch(true);
         preview.Click+=(_,_)=>Play(false);output.Click+=(_,_)=>Play(true);

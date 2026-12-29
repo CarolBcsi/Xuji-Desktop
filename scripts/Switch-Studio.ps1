@@ -1,7 +1,9 @@
 #requires -Version 7.0
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version,
-    [ValidateSet('Check','Pin','Switch','Verify')][string]$Mode='Check'
+    [ValidateSet('Check','Pin','Switch','Verify')][string]$Mode='Check',
+    [switch]$ExpectStopped,
+    [switch]$StartMinimized
 )
 $ErrorActionPreference='Stop'
 $artifacts=Join-Path (Split-Path $PSScriptRoot) 'artifacts'
@@ -53,6 +55,20 @@ function Update-StudioLinks {
     }
 }
 
+function Assert-ExpectedStopped($live) {
+    if(!$ExpectStopped){return}
+    $work=$live.snapshot.work
+    if($live.snapshot.control.intent -cne 'stopped' -or $work.worker.running -ne $false -or
+       $work.creator.armed -ne $false -or $work.creator.startRequested -ne $false -or $work.creator.busy -ne $false -or
+       $work.creator.active -or $work.source.downloadsRunning -ne $false -or $work.source.active -or
+       $live.snapshot.shell.ownedWorkspaces -ne 0 -or $live.snapshot.shell.stopping -or $live.snapshot.shell.exiting){
+        throw 'Expected a stopped, idle workspace. No workflow change was requested.'
+    }
+    foreach($stage in 'scan','render','discovery','recovery'){
+        if($work.$stage.present -ne $false){throw "Unconfirmed or active local work ($stage)."}
+    }
+}
+
 function Assert-Current {
     $rows=@(Inventory)
     if(@($rows | Where-Object Release -ne $Version).Count){throw 'Another build is still running.'}
@@ -62,14 +78,16 @@ function Assert-Current {
     if($workers.Count -gt 1 -or ($workers.Count -eq 1 -and $workers[0].File -ne $worker)){
         throw 'Unexpected Worker process.'
     }
-    if($Mode -eq 'Verify' -and $workers.Count -ne 1){throw 'No Worker observed yet. Check the full workflow state.'}
+    if($ExpectStopped -and $workers.Count){throw 'Worker observed despite the stopped-workflow check.'}
+    if($Mode -eq 'Verify' -and !$ExpectStopped -and $workers.Count -ne 1){throw 'No Worker observed yet. Check the full workflow state.'}
     $live=Read-Native $exe 'get_desktop_info'
     if(!$live.current -or !$live.accepted -or $live.identity.processId -ne $desks[0].Id -or
         $live.identity.appVersion -cne $Version -or $live.identity.buildKind -ne 'installed' -or
         $live.identity.pipeProtocolVersion -ne 'creator-pipe-v1' -or
-        ($Mode -eq 'Verify' -and !$live.snapshot.work.worker.running)){
+        ($Mode -eq 'Verify' -and !$ExpectStopped -and !$live.snapshot.work.worker.running)){
         throw 'The live Studio pipe does not confirm the expected process or Worker.'
     }
+    Assert-ExpectedStopped $live
     if([IO.File]::ReadAllText($pointer).Trim() -cne $Version){throw 'Stale MCP release pointer.'}
     Update-StudioLinks
     $rows
@@ -112,6 +130,7 @@ function Switch-Release {
         $live=Read-Native $desk.File 'get_desktop_info'
         if(!$live.accepted -or !$live.current -or $live.identity.processId -ne $desk.Id -or
             $live.identity.appVersion -cne $desk.Release){throw 'Old Desktop identity not confirmed.'}
+        Assert-ExpectedStopped $live
         $status=(Read-Native $desk.File 'workflow_status').live
         if(!$status.available -or $status.identity.processId -ne $desk.Id -or
             !$live.identity.instanceId -or $status.identity.instanceId -cne $live.identity.instanceId){
@@ -130,7 +149,6 @@ function Switch-Release {
     if($remaining.Count){throw 'Old Desktop or Worker has not exited. Not launching a new build.'}
     # The stable proxy reads this pointer on the next request. Only retire
     # exact, obsolete --mcp children, never a Desktop or worker by process name.
-    Set-Release
     foreach($proxy in Inventory | Where-Object { $_.Role -eq 'MCP' -and $_.Release -ne $Version }){
         $proc=Get-Process -Id $proxy.Id -ErrorAction SilentlyContinue
         if(!$proc){continue}
@@ -140,15 +158,22 @@ function Switch-Release {
             }
             if(!$proc.HasExited){
                 $proc.Kill()
-                [void]$proc.WaitForExit(3000)
+                if(!$proc.WaitForExit(3000)){throw 'The old monitor did not exit.'}
             }
         }finally{$proc.Dispose()}
     }
     $rows=@(Inventory)
     if($rows | Where-Object Release -ne $Version){throw 'Old build respawned; refusing to start.'}
+    if(!($rows | Where-Object Role -eq Desktop) -and ($rows | Where-Object Role -eq Worker)){throw 'Orphaned Worker observed.'}
+    # Only publish the new pointer after every old process has exited.
+    Write-Verbose ("{0:o} prior processes retired, activating {1}" -f (Get-Date),$Version)
+    Set-Release
+    $rows=@(Inventory)
+    if($rows | Where-Object Release -ne $Version){throw 'Old build returned during activation. Not starting a desktop.'}
     if(!($rows | Where-Object Role -eq Desktop)){
         if($rows | Where-Object Role -eq Worker){throw 'Orphaned Worker observed.'}
-        $desk=Start-Process -FilePath $exe -WorkingDirectory $package -ArgumentList '--creator' -WindowStyle Normal -PassThru
+        $style=if($StartMinimized){'Minimized'}else{'Normal'}
+        $desk=Start-Process -FilePath $exe -WorkingDirectory $package -ArgumentList '--creator' -WindowStyle $style -PassThru
         if($desk.WaitForExit(1200)){throw 'Desktop exited at startup.'}
     }
     Assert-Current

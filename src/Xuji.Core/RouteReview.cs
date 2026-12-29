@@ -10,7 +10,9 @@ public sealed record RouteEpisode(int Episode,string Source,string Provider,stri
     public bool HasAttachment=>!string.IsNullOrWhiteSpace(Attachment)&&Attachment!="—";
 }
 public sealed record RouteChoice(int Position,string Source,string Provider,string Line,string Access,
-    string Reason,bool Winner,bool Mirror);
+    string Reason,bool Winner,bool Mirror){
+    public string Automatic {get;init;}="";
+}
 public sealed record RouteReview(string Show,int Season,string Title,string Intent,long Generation,
     string Policy,string Pin,string Catalog,DateTimeOffset? Trusted,DateTimeOffset? Expires,
     bool Tracking,bool Download,bool Upload,RouteSource[] Sources,RouteEpisode[] Rows,string Stamp){

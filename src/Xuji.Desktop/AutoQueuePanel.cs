@@ -117,8 +117,12 @@ public sealed partial class AutoQueuePanel : UserControl {
         string State,string Stage,int? Sequence,int? RemovedSequence,string Reason,string PriorityReason,
         string Source,string File,string Render,string Upload,bool Enabled,bool HasReceipt,bool Review,bool Active){
         public bool ScheduleOnly {get;init;}
+        public bool ReceiptOnly {get;init;}
         public string DisplayEpisode=>Episode>0?Episode.ToString():"待定";
         public string DisplayState=>Stage switch{
+            "目录未见" or "身份待核" or "目录待同步" or "仅自见" or "状态待核" or "转码中" or "处理中" or
+            "已删除·保留保护" or "已删除·待复核" or "原稿受保护" or "原稿待复核" or "权利限制"=>Stage,
+            "未提交，待复核"=>"提交前中断",
             "已公开入集并核序"=>"已核序","已受理"=>"待审核","入集待核"=>"核对入集",
             "等待排序"=>"待排序","排序待核"=>"核对排序","提交待核"=>"核对回执",
             "本集暂缓" or "本集停投" or "稿件锁定" or "公开限流" or "审核中" or "传输中"=>Stage,
@@ -144,6 +148,7 @@ public sealed partial class AutoQueuePanel : UserControl {
     Dictionary<long,(int State,string Reason)> workflowOnlineStates=[];
     Dictionary<long,string> workflowReviewActions=[];
     Dictionary<long,MissingReceiptDiagnostic> workflowMissing=[];
+    Dictionary<NativePost,(string State,string Stage,string Reason)> workflowDirectoryIssues=[];
     Dictionary<NativePost,DateTimeOffset> workflowRefusals=[];
     HashSet<long> workflowRights=[];
     Dictionary<(long Collection,int Episode),string> revisionReasons=[];
@@ -154,6 +159,11 @@ public sealed partial class AutoQueuePanel : UserControl {
     public CreatorQueueWorkflowSnapshot WorkflowSnapshot=>GetWorkflowSnapshot(0,CreatorQueueWorkflowSnapshot.MaxPageSize,0,CreatorQueueWorkflowSnapshot.MaxPageSize);
     internal CreatorQueueWorkflowSnapshot GetWorkflowSnapshot(int itemOffset,int itemLimit,int groupOffset,int groupLimit){
         var snapshot=Volatile.Read(ref workflowSnapshot);
+        // The last publication can age out while Studio is idle. This is a
+        // display-only copy. It does not cancel transfers or edit the plan.
+        if(snapshot.Available&&snapshot.AccountSynchronized&&snapshot.DirectoryCapturedAt is {} captured&&
+           !NativeRepairPlan.CurrentTimestamp(captured,DateTimeOffset.UtcNow))
+            snapshot=expiredPlans.GetValue(snapshot,static plan=>AwaitDirectory(plan));
         int itemStart=Math.Clamp(itemOffset,0,snapshot.Items.Length);
         int groupStart=Math.Clamp(groupOffset,0,snapshot.Groups.Length);
         int takeItems=Math.Clamp(itemLimit,1,CreatorQueueWorkflowSnapshot.MaxPageSize);
@@ -166,6 +176,36 @@ public sealed partial class AutoQueuePanel : UserControl {
             CurrentReason=ClipField(snapshot.CurrentReason,256),
             ItemOffset=itemStart,ItemPageSize=items.Length,ItemsHaveMore=itemStart+items.Length<snapshot.Items.Length,Items=items,
             GroupOffset=groupStart,GroupPageSize=groups.Length,GroupsHaveMore=groupStart+groups.Length<snapshot.Groups.Length,Groups=groups
+        };
+    }
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CreatorQueueWorkflowSnapshot,
+        CreatorQueueWorkflowSnapshot> expiredPlans=new();
+    static CreatorQueueWorkflowSnapshot AwaitDirectory(CreatorQueueWorkflowSnapshot snapshot){
+        const string reason="账号目录待同步，保留本机计划。同步后重新核对可投顺序。";
+        var items=snapshot.Items.Select(row=>{
+            bool stale=!row.Active&&(row.State is CreatorQueueWorkflowStates.Completed or CreatorQueueWorkflowStates.Ready||
+                row.HasReceipt&&row.State is not (CreatorQueueWorkflowStates.Parked or CreatorQueueWorkflowStates.Unknown)&&
+                row.Stage is not ("目录待同步" or "未提交，待复核" or "提交待核" or "传输中" or
+                    "整部停投" or "单集停投" or "停投·涉色情" or "本集停投" or "本次范围外"));
+            return row with{
+                ExecutionSequence=null,ControlKey=null,Enabled=false,
+                State=stale?CreatorQueueWorkflowStates.Blocked:row.State,
+                Stage=stale?"目录待同步":row.Stage,
+                UploadState=stale?"目录待同步":row.UploadState,
+                BlockingReason=stale?$"上次记录为「{row.Stage}」。{reason}":row.BlockingReason
+            };
+        }).ToArray();
+        var groups=BuildWorkflowGroups(items);
+        bool active=items.Any(row=>row.Active&&row.Episode==snapshot.CurrentEpisode&&row.Collection==snapshot.CurrentCollection);
+        return snapshot with{
+            AccountSynchronized=false,ExecutableCount=0,State=reason,
+            CurrentKind=active?snapshot.CurrentKind:"",CurrentEpisode=active?snapshot.CurrentEpisode:null,
+            CurrentCollection=active?snapshot.CurrentCollection:null,CurrentReason=active?snapshot.CurrentReason:reason,
+            LocalCandidate=snapshot.LocalCandidate is {Active:true}?snapshot.LocalCandidate:null,
+            HeldCount=items.Count(i=>i.State==CreatorQueueWorkflowStates.Blocked),
+            NeedsReviewCount=items.Count(NeedsWorkflowReview),WaitingRenderCount=groups.Sum(g=>g.WaitingRenderCount),
+            WaitingDownloadCount=groups.Sum(g=>g.WaitingDownloadCount),MetadataWaitCount=groups.Sum(g=>g.MetadataWaitCount),
+            Groups=groups,GroupCount=groups.Length,Items=items
         };
     }
     bool queueEditBusy,applyingPriority;
@@ -190,7 +230,7 @@ public sealed partial class AutoQueuePanel : UserControl {
         visiblePlanRows=[];visibleQueueRows=[];visibleParkedRows=[];
         manualSnapshot=null;
         workflowIndex=null;workflowPick=null;workflowPosts=[];workflowOnlineStates=[];workflowReviewActions=[];localActivity=null;
-        workflowMissing=[];workflowRefusals=[];workflowRights=[];
+        workflowMissing=[];workflowRefusals=[];workflowRights=[];workflowDirectoryIssues=[];
         projectedPlan=[];findPlan.Clear();planScope.SelectedIndex=0;
         planRows.ItemsSource=uploadRows.ItemsSource=parkedRows.ItemsSource=null;
         planRows.Visibility=manualQueuePanel.Visibility=Visibility.Collapsed;
@@ -542,15 +582,13 @@ public sealed partial class AutoQueuePanel : UserControl {
             plannedEdits=editing;
             workflowPosts=posts;
             revisionReasons=causes;
-            workflowOnlineStates=directory?.Videos
-                .GroupBy(x=>x.Aid).ToDictionary(x=>x.Key,x=>{var v=x.First();return (v.State,v.Reason);})??[];
             using(var reviewDb=new Store(RuntimePaths.Database))
-                ObserveReceiptDetails(reviewDb,account,reviewDb.NativeReviews(account));
+                ObserveReceiptDetails(reviewDb,account,reviewDb.NativeReviews(account).ToDictionary(r=>r.Aid));
             ShowFullPlan(total,pick);
             // The durable receipt is recorded before the caller increments
             // this run's counter. Show it even while the next row is selected.
             var accepted=posts.Count(p=>p.Stage=="已受理"&&p.Aid>0&&!workflowOnlineStates.ContainsKey(p.Aid)&&
-                !workflowMissing.ContainsKey(p.Aid));
+                !workflowMissing.ContainsKey(p.Aid)&&!workflowDirectoryIssues.ContainsKey(p));
             summary.Text=batch==null?"请在投稿工作台同步账号，按当前名单和下载目录重建队列。":
                 (accepted>0?$"已受理待回查 {accepted} 条  ·  ":"")+
                 $"按 {batch.Captured.ToLocalTime():HH:mm} 账号目录重排  ·  本地 {plan.Files} 集  ·  已有或在途 {plan.Occupied} 集\n"+
@@ -643,40 +681,79 @@ public sealed partial class AutoQueuePanel : UserControl {
         "已公开入集并核序"=>(CreatorQueueWorkflowStates.Completed,"membershipVerified"),
         _=>(CreatorQueueWorkflowStates.Unknown,CreatorQueueWorkflowStates.NotObserved)
     };
-    void ObserveReceiptDetails(Store db,long account,IEnumerable<NativeReview> reviews){
+    void ObserveReceiptDetails(Store db,long account,IReadOnlyDictionary<long,NativeReview> reviews,bool? verified=null){
+        workflowOnlineStates=[];
         workflowReviewActions=[];
         workflowRights=[];
-        foreach(var row in reviews){
-            if(!workflowReviewActions.TryAdd(row.Aid,row.Action))continue;
-            if(row.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(row.Reason))
-                workflowRights.Add(row.Aid);
-        }
         workflowRefusals=[];
         workflowMissing=[];
-        if(account<=0||directory is not {} snapshot)return;
-        foreach(var post in workflowPosts)
-            if(post.Uid==account&&post is {Stage:"未提交，待复核",Aid:0,Bvid:""}&&
-                db.PartRefusalUntil(post) is {} due)workflowRefusals[post]=due;
-        if(!NativeRepairPlan.Complete(snapshot))return;
-        var missing=db.MissingReceiptDiagnostics(account).ToDictionary(r=>r.Aid);
-        if(missing.Count==0)return;
-        var bvids=snapshot.Videos.Select(v=>v.Bvid).ToHashSet(StringComparer.Ordinal);
-        var members=snapshot.Seasons.SelectMany(s=>s.Members).ToHashSet();
+        workflowDirectoryIssues=[];
+        if(account<=0||workflowPosts.Length==0)return;
+        var snapshot=directory;
+        bool current=snapshot!=null&&(verified??NativeRepairPlan.Complete(snapshot));
+        var index=current?new NativeReceiptIndex(snapshot):null;
+        var revisions=current?new CreatorWorkspace.ReceiptReviewIndex(snapshot):null;
+        Dictionary<long,MissingReceiptDiagnostic>? missing=null;
         foreach(var post in workflowPosts){
-            if(post.Uid!=account||post.Aid<=0||post.Bvid.Length==0||post.Stage is "传输中" or "提交待核" or "未提交，待复核"||
-               workflowOnlineStates.ContainsKey(post.Aid)||bvids.Contains(post.Bvid)||members.Contains(post.Aid)||
-               !missing.TryGetValue(post.Aid,out var record)||record.Collection!=post.Collection||record.Episode!=post.Episode||
-               record.Checked is not {} at||at<post.Updated||record.Result is "Unseen" or "Present")continue;
-            workflowMissing[post.Aid]=record;
+            if(post.Uid!=account)continue;
+            if(post is {Stage:"未提交，待复核",Aid:0,Bvid:""}&&db.PartRefusalUntil(post) is {} due)
+                workflowRefusals[post]=due;
+            if(post.Aid<=0||post.Stage is "传输中" or "提交待核" or "未提交，待复核")continue;
+            bool ordered=post.Stage=="已公开入集并核序";
+            if(index==null||snapshot==null){
+                workflowDirectoryIssues[post]=(post.Stage is "等待排序" or "排序待核" or "入集待核"?
+                    CreatorQueueWorkflowStates.Membership:CreatorQueueWorkflowStates.Blocked,
+                    "目录待同步",$"本机历史为「{post.Stage}」。等待完整账号目录确认当前稿件与合集。");
+                continue;
+            }
+            var review=reviews.GetValueOrDefault(post.Aid);
+            if(index.Exact(post) is {} video){
+                // Never attach states by AID alone, even for a previously accepted item.
+                workflowOnlineStates[post.Aid]=(video.State,video.Reason);
+                if(review!=null&&MatchesReviewIdentity(review,post)){
+                    workflowReviewActions[post.Aid]=review.Action;
+                    if(review.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(review.Reason))
+                        workflowRights.Add(post.Aid);
+                }
+                if(ordered&&video.State==0&&!NativeReview.TrafficAffected(video.State,video.Reason)&&!index.IsMember(post))
+                    workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Membership,"入集待核",
+                        "稿件当前公开，目标合集中未核实该稿件。请在回执与核序中核对成员。");
+                continue;
+            }
+            if(!index.NoTrace(post)){
+                workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,"身份待核",
+                    "稿件编号、BV 或标题与本机记录不一致，请先核对原稿，不能直接重投。");
+                continue;
+            }
+            // A freshly accepted upload can legitimately be newer than the
+            // list. Never turn absence into a deletion or a new upload grant.
+            if(post.Updated==default||post.Updated>=snapshot.Captured){
+                if(ordered)workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,"目录待同步",
+                    "本机记录较新，等待核对最新目录。");
+                continue;
+            }
+            missing??=db.MissingReceiptDiagnostics(account).ToDictionary(r=>r.Aid);
+            if(missing.TryGetValue(post.Aid,out var record)&&record.Describes(post)){
+                workflowMissing[post.Aid]=record;
+                continue;
+            }
+            if(revisions?.ConfirmedRemoval(post,index,review)==true){
+                workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,
+                    CreatorWorkspace.RemovedRevisionLabel,CreatorWorkspace.RemovedRevisionMessage(review!));
+                continue;
+            }
+            workflowDirectoryIssues[post]=(post.Stage is "等待排序" or "排序待核" or "入集待核"
+                ?CreatorQueueWorkflowStates.Membership:CreatorQueueWorkflowStates.Blocked,"目录未见",
+                $"本机历史为「{post.Stage}」。当前目录未找到原稿，待核对删除记录与同集稿件，不能直接重投。");
         }
     }
     (string State,string Stage,string Reason) ObservedPostWorkflowState(NativePost post){
         var baseState=PostWorkflowState(post);
-        if(!workflowOnlineStates.TryGetValue(post.Aid,out var online)){
+        if(post.Uid==uid&&workflowDirectoryIssues.TryGetValue(post,out var issue))return issue;
+        if(post.Uid!=uid||!workflowOnlineStates.TryGetValue(post.Aid,out var online)){
             if(workflowRefusals.TryGetValue(post,out var due))
-                return (baseState.State,post.Stage,$"申请上传地址时收到 HTTP 406，本集未提交。{due.ToLocalTime():MM-dd HH:mm:ss} 后复核本集，不能直接重投。其他集继续。");
-            if(post.Uid==uid&&workflowMissing.TryGetValue(post.Aid,out var missing)&&
-               missing.Collection==post.Collection&&missing.Episode==post.Episode&&missing.Checked>=post.Updated){
+                return (CreatorQueueWorkflowStates.Blocked,post.Stage,CreatorLabels.PreuploadReason(due));
+            if(post.Uid==uid&&workflowMissing.TryGetValue(post.Aid,out var missing)&&missing.Describes(post)){
                 bool deleted=missing.Evidence is {Deleted:true,ArchiveState:-100};
                 bool hold=missing.Result=="Protected";
                 return (CreatorQueueWorkflowStates.Blocked,
@@ -719,7 +796,10 @@ public sealed partial class AutoQueuePanel : UserControl {
         if(NativeReview.TrafficAffected(online.State,online.Reason))
             return (CreatorQueueWorkflowStates.Blocked,"公开限流","公开稿件流量受影响，进入换源或修订核对。" );
         if(online.State is -30 or -1 or -60 or -6)
-            return (CreatorQueueWorkflowStates.AwaitingReceipt,"审核中","平台仍在审核或转码，等待本集回执。" );
+            return (CreatorQueueWorkflowStates.AwaitingReceipt,online.State switch{-60=>"转码中",-6=>"处理中",_=>"审核中"},
+                "平台仍在审核或处理，等待本集回执。");
+        if(online.State==-50)return (CreatorQueueWorkflowStates.Blocked,"仅自见","本稿仅自己可见，请核对审核记录。");
+        if(online.State!=0)return (CreatorQueueWorkflowStates.Blocked,"状态待核","平台状态尚未识别，等待复核，不能直接重投。");
         return (baseState.State,post.Stage,PostProgress(post.Stage));
     }
     static string PostProgress(string stage)=>stage switch{
@@ -871,7 +951,8 @@ public sealed partial class AutoQueuePanel : UserControl {
                 "已有投稿记录，等待平台更新状态。";
             extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,
                 synthetic.Title,mapped.State,mapped.Stage,null,null,reason,"","","",mapped.Stage,mapped.Stage,
-                false,true,mapped.State==CreatorQueueWorkflowStates.Blocked||post.Stage=="未提交，待复核",post.Stage=="传输中"));
+                false,true,mapped.State==CreatorQueueWorkflowStates.Blocked||post.Stage=="未提交，待复核",post.Stage=="传输中")
+                {ReceiptOnly=true});
         }
         visiblePlanRows=visiblePlanRows.Where(x=>!replace.Contains(QueueKey(x.Collection,x.Episode)))
             .Concat(extras)
@@ -886,7 +967,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             .ToDictionary(x=>x.Key,x=>x.Sequence,StringComparer.Ordinal);
         visiblePlanRows=visiblePlanRows.Select(row=>{
             var key=QueueKey(row.Collection,row.Episode);
-            if(row.ScheduleOnly||IsObservedPostStage(row.Stage))return row with{Sequence=null,RemovedSequence=null};
+            if(row.ScheduleOnly||row.ReceiptOnly||IsObservedPostStage(row.Stage))return row with{Sequence=null,RemovedSequence=null};
             if(workflowPick?.PriorityReasonsByIndex.TryGetValue(row.Item.Index,out var why)==true)
                 row=row with{PriorityReason=why};
             if(ready.TryGetValue(key,out int sequence))return row with{State="可上传",Stage="就绪",Sequence=sequence,
@@ -959,9 +1040,10 @@ public sealed partial class AutoQueuePanel : UserControl {
             return;
         }
         var available=NativePlan!=null&&workflowIndex!=null&&!RankingFailed;
+        bool currentDirectory=available&&directory!=null&&NativeRepairPlan.Complete(directory);
         var empty=CreatorQueueWorkflowSnapshot.Empty with{
             CapturedAt=now,DirectoryCapturedAt=directory?.Captured,AccountUid=uid>0?uid:null,
-            AccountSynchronized=directory!=null,Available=false,IsRanking=ranking!=null,RankingFailed=RankingFailed,
+            AccountSynchronized=currentDirectory,Available=false,IsRanking=ranking!=null,RankingFailed=RankingFailed,
             State=closed?"工作台已关闭":ranking!=null?"正在排片":RankingFailed?"排片失败":
                 directory==null?"未同步":"账号目录已同步",
             PriorityMode=Priority.ToString(),PriorityLabel=priority.SelectedItem?.ToString()??"常规顺序",
@@ -974,21 +1056,20 @@ public sealed partial class AutoQueuePanel : UserControl {
         // Refresh the small status maps from the current in-memory directory
         // before projecting posts. This keeps the monitor consistent after a
         // targeted receipt read without rebuilding the whole upload plan.
-        workflowOnlineStates=directory?.Videos
-            .GroupBy(x=>x.Aid).ToDictionary(x=>x.Key,x=>{var v=x.First();return (v.State,v.Reason);})??[];
+        workflowOnlineStates=[];
         Dictionary<long,NativeReview> reviews=[];
         if(uid>0){
             try{
                 using var reviewDb=new Store(RuntimePaths.Database);
                 reviews=reviewDb.NativeReviews(uid).ToDictionary(x=>x.Aid);
-                ObserveReceiptDetails(reviewDb,uid,reviews.Values);
+                ObserveReceiptDetails(reviewDb,uid,reviews,currentDirectory);
             }catch(Exception error)when(error is IOException or UnauthorizedAccessException or InvalidDataException or
                 Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException or FormatException){
                 // The journal error path itself publishes a snapshot while
                 // disarming. Never let projection failure interrupt shutdown
                 // or expose controls based on a previous receipt.
-                workflowReviewActions=[];
-                workflowMissing=[];workflowRights=[];workflowRefusals=[];
+                workflowReviewActions=[];workflowOnlineStates=[];
+                workflowMissing=[];workflowRights=[];workflowRefusals=[];workflowDirectoryIssues=[];
                 Volatile.Write(ref workflowSnapshot,empty with{
                     AccountSynchronized=false,RankingFailed=true,State="本机回执暂不可读",
                     CurrentKind="",CurrentEpisode=null,CurrentCollection=null,CurrentReason="回执未核实，暂停执行和名单修改。"});
@@ -1107,7 +1188,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             LocalFileCount=items.Count(x=>x.SourceFileName.Length>0||x.OutputFileName.Length>0),
             OccupiedCount=NativePlan.Occupied,NativeHeldCount=NativePlan.Held,Groups=groups,Items=items
         };
-        Volatile.Write(ref workflowSnapshot,snapshot);
+        Volatile.Write(ref workflowSnapshot,directory!=null&&!currentDirectory?AwaitDirectory(snapshot):snapshot);
     }
     internal void SetLocalActivity(LocalQueueEntry task,string state,string stage,string reason=""){
         ArgumentNullException.ThrowIfNull(task);
@@ -1122,7 +1203,9 @@ public sealed partial class AutoQueuePanel : UserControl {
     }
     string QueueEditBlock()=>closed?"工作台已关闭。":ranking!=null||queueEditBusy?"正在重排，请稍后。":
         !IsEnabled?"工作台当前不可编辑。":
-        uid<=0||directory==null?"请先同步当前账号目录。":!File.Exists(RuntimePaths.Database)?"本机账号资料库不可用。":"";
+        uid<=0||directory==null||!NativeRepairPlan.CurrentTimestamp(directory.Captured,DateTimeOffset.UtcNow)||
+        Volatile.Read(ref workflowSnapshot) is {Available:true,AccountSynchronized:false}?
+            "请先同步当前账号目录。":!File.Exists(RuntimePaths.Database)?"本机账号资料库不可用。":"";
     void UpdateQueueEditControls(){
         var selected=(uploadRows.SelectedItem as QueueRow)?.Item;
         string block=QueueEditBlock();

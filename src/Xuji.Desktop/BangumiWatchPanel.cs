@@ -12,6 +12,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
     readonly TextBlock network=new(){Name="WatchNetworkStatus",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5,0,5,0)};
     readonly TextBlock count=new(){Name="WatchCounts",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(5,3,5,5)};
     readonly Button run=new(){Content="启动自动查集",Name="WatchRun"};
+    readonly Button progress=new(){Name="WatchProgress",Content="本番进度",IsEnabled=false,
+        Margin=new Thickness(3),Padding=new Thickness(9,4,9,4)};
     readonly Button cover=new(){Name="WatchCover",Content="封面…",Margin=new Thickness(4),
         Padding=new Thickness(8,4,8,4),ToolTip="查看或下载所选 Bangumi 条目的封面。新合集使用 Bangumi 封面，视频封面从成片抽帧。"};
     (CancellationTokenSource Stop,BangumiWatchRow Item,string Message)? coverRequest;
@@ -77,6 +79,9 @@ public sealed partial class BangumiWatchPanel:UserControl {
         public string Coverage=>Stats?.UpdatedThrough==null&&Stats?.TotalEpisodes==null?
             Item.Subject==0?"待关联":Track?"待查集":"未追踪":
             $"{Stats!.UpdatedThrough?.ToString()??"待查"} / {(Stats.TotalEstimated?"约 ":"")}{Stats.TotalEpisodes?.ToString()??"未公布"}";
+        public string CoverageHelp=>!Track?"未追踪":Item.Subject==0?"待关联 Bangumi":
+            $"已到排期 {Stats?.AiredLatest?.ToString()??"待查"} · 来源已见 {Stats?.SourceLatest?.ToString()??"待查"}"+
+            "\n以上为最高集号，不代表每集都有。选中此番后点「本番进度」逐集查看。";
         public string Seen=>Stats is not {Episodes:>0}?"—":$"{Stats.Episodes} / {Stats.Latest}";
         public string Gaps=>Stats is {Gaps:>0}?Stats.Gaps.ToString():"—";
         public string Progress=>Stats==null||Stats.Attachments+Stats.Received+Stats.Rendered==0?"—":$"{Stats.Attachments} / {Stats.Received} / {Stats.Rendered}";
@@ -228,7 +233,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
                 ("已报缺口","Gaps",83),("附件 / 接收 / 出片记录","Progress",163)}){
             var style=new Style(typeof(TextBlock));
             style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-            style.Setters.Add(new Setter(ToolTipProperty,new Binding(path=="Result"?nameof(Row.ResultHelp):path)));
+            style.Setters.Add(new Setter(ToolTipProperty,new Binding(path switch{
+                "Result"=>nameof(Row.ResultHelp),"Coverage"=>nameof(Row.CoverageHelp),_=>path})));
             style.Setters.Add(new Setter(VerticalAlignmentProperty,VerticalAlignment.Center));
             style.Setters.Add(new Setter(MarginProperty,new Thickness(6,0,4,0)));
             if(path is "Name" or "Result" or "Item.Status"){
@@ -239,7 +245,7 @@ public sealed partial class BangumiWatchPanel:UserControl {
                 "Result"=>"上次查集的结果。站点验证、拒绝访问或限频可能暂停查集。当前暂停数见上方，广告线路另行管理。",
                 "Progress"=>"订阅附件、接收和队列出片的历史记录，实际本地存量见「全名单更新对照」。",
                 "Gaps"=>"缺集清单中尚未接收的已知缺口。横线表示暂无记录，不能据此判断完结。",
-                "Coverage"=>"左侧是已播进度，右侧是总集数。汇总 Bangumi 和同季有效来源，采用出现次数最多的集数。“约”表示来源推定。",
+                "Coverage"=>"左侧为排期或来源的更新进度，右侧为同季总集数。“约”表示来源推定。选中一部点「本番进度」核对实际集号。",
                 "Seen"=>"来自来源分集和已核清单，按季、集去重。横线表示暂无记录。",
                 _=>null
             };
@@ -290,6 +296,22 @@ public sealed partial class BangumiWatchPanel:UserControl {
                 Act(switches,(value?"开启":"关闭")+label,db=>Change(db,key,value));
                 batch.Add((key,value,(Button)switches.Children[^1]));
             }
+        operations.Children.Add(progress);
+        ToolTipService.SetShowOnDisabled(progress,true);
+        progress.Click+=(_,_)=>{
+            if(table.SelectedItems.Count!=1||table.SelectedItem is not Row{Track:true} row||row.Item.Show=="")return;
+            var focus=new LiveEpisodesPanel.FocusTarget(row.Item.Show,row.Item.Subject,row.Stats?.SeasonOrdinal??0,row.Name);
+            var owner=Window.GetWindow(this);
+            if(owner is MainWindow host){host.ShowWatchProgress(focus);return;}
+            // An independent watch window does not own an authenticated posting session.
+            var panel=new LiveEpisodesPanel();
+            panel.FocusShow(focus);
+            var dialog=new Window{Owner=owner,Content=panel,Title=row.Name+" · 逐集进度",
+                Width=Math.Min(1140,SystemParameters.WorkArea.Width),Height=Math.Min(720,SystemParameters.WorkArea.Height),
+                WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            SourceUi.Dialog(dialog);
+            dialog.ShowDialog();
+        };
         Act(operations,"来源与分集",db=>{
             if(table.SelectedItems.Count!=1||table.SelectedItem is not Row row||row.Item.Show=="")throw new InvalidOperationException("请只选中一部番剧。");
             SelectedShow?.Invoke(row.Item.Show);
@@ -300,6 +322,9 @@ public sealed partial class BangumiWatchPanel:UserControl {
         void SelectionSummary(){
             if(coverRequest is {} request&&!CoverSelected(request.Item))CancelCover();
             int n=table.SelectedItems.Count;
+            progress.IsEnabled=n==1&&table.SelectedItem is Row{Track:true,Item.Show.Length:>0};
+            progress.ToolTip=n!=1?"请选中一部正在追踪的番剧。":!progress.IsEnabled?"仅追踪中的番剧有逐集进度。":
+                "查看这部番剧的排期、来源、原片、出片和投稿结果。只读核对，不启动下载或投稿。";
             advanced.Header="批量开关"+(n==0||advanced.IsExpanded?"  ·  追踪、下载、投稿":$"  ·  已选 {n} 部");
             selectedCount.Text=$"已选 {n} / {table.Items.Count} 部";
             selectAll.IsEnabled=table.Items.Count>n;
@@ -603,11 +628,13 @@ public sealed partial class BangumiWatchPanel:UserControl {
             (untrack&&success>0?"后台将核对可清理文件，进度和保留原因见运行记录。":"")+string.Join("　",issues.Take(2));
     }
     internal void Reload()=>Run(db=>Refresh(db));
-    static string Outcome(BangumiWatchRow item,OnlineWatchStatus? state){
+    static string Outcome(BangumiWatchRow item,OnlineWatchStatus? state,WatchCount? stats){
         if(!item.Tracking)return "未开启追踪";
         if(item.Subject==0)return "待关联 Bangumi";
-        if(state==null)return "尚未查集";
-        return WatchOutcome.Present(state.Status);
+        if(state!=null)return WatchOutcome.Present(state.Status);
+        if(stats?.SourceLatest is int seen)return $"来源已见第 {seen} 话";
+        if(stats?.AiredLatest is int aired)return $"排期至第 {aired} 话";
+        return stats?.SeasonOrdinal==0?"季号待核":"尚未查集";
     }
     void DescribeHold(){
         if(holds.SelectedItem is not string host||!holdReasons.TryGetValue(host,out var info)){
@@ -630,20 +657,21 @@ public sealed partial class BangumiWatchPanel:UserControl {
         var occupied=settings.Where(s=>s.Collection>0).Select(s=>s.Collection).ToHashSet();
         splitList.Content=uid>0?$"分 P 名单 · {settings.Length}…":"分 P 名单…";
         var counts=db.WatchCounts();
-        var states=db.WatchStatuses().GroupBy(x=>(x.Show,x.Subject)).ToDictionary(g=>g.Key,g=>g.MaxBy(x=>x.Due)!);
+        var states=db.WatchStatuses().ToDictionary(x=>(x.Show,x.Subject,x.Season));
         // Calendar-only candidates belong to the discovery tab. The library
         // contains one row per non-removed show, including unbound manual adds.
         rows=list.Where(x=>x.Show!=""&&x.Status!="已移出"&&library.ContainsKey(x.Show))
             .OrderByDescending(x=>x.Tracking).ThenBy(x=>x.Weekday==0?8:x.Weekday).ThenBy(x=>x.Name)
             .Select(item=>{
-                var state=states.GetValueOrDefault((item.Show,item.Subject));
+                var stats=counts.GetValueOrDefault(item.Show);
+                var state=states.GetValueOrDefault((item.Show,item.Subject,stats?.SeasonOrdinal??0));
                 var show=library[item.Show];
                 var search=$"{item.Name}\n{entries.GetValueOrDefault(item.Subject)?.Name}\n{show.Site}\n{show.Local}\n{show.DisplayAliases}\n{item.Status}";
                 var due=item.Tracking&&item.Subject!=0?state?.Due.ToLocalTime().ToString("MM-dd HH:mm"):null;
                 var name=WorkNames.IsName(item.Name,item.Show,item.Subject,show.Season)?item.Name:
                     WorkNames.WorkTitle(show,entries.GetValueOrDefault(item.Subject));
-                var result=Outcome(item,state);
-                var row=new Row(item,result,due??"—",counts.GetValueOrDefault(item.Show),search,name==""?"番名待补":name){
+                var result=Outcome(item,state,stats);
+                var row=new Row(item,result,due??"—",stats,search,name==""?"番名待补":name){
                     ResultHelp=state?.Status.Contains("暂停待复核")==true?
                         result+"\n这是上次查集的记录。当前暂停的站点和原因见上方。换网后可点“复核到期站点”，广告线路名单不受影响。":result};
                 if(uid==0)return row;

@@ -11,7 +11,7 @@ public sealed record TitleSuggestion(string Title,string Basis,bool Duplicate);
 public static class CreatorTitles {
     public static string DefaultTags(string show){
         show=show.Trim();
-        return show.Length is >0 and <=20&&show is not ("动画" or "动漫")&&!show.Contains(',')&&!show.Any(char.IsControl)
+        return show.Length is >0 and <=20&&show is not ("动画" or "动漫")&&show.AsSpan().IndexOfAny(',', '，')<0&&!show.Any(char.IsControl)
             ?"动画,动漫,"+show:"动画,动漫";
     }
     const string Marker="§N§";

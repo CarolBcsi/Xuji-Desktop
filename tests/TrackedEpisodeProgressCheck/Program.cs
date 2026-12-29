@@ -55,8 +55,13 @@ try{
     CalendarEpisode[] air=[new(1,1,"2022-01-01"),new(2,2,"2022-01-08"),new(3,3,""),new(7,7,"2099-01-02")];
     db.SaveProof(row,1,id,air,[primary,alternate]);
     Check(db.WatchCounts()[owner] is {UpdatedThrough:6,SourceLatest:6,TotalEpisodes:null},"多来源取最高已更新正片，未播、其后无日期条目和特别篇均不计入，未知总集数保持空白");
-    var view=db.ReadLiveEpisodes(0,null,default).Shows.Single(x=>x.Key==owner);
+    LiveEpisodeShow Current()=>db.ReadLiveEpisodes(0,null,default).Shows.Single(x=>x.Key==owner);
+    var view=Current();
     Check(view is {UpdatedThrough:6,SourceLatest:6,TotalEpisodes:null}&&view.Rows.All(x=>x.Episode!=99),"逐集页不使用未选线路中的额外集号");
+    Check(view.Rows.Single(x=>x.Episode==6) is {SourceSeen:true,Aired:false}&&
+        view.Rows.Single(x=>x.Episode==2) is {SourceSeen:false,Aired:true}&&
+        view.Rows.Single(x=>x.Episode==7) is {SourceSeen:false,Aired:false,MissingOriginal:false,Gap:false}&&
+        view.Rows.All(x=>x.Episode<=7),"逐集区分已到排期和已见来源，未播及其后来源不报缺口");
     var diff=db.TrackingComparison(null).Single(s=>s.Id==owner);
     Check(diff is {UpdatedThrough:6,SourceLatest:6,TotalEpisodes:null,Sites:"6",Calendar:"2"},"追踪对比、逐集和名单共享相同进度");
     Check(!Store.WatchEpisodeDue(air,8,new(2026,1,1))&&Store.WatchEpisodeDue(air,6,new(2026,1,1)),"来源未标日期时，不能越过较早的未播正片");
@@ -67,19 +72,23 @@ try{
     Check(db.WatchCounts()[owner].SourceLatest==6,"一站刷新不抹掉其他站点近期核实的有效正片");
     db.SaveProof(row,1,id,air,[primary,alternate with{ObservedAt=DateTimeOffset.UtcNow.AddHours(-9)}]);
     Check(db.WatchCounts()[owner].SourceLatest==4,"旧观察不会因为其他站点刷新被错误续期");
+    Check(Current().Rows.All(x=>x.Episode!=6),"逐集页不恢复过期观察中的集号");
     db.SaveProof(row,1,id,air,[primary,alternate with{ExactTitle="星港假期 第二季"}]);
     Check(db.WatchCounts()[owner].SourceLatest==4,"错误季号的旧证据无效");
+    Check(Current().Rows.All(x=>x.Episode!=6),"同名其他季的线路不生成逐集记录");
     db.SaveProof(row,1,id,air,[primary,alternate with{Line="预告"}]);
     Check(db.WatchCounts()[owner].SourceLatest==4,"错误线路不得冒用精确匹配");
     db.SaveProof(row,1,id,air,[primary,alternate]);
     db.Stop();
     db.PinSource(owner,1,"FSDM");
     Check(db.WatchCounts()[owner].UpdatedThrough==4,"切换固定来源后立即重算");
+    Check(Current().Rows.All(x=>x.Episode!=6),"逐集页立即剔除固定范围外的旧线路");
     db.PinSource(owner,1,"");
     db.SetSourceDownload("AniCh",false);
     Check(db.WatchCounts()[owner].UpdatedThrough==6&&!db.SourceDownloadAllowed("AniCh"),"下载授权独立于目录观察");
     db.EnableSource("AniCh",false);
     Check(db.WatchCounts()[owner].UpdatedThrough==4,"停用后立即排除原来源");
+    Check(Current().Rows.All(x=>x.Episode!=6),"停用来源不得继续显示为来源已见");
     db.EnableSource("AniCh",true);
     db.SetSourceDownload("AniCh",true);
     int calls=0;

@@ -10,8 +10,8 @@ namespace Xuji.Desktop;
 public sealed partial class CreatorWorkspace {
     readonly TextBox journalQuery=new(){Name="ReceiptQuery",MaxLength=256,Padding=new(7,4,7,4),MinWidth=130,
         ToolTip="搜索标题、集号、合集、AID、BVID 或原因，多个关键词用空格隔开"};
-    readonly ComboBox journalFilter=new(){Name="ReceiptFilter",SelectedIndex=0,Width=132,Margin=new(0,0,6,0),
-        Items={"全部回执","需复核","处理中","待核入集","已入集","仅本机投稿","仅试投记录"}};
+    readonly ComboBox journalFilter=new(){Name="ReceiptFilter",Width=132,Margin=new(0,0,6,0),
+        ItemsSource=receiptKeys.Select(x=>x.Title).ToArray(),SelectedIndex=0};
     readonly Button journalLocate=Button("定位稿件"),journalReset=Button("重置");
     readonly TextBlock journalDetail=CreatorVisual.Text("");
     NativeReceiptView[] receiptRows=[];
@@ -25,8 +25,8 @@ public sealed partial class CreatorWorkspace {
     readonly TextBlock journalCounts=CreatorVisual.Text("",CreatorVisual.Accent,13,true);
     static bool NeedsReview(NativeReceiptView row)=>row.Online is "退回" or "锁定" or "仅自见" or "身份待核" or "状态待核" or "未确认受理" or "未提交，待复核"||
         row.Online.StartsWith("公开限流",StringComparison.Ordinal)||row.Online.StartsWith("已删除 ·",StringComparison.Ordinal)||
-        row.Online=="原稿受限待核"||row.Stage is "入集待核" or "排序待核";
-    static bool Processing(NativeReceiptView row)=>row.Online is "尚未提交" or "等待回查" or "缺失待回查" or "审核中" or "处理中" or "转码中";
+        row.Online=="原稿受限待核"||row.Online!=RemovedRevisionLabel&&row.Stage is "入集待核" or "排序待核";
+    static bool Processing(NativeReceiptView row)=>row.Online is "尚未提交" or "目录待同步" or "等待回查" or "缺失待回查" or "审核中" or "处理中" or "转码中" or RemovedRevisionLabel;
     UIElement BuildJournal(){
         journal.Name="CreatorReceipts";
         journal.SelectionMode=DataGridSelectionMode.Single;
@@ -35,15 +35,16 @@ public sealed partial class CreatorWorkspace {
         CreatorLabels.CopyDetails<NativeReceiptView>(journal,"复制所选回执与编号",row=>
             $"{row.Title}\n{row.Collection} · 第 {row.Episode} 话 · {row.Online} · {row.Stage}\n"+
             (row.Aid>0?$"av{row.Aid} · {row.Bvid}\n":"")+$"{row.Updated:yyyy-MM-dd HH:mm} · {row.Message}".TrimEnd(' ','·'));
-        foreach(var (caption,key,width) in new[]{("标题","Title",275),("平台状态","Online",165),("本机进度","Stage",120),
+        foreach(var (caption,key,width) in new[]{("标题","Title",275),("平台状态","Online",165),("下一步","Stage",120),
             ("集号","Episode",60),("合集","Collection",172),("更新","Updated",150),("AID","Aid",115),("BVID","Bvid",140),("平台说明","Message",240)}){
             var style=new Style(typeof(TextBlock));
             style.Setters.Add(new Setter(MarginProperty,new Thickness(5,0,4,0)));
             style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
-            style.Setters.Add(new Setter(ToolTipProperty,new Binding(key)));
+            style.Setters.Add(new Setter(ToolTipProperty,key=="Stage"?
+                CreatorLabels.Display<NativeReceiptView>(row=>CreatorLabels.ReceiptNext(row)+"\n本机进度 · "+row.Stage):new Binding(key)));
             style.Setters.Add(new Setter(VerticalAlignmentProperty,VerticalAlignment.Center));
             journal.Columns.Add(new DataGridTextColumn{Header=caption,Width=width,ElementStyle=style,
-                SortMemberPath=key,Binding=key=="Stage"?CreatorLabels.Display<NativeReceiptView>(CreatorLabels.ReceiptStep):
+                SortMemberPath=key,CanUserSort=key!="Stage",Binding=key=="Stage"?CreatorLabels.Display<NativeReceiptView>(CreatorLabels.ReceiptStep):
                     new Binding(key){Mode=BindingMode.OneWay,StringFormat=key=="Updated"?"{0:yyyy-MM-dd HH:mm}":null}});
         }
         var tools=new DockPanel{Margin=new(0,2,0,5)};
@@ -54,8 +55,7 @@ public sealed partial class CreatorWorkspace {
         tools.Children.Add(journalFilter);
         tools.Children.Add(CreatorVisual.Search(journalQuery,"标题、合集、集号或 BV…"));
         var audit=BuildMembershipAudit();
-        var top=new StackPanel{Children={tools,journalStatus,journalCounts}};
-        journalCounts.Margin=new(0,0,0,5);
+        var top=new StackPanel{Children={tools,journalStatus,BuildReceiptShortcuts()}};
         journalStatus.Margin=new(0,1,0,4);
         journalDetail.Margin=new(0,5,0,1);
         journalDetail.MaxHeight=42;
@@ -85,11 +85,12 @@ public sealed partial class CreatorWorkspace {
         void FitColumns(double width){
             bool small=width<850;
             void Show(DataGridColumn col,double minimum)=>col.Visibility=width>=minimum?Visibility.Visible:Visibility.Collapsed;
-            journalFilter.Width=small?115:132;
+            journalFilter.Width=small?116:132;
+            journalQuery.MinWidth=width<520?60:130;
             journal.Columns[0].MinWidth=135;
             journal.Columns[0].Width=new DataGridLength(1.4,DataGridLengthUnitType.Star);
-            journal.Columns[1].Width=small?150:165;
-            journal.Columns[2].Width=small?140:145;
+            journal.Columns[1].Width=width<555?112:small?150:165;
+            journal.Columns[2].Width=width<555?117:small?140:145;
             journal.Columns[3].Width=50;
             journal.Columns[4].MinWidth=115;
             journal.Columns[4].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
@@ -117,7 +118,10 @@ public sealed partial class CreatorWorkspace {
             if(root.ActualWidth>0)FitColumns(root.ActualWidth);
         };
         journalQuery.TextChanged+=(_,_)=>FilterJournal();
-        journalFilter.SelectionChanged+=(_,_)=>FilterJournal();
+        journalFilter.SelectionChanged+=(_,_)=>{
+            if(journalFilter.SelectedIndex is 5 or 6)onlyLocalReceipts=false;
+            FilterJournal(preserve:true);
+        };
         journal.SelectionChanged+=(_,_)=>JournalSelection();
         journalReset.Click+=(_,_)=>ShowReceipts(0);
         journalLocate.Click+=(_,_)=>{
@@ -163,8 +167,8 @@ public sealed partial class CreatorWorkspace {
             journalStatus.Text=$"本机投稿回执 {count} 条 · 正在同步平台状态，以下为上次记录";
             return;
         }
-        ClearJournal();
-        long generation=journalGeneration;
+        if(journalUid!=0)ClearJournal();
+        long generation=++journalGeneration;
         journalLoading=true;
         journalStatus.Text="正在读取当前账号的本机回执 · 平台状态待同步";
         bool Current()=>!closed&&generation==journalGeneration&&ReferenceEquals(active,client)&&ReferenceEquals(active.Account,owner);
@@ -181,7 +185,7 @@ public sealed partial class CreatorWorkspace {
         }
     }
     void BindJournal(long uid,NativeReceiptView[] rows,int localCount){
-        if(uid!=journalUid)ClearJournal();
+        if(journalUid!=0&&uid!=journalUid)ClearJournal();
         // A changed receipt may be the only evidence of a pending sort.
         // Do not wait for the next full directory sync, or include trial rows.
         if(localCount!=receiptCount||!receiptRows.AsSpan(0,localCount).SequenceEqual(rows.AsSpan(0,localCount)))
@@ -201,17 +205,18 @@ public sealed partial class CreatorWorkspace {
             journalGeneration++;journalLoading=false;journalOwner=null;
             receiptRows=[];journalUid=0;receiptCount=0;journal.ItemsSource=null;
             journalStatus.Text="登录后显示当前账号的本机投稿回执与平台回查结果。";
-            journalQuery.Clear();journalFilter.SelectedIndex=0;
+            onlyLocalReceipts=false;journalQuery.Clear();journalFilter.SelectedIndex=0;
             journalCounts.Text=journalDetail.Text="";
+            receiptShortcuts.Visibility=Visibility.Collapsed;
             journalLocate.IsEnabled=false;
             ClearMembershipAudit();
             UpdateReceiptLink();
         }finally{journalUpdating=false;}
     }
-    void ShowReceipts(int filterIndex){
+    void ShowReceipts(int filterIndex,bool localOnly=false){
         membershipAuditSection.IsExpanded=false;
         journalUpdating=true;
-        try{journalQuery.Clear();journalFilter.SelectedIndex=filterIndex;}
+        try{onlyLocalReceipts=localOnly;journalQuery.Clear();journalFilter.SelectedIndex=filterIndex;}
         finally{journalUpdating=false;}
         tabs.SelectedIndex=4;
         FilterJournal();
@@ -226,18 +231,20 @@ public sealed partial class CreatorWorkspace {
         if(journalUpdating)return;
         var words=CreatorVisual.Terms(journalQuery.Text);
         int filter=journalFilter.SelectedIndex;
-        var results=filter==0&&words.Length==0?receiptRows:receiptRows.Where((x,i)=>(filter switch{
-            1=>NeedsReview(x),2=>Processing(x),3=>x.Online.EndsWith("待核入集",StringComparison.Ordinal),
-            4=>x.Online.EndsWith("已入集",StringComparison.Ordinal),5=>i<receiptCount,6=>i>=receiptCount,_=>true
-        })&&words.All(word=>Contains(x,word))).ToArray();
+        var results=MatchReceiptRows(filter,words);
         if(!preserve||journal.ItemsSource is not NativeReceiptView[] previous||!previous.SequenceEqual(results)){
             var selected=preserve?journal.SelectedItem as NativeReceiptView:null;
             journal.SelectedIndex=-1;
             journal.ItemsSource=results;
-            if(selected is {Aid:>0})journal.SelectedItem=results.FirstOrDefault(r=>r.Aid==selected.Aid&&r.Bvid==selected.Bvid&&
-                r.Title==selected.Title&&r.Collection==selected.Collection&&r.Episode==selected.Episode);
+            if(selected is not null){
+                if(results.Any(r=>ReferenceEquals(r,selected)))journal.SelectedItem=selected;
+                else if(selected.Aid>0){
+                    var matches=results.Where(r=>r.Aid==selected.Aid&&r.Bvid==selected.Bvid&&
+                        r.Title==selected.Title&&r.Collection==selected.Collection&&r.Episode==selected.Episode).Take(2).ToArray();
+                    if(matches.Length==1)journal.SelectedItem=matches[0];
+                }
+            }
         }
-        journalCounts.Text=receiptRows.Length==0?"":$"显示 {results.Length}/{receiptRows.Length}    需复核 {results.Count(NeedsReview)}    处理中 {results.Count(Processing)}    待核入集 {results.Count(x=>x.Online.EndsWith("待核入集",StringComparison.Ordinal))}";
         JournalSelection();
     }
     bool CanLocate(NativeReceiptView row)=>row.Aid>0&&row.Bvid.Length>0&&journalUid==displayUid&&
@@ -249,8 +256,8 @@ public sealed partial class CreatorWorkspace {
         journalLocate.IsEnabled=row!=null&&CanLocate(row);
         CreatorVisual.SetAction(journalLocate,journalLocate.IsEnabled);
         journalDetail.Foreground=row!=null&&NeedsReview(row)?CreatorVisual.Danger:CreatorVisual.Muted;
-        journalDetail.Text=row==null?"":$"{row.Collection} · 第 {row.Episode} 话 · {CreatorLabels.ReceiptNext(row)}\n"+
-            (row.Message.Length>0?row.Message+" · ":"")+row.Title+$" · {row.Updated:MM-dd HH:mm}"+
+        journalDetail.Text=row==null?"":$"{CreatorLabels.ReceiptNext(row)} · {row.Collection} · 第 {row.Episode} 话\n"+
+            "本机进度 · "+row.Stage+" · "+(row.Message.Length>0?row.Message+" · ":"")+row.Title+$" · {row.Updated:MM-dd HH:mm}"+
             (row.Aid>0?$" · av{row.Aid} · {row.Bvid}":"");
     }
 }

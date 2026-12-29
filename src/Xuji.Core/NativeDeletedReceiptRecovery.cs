@@ -63,7 +63,9 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
     internal RemovalEvidence Evidence{
         get{
             var tags=(Tags??[]).Where(t=>t.Valid).Distinct().Select(t=>t.Tag()).ToArray();
-            bool deleted=ApiCode==0&&ArchiveState==-100&&StatusCode!=RemovalStatus.Conflicting;
+            // A -100 inside an unauthenticated, pending or contradictory read is not a deletion receipt.
+            bool deleted=ApiCode==0&&ArchiveState==-100&&StatusCode!=RemovalStatus.Conflicting&&
+                Result is RemovedArchiveResult.Deleted or RemovedArchiveResult.Protected;
             bool author=deleted&&tags.Any(t=>t.Code=="OwnerDeleted"&&t.Source is not ("msg" or "message"));
             var status=deleted?(author?RemovalStatus.OwnerDeleted:RemovalStatus.Deleted):StatusCode;
             string summary=deleted?(author?"已确认作者主动删除（-100）":"已删除（-100），未明确删除人"):Describe(Code);
@@ -131,6 +133,11 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
 internal sealed record MissingReceiptDiagnostic(long Aid,long Collection,int Episode,string Result,string Code,
     string Message,DateTimeOffset? Checked){
     public RemovalEvidence? Evidence{get;init;}
+    // A diagnostic can outlive a changed post, or a later edit of the same AID.
+    // It is a display hint only, never permission to remove or resend the post.
+    internal bool Describes(NativePost post)=>Aid>0&&Aid==post.Aid&&Collection==post.Collection&&
+        Episode==post.Episode&&post.Bvid.Length>0&&post.Updated!=default&&Checked is {} at&&
+        at>=post.Updated&&at<=DateTimeOffset.UtcNow&&Result is not ("Unseen" or "Present");
 }
 internal readonly record struct RemovedReceiptReport(int Released,int Read,int Waiting){
     internal int Continued {get;init;}
@@ -479,7 +486,11 @@ public sealed partial class Store {
             var raw=rows.GetString(5);
             if(!Enum.TryParse<RemovalCode>(raw,out var code)||!Enum.IsDefined(code)||code.ToString()!=raw)
                 code=result=="Protected"&&raw==""?RemovalCode.LegacyProtected:RemovalCode.Unknown;
-            var evidence=RemovalObservation.ReadEvidence(rows.GetString(6));
+            // Older builds sometimes persisted the detail read from before the
+            // final account check. Only the verified result may describe a deletion.
+            var evidence=code is RemovalCode.OwnerMismatch or RemovalCode.AccountMismatch?
+                null:RemovalObservation.ReadEvidence(rows.GetString(6));
+            if(evidence is {Deleted:true}&&result!="Protected")evidence=null;
             var message=RemovalObservation.Describe(code);
             if(evidence!=null){
                 if(code==RemovalCode.Copyright&&!evidence.Reasons.Any(tag=>tag.Code is
@@ -823,7 +834,8 @@ public sealed partial class Store {
                             (uid,aid,stamp,first_missing,snapshot,checked,result,diagnostic,evidence)
                             VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8)
                         """,uid,post.Aid,request.Stamp,observed==RemovedArchiveResult.Missing?first.ToString("O"):"",
-                            data.Captured.ToString("O"),now.ToString("O"),marker,code.ToString(),JsonSerializer.Serialize(response));
+                            data.Captured.ToString("O"),now.ToString("O"),marker,code.ToString(),
+                            code==RemovalCode.OwnerMismatch?"":JsonSerializer.Serialize(response));
                     var why=observed==RemovedArchiveResult.Protected?response.Evidence.Summary:RemovalObservation.Describe(code);
                     if(marker!=request.PreviousResult||code.ToString()!=request.PreviousCode)
                         Event("NATIVE_REMOVAL_READ",$"{post.Collection} E{post.Episode} · AID {post.Aid} · {why}，保留原回执");

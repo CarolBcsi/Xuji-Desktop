@@ -28,6 +28,11 @@ public static class NativeAlias {
         var bindings=db.BoundSubjects();
         var shows=db.Shows().Where(x=>!Store.IsOfflineSample(x)).ToArray();
         var flags=db.LibraryFlags();
+        return IndexSnapshot(directory,shows,flags,bindings,calendar);
+    }
+    internal static Dictionary<string,string[]> IndexSnapshot(CreatorDirectory? directory,ShowRow[] shows,
+        Dictionary<string,(bool Removed,bool Full)> flags,Dictionary<string,int> bindings,
+        Dictionary<int,BangumiEntry> calendar){
         IEnumerable<string> Names(ShowRow row){
             yield return row.Site;
             yield return row.Local;

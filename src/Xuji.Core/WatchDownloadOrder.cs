@@ -1,14 +1,17 @@
 namespace Xuji.Core;
 
 public sealed partial class Store {
-    sealed record WatchGroup(List<SourceRoute> Routes,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original);
+    sealed record WatchGroup(List<SourceRoute> Routes,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,
+        bool Accelerated=false);
 
-    IEnumerable<ShowRow> RotateWatchOwners(ShowRow[] owners,HashSet<string> repairShows,
-        Dictionary<string,int> gaps,HashSet<string> accelerated){
+    IEnumerable<(ShowRow Owner,int Gap,bool Accelerated,bool RepairTier)> RotateWatchOwners(ShowRow[] owners,HashSet<string> repairShows,
+        Dictionary<string,int> gaps){
         // Preserve Shows() order for the first pass. A show with a large
         // backlog gets one fresh turn before its peers, even across restarts.
         foreach(bool repair in new[]{true,false}){
-            var tier=owners.Where(x=>x.Tracking&&x.Download&&repairShows.Contains(x.Id)==repair).ToArray();
+            // An owner can have both repair and ordinary episodes. Keep its
+            // ordinary cursor position even when one episode needs repair.
+            var tier=owners.Where(x=>x.Tracking&&x.Download&&(!repair||repairShows.Contains(x.Id))).ToArray();
             if(tier.Length==0)continue;
             using var query=Cmd("SELECT last_show FROM watch_download_cursor WHERE repair=$0",repair?1:0);
             var last=query.ExecuteScalar() as string;
@@ -17,16 +20,12 @@ public sealed partial class Store {
             if(fast){
                 for(int i=0;i<tier.Length;i++){
                     var owner=tier[(i+start)%tier.Length];
-                    if(!gaps.ContainsKey(owner.Id))continue;
-                    if(i>0)accelerated.Add(owner.Id);
-                    yield return owner;
+                    if(gaps.TryGetValue(owner.Id,out int episode))yield return (owner,episode,i>0,repair);
                 }
             }
-            for(int i=0;i<tier.Length;i++){
-                var owner=tier[(i+start)%tier.Length];
-                if(fast&&gaps.ContainsKey(owner.Id))continue;
-                yield return owner;
-            }
+            // A rejected gap cannot promote an unrelated episode. The owner
+            // keeps its ordinary place for the rest of its eligible backlog.
+            for(int i=0;i<tier.Length;i++)yield return (tier[(i+start)%tier.Length],0,false,repair);
         }
     }
 
@@ -57,14 +56,13 @@ public sealed partial class Store {
         long oldest=retries.Count>0?retries.Values.Min():long.MaxValue;
         WatchGroup? fresh=null,retry=null;
         long best=long.MaxValue;
-        var accelerated=new HashSet<string>(StringComparer.Ordinal);
         bool Complete()=>preferRetry?retry!=null&&best==oldest:fresh!=null;
         bool Needed(string show,int season,int episode)=>fresh==null||
             retries.TryGetValue((show,season,episode),out var deadline)&&deadline<best;
         // Only WatchPlan can nominate routes. Keep all matching sources in
         // their original order for duration, subtitle and fallback checks.
-        await foreach(var (route,missing,repairTier,original) in WatchPlan(waiting,now,clock,
-            retries.Keys,accelerated,Complete,Needed,ct).ConfigureAwait(false)){
+        await foreach(var (route,missing,repairTier,original,accelerated) in WatchPlan(waiting,now,clock,
+            retries.Keys,Complete,Needed,ct).ConfigureAwait(false)){
             var key=(route.Show,route.Season,route.Episode);
             bool tried=retries.TryGetValue(key,out long due);
             var group=tried?retry:fresh;
@@ -76,7 +74,7 @@ public sealed partial class Store {
                 }
             }
             if(preferRetry?best==oldest:fresh!=null)break;
-            if(!tried)fresh??=new([route],missing,repairTier,original);
+            if(!tried)fresh??=new([route],missing,repairTier,original,accelerated);
             else if(due<best){
                 best=due;
                 retry=new([route],missing,repairTier,original);
@@ -94,9 +92,8 @@ public sealed partial class Store {
             Exec("INSERT OR REPLACE INTO watch_download_turn VALUES(1,$0)",retries.Count>0&&ReferenceEquals(chosen,fresh)?1:0);
             if(ReferenceEquals(chosen,fresh)){
                 int lane=chosen.RepairTier?1:0;
-                bool advanced=accelerated.Contains(head.Show);
-                RecordGapTurn(lane,advanced);
-                if(!advanced)Exec("INSERT OR REPLACE INTO watch_download_cursor VALUES($0,$1)",lane,head.Show);
+                RecordGapTurn(lane,chosen.Accelerated);
+                if(!chosen.Accelerated)Exec("INSERT OR REPLACE INTO watch_download_cursor VALUES($0,$1)",lane,head.Show);
             }
             return true;
         });
