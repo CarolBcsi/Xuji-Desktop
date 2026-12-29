@@ -9,6 +9,7 @@ internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0
     internal string Where=>Stage+(Subject>0?$" · Bangumi {Subject}":"")+(Episode>0?$" · 第 {Episode} 集":"");
     internal string Code(Exception error)=>error switch{
         _ when NativeCreator.VerificationRequired(error)=>"verificationWait",
+        _ when CreatorReadRecovery.DirectoryFailure(error) is {} read=>$"directory/{read.Code}",
         NativeTransferException transfer=>transfer.DiagnosticCode,
         SqliteException db=>$"SQLite {db.SqliteErrorCode}/{db.SqliteExtendedErrorCode}",
         System.Net.Sockets.SocketException socket=>$"Socket {socket.SocketErrorCode} ({socket.NativeErrorCode})",
@@ -21,6 +22,7 @@ internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0
         if(NativeCreator.VerificationRequired(error))return $"平台验证或限流（{NativeCreator.ResponseCode(error)}），稍后自动核对";
         if(MemberTitleIssue.Explain(error) is {} reason)return reason;
         if(error is NativeTransferException transfer)return transfer.SafeReason;
+        if(CreatorReadRecovery.DirectoryFailure(error) is {} read)return $"{read.Page}读取未完成，平台返回 {read.Code}";
         if(NativeCreator.ResponseCode(error) is {} response)return $"平台返回 {response}";
         if(error is ArchiveRefreshRequiredException {Explanation.Length:>0} changed)return changed.Explanation;
         if(CreatorDirectory.Refreshable(error)&&error.InnerException is {} change&&
@@ -61,9 +63,9 @@ internal sealed record CreatorFlowIssue(string Stage,int Subject=0,int Episode=0
                 methods.Add(owner.DeclaringType.Name+"."+name[1..close]);
             else methods.Add(owner.Name+"."+method.Name);
         }
-        var cause=error.InnerException==null?"":" / "+Code(error.InnerException);
+        var cause=error.InnerException==null||CreatorReadRecovery.DirectoryFailure(error)!=null?"":" / "+Code(error.InnerException);
         if(error.InnerException is HttpRequestException {InnerException:{} transport})cause+=" / "+Code(transport);
-        var endpoint=NativeCreator.ResponseEndpoint(error);
+        var endpoint=NativeCreator.ResponseEndpoint(error)??CreatorReadRecovery.DirectoryFailure(error)?.Endpoint;
         var route=string.IsNullOrEmpty(endpoint)?"":" · API "+endpoint;
         return $"{Where}{route} · {Explain(error)} · {Code(error)}{cause} · {string.Join(" → ",methods)}".TrimEnd(' ','·');
     }

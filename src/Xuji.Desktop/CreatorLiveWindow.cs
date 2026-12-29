@@ -427,6 +427,7 @@ public sealed partial class CreatorWorkspace:UserControl {
                     if(removalReviews==null)db.ReadHome(()=>removalReviews=LatestReviews(db.NativeReviews(user.Uid)));
                     var review=removalReviews!.GetValueOrDefault(r.Aid);
                     var latest=handoff.Latest(r,observed.Captured,DateTimeOffset.UtcNow);
+                    info=revisions.CurrentAbsence(r,index,info,latest);
                     if(revisions.AbsentHold(r,index,review,info,latest) is {} held)view=held;
                     else if(info!=null&&info.Describes(r))view=ApplyAbsence(view,r,index,info);
                     else if(revisions.ConfirmedRemoval(r,index,review,info,latest))
@@ -595,7 +596,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         }
         catch(Exception ex)when((allowActions||afterRender)&&slot is {Continuous:true}&&!ct.IsCancellationRequested&&
             active==client&&active.Account==user&&!NativeCreator.RequiresPause(ex)&&!NativeCreator.NeedsLogin(ex)&&
-            (CreatorReadRecovery.Temporary(ex)||NativeCreator.LocalProxyRefused(ex)||TransientCollectionRead(ex))){
+            (CreatorReadRecovery.Temporary(ex)||NativeCreator.LocalProxyRefused(ex)||CreatorReadRecovery.TemporaryCollection(ex))){
             autoState="waiting";
             summary.Text="目录同步未完成，已保留原有回执，暂不投稿。";
             library.SetDirectory(null);
@@ -672,15 +673,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         status.Text="已同步 · "+DateTime.Now.ToString("HH:mm:ss")+" · 关闭工作台将停止自动回查。";
     }
 
-    // Bilibili occasionally rejects one collection/member page with a transient
-    // 21107 response while the account directory is otherwise usable. Treat that
-    // read as a retryable directory refresh, not as a global workflow failure.
-    static bool TransientCollectionRead(Exception error){
-        for(var current=error;current!=null;current=current.InnerException){
-            if(NativeCreator.ResponseCode(current)==21107)return true;
-        }
-        return false;
-    }
+
     async Task Inspect(CreatorQueueItem? item){
         long request=++version;
         origin.Clear();media.Reset();covers.Reset();

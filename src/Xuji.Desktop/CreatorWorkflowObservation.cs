@@ -182,6 +182,7 @@ public sealed partial class CreatorWorkspace {
             "loginRequired"=>"已保留启动请求，等待本机已有账号核验或本人登录。",
             "paused"=>"已保留启动请求，等待解除自动操作暂停。",
             "rightsRequired"=>"已保留启动请求，等待在应用内确认发布权。",
+            "directoryRequired" when reconnectAt is {} due=>$"已保留启动请求，{due.ToLocalTime():HH:mm:ss} 复查账号目录。复查完成前不会投稿。",
             "directoryRequired"=>"已保留启动请求，等待账号目录就绪。",
             "checking"=>"正在核对启动条件或等待应用内确认；尚未取得投稿授权。",
             "workspaceBusy"=>"已保留启动请求，等待当前工作台操作结束。",

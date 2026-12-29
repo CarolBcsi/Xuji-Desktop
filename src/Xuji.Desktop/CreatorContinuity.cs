@@ -28,7 +28,8 @@ public sealed partial class CreatorWorkspace {
             job!=Restore&&job!=Refresh&&job!=ReadOnlySync||
             step.Stage is not ("核验已保存的登录" or "同步账号稿件和合集" or "读取投稿分区")||
             CreatorProfile.Paused||NativeCreator.NeedsLogin(failure)||NativeCreator.RequiresPause(failure)||
-            !(CreatorReadRecovery.Temporary(failure)||NativeCreator.LocalProxyRefused(failure)))return false;
+            !(CreatorReadRecovery.Temporary(failure)||NativeCreator.LocalProxyRefused(failure)||
+              step.Stage=="同步账号稿件和合集"&&CreatorReadRecovery.TemporaryCollection(failure)))return false;
         if(CurrentUid==0&&(job!=Restore||!CreatorProfile.Exists||remember.IsChecked!=true))return false;
         var delay=++reconnectFailures==1?TimeSpan.FromSeconds(30):CreatorReadRecovery.Delay(reconnectFailures-1);
         reconnectUid=CurrentUid;
@@ -37,7 +38,8 @@ public sealed partial class CreatorWorkspace {
         reconnect.Start();
         RecordIssue(failure,true);
         var action=reconnectUid==0?"核验本机登录":"核对目录";
-        var next=resumeOnStartup&&!resumeRevoked&&CreatorProfile.HasInterruptedFlow?"完成后核验一次性接续许可":"不会投稿";
+        var next=startRequested?"复查后继续核对启动条件":resumeOnStartup&&!resumeRevoked&&CreatorProfile.HasInterruptedFlow?
+            "完成后核验一次性接续许可":"不会投稿";
         status.Text=$"{step.Stage} · {step.Explain(failure)}。{reconnectAt.Value.ToLocalTime():HH:mm:ss} 自动{action}，{next}。";
         if(CurrentUid>0)summary.Text="等待重新同步，保留回执和本地任务。";
         return true;

@@ -86,6 +86,30 @@ partial class Program {
         var revisionIndex=new CreatorWorkspace.ReceiptReviewIndex(gone);
         var missingIndex=new NativeReceiptIndex(gone);
         var held=first with{Action=NativeReview.SexualHold,Reason="色情 · 私有审核原文"};
+        var last=first with{Action="末次投稿待核",Attempt=-1};
+        var rightsReturn=protectedInfo with{Code="Copyright",ConfirmedRights=true};
+        var recorded=WithReview(gone,last,rightsReturn);
+        var outcome=recorded.GetProperty("review");
+        Check(outcome.GetProperty("state").GetString()=="publication_restricted"&&
+            outcome.GetProperty("publicationRestricted").GetBoolean()&&
+            !outcome.GetProperty("removalConfirmed").GetBoolean()&&!outcome.GetProperty("canSubmitRevision").GetBoolean()&&
+            recorded.GetProperty("workbenchStatus").GetString()=="已删除 · 权利限制"&&
+            recorded.GetProperty("platformState").ValueKind==JsonValueKind.Null&&
+            recorded.GetProperty("onlineState").GetString()=="lookup_pending",
+            "删稿后末次投稿待核不遮蔽同一稿件的明确版权退回，删除证据不授予重投资格");
+        var mention=WithReview(gone,last,rightsReturn with{ConfirmedRights=false});
+        Check(mention.GetProperty("review").GetProperty("state").GetString()=="removal_protected"&&
+            !mention.GetProperty("review").GetProperty("publicationRestricted").GetBoolean()&&
+            mention.GetProperty("workbenchStatus").GetString()=="已删除 · 版权待核",
+            "只提及版权保持待核，不推定明确限制");
+        foreach(var stale in new[]{rightsReturn with{Aid=2},rightsReturn with{Episode=3},
+            rightsReturn with{Checked=post.Updated.AddSeconds(-1)},rightsReturn with{Result="Present"}})
+            Check(WithReview(gone,last,stale).GetProperty("review").GetProperty("state").GetString()=="receipt_check",
+                "失配或过期的保护不能改写本稿状态");
+        Check(WithReview(gone,held,rightsReturn).GetProperty("review").GetProperty("state").GetString()=="sexual_hold"&&
+            WithReview(single,last,rightsReturn).GetProperty("workbenchGroup").GetString()=="published"&&
+            !WithReview(single,last,rightsReturn).GetProperty("review").GetProperty("publicationRestricted").GetBoolean(),
+            "单集停投优先，重新出现的稿件不继承缺失信息");
         var pendingReason="审核退回 · 请调整画面后重新提交";
         var pendingPost=post with{Sha256=new string('A',64)};
         var splitCheck=first with{Action=NativeReview.Stop,Attempt=2,Reason=pendingReason,
@@ -155,6 +179,15 @@ partial class Program {
             WithReview(single,held).GetProperty("workbenchGroup").GetString()=="published",
             "原稿重现、目录保留旧成员、身份冲突或目录过期时不套用消失稿件保护");
         var conflict=gone with{Videos=[other]};
+        foreach(var disputed in new[]{WithReview(conflict,last,rightsReturn),
+            WithReview(gone,last,rightsReturn,new(video.Bvid,video.Title,0,now)),
+            WithReview(gone with{Captured=post.Updated},last,rightsReturn)}){
+            Check(disputed.GetProperty("absenceCheck").ValueKind==JsonValueKind.Null&&
+                disputed.GetProperty("workbenchStatus").ValueKind==JsonValueKind.Null&&
+                !disputed.GetProperty("review").GetProperty("publicationRestricted").GetBoolean()&&
+                !disputed.GetProperty("review").GetProperty("canSubmitRevision").GetBoolean(),
+                "同名新稿、更新回读和过旧目录均不沿用旧删除诊断，不借此开放重投");
+        }
         Check(new CreatorWorkspace.ReceiptReviewIndex(conflict).AbsentHold(post,new NativeReceiptIndex(conflict),held,protectedInfo)
                 is {Online:"目录未见 · 单集停投"}&&
             revisionIndex.AbsentHold(post,missingIndex,held,protectedInfo,new(video.Bvid,video.Title,0,now))==null&&

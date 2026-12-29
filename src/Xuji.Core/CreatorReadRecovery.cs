@@ -8,6 +8,28 @@ internal static class CreatorReadRecovery {
     internal static TimeSpan Delay(int failures)=>
         TimeSpan.FromMinutes(WatchNetworkRecovery.DelayMinutes(Math.Max(1,failures)));
 
+    // Only a typed GET response from the owner's directory is meaningful.
+    // ReadAsync wraps a failed page in one InvalidDataException. Do not
+    // inspect localized messages, query strings or arbitrary nested causes.
+    internal static (long Code,string Page,string Endpoint)? DirectoryFailure(Exception error){
+        if(error is not InvalidDataException||NativeCreator.RequiresPause(error)||NativeCreator.NeedsLogin(error))return null;
+        var cause=NativeCreator.ResponseCode(error)!=null?error:error.InnerException;
+        if(cause is not InvalidDataException||NativeCreator.RequiresPause(cause)||NativeCreator.NeedsLogin(cause)||
+            NativeCreator.ResponseCode(cause) is not long code||NativeCreator.ResponseEndpoint(cause) is not {} path)return null;
+        string? page=path switch{
+            "/x/web/archives"=>"稿件列表",
+            "/x2/creative/web/seasons"=>"合集列表",
+            "/x2/creative/web/season"=>"合集详情",
+            "/x2/creative/web/season/section"=>"合集小节",
+            _=>null
+        };
+        return page==null?null:(code,page,path);
+    }
+    // The platform can temporarily return 21107 while listing a collection.
+    // Never retry a write, submission, unrelated endpoint or permission refusal.
+    internal static bool TemporaryCollection(Exception error)=>DirectoryFailure(error) is
+        {Code:21107,Endpoint:"/x2/creative/web/season" or "/x2/creative/web/season/section" or "/x2/creative/web/seasons"};
+
     internal static bool Temporary(Exception error){
         // ReadAsync marks both a changed page and wrapped HTTP failures as
         // refreshable. Only a marker without a cause is a page change itself.

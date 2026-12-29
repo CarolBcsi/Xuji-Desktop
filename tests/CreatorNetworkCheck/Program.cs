@@ -626,6 +626,8 @@ static partial class Program {
         internal int Requests,Writes;
         internal bool Offline,Deny,FailCategory;
         internal bool FailPageOnce;
+        internal int DirectoryCode;
+        internal string FailurePath="/x2/creative/web/season";
         internal int IdentityReads;
         internal int ArchiveReads,SeasonReads;
         internal bool IncludeSeasons,Rename,ChangeAccount;
@@ -653,6 +655,11 @@ static partial class Program {
                 FailPageOnce=false;
                 throw new HttpRequestException(HttpRequestError.ConnectionError);
             }
+            if(DirectoryCode!=0&&request.RequestUri.AbsolutePath==FailurePath)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){
+                    RequestMessage=request,Content=new StringContent(JsonSerializer.Serialize(
+                        new{code=DirectoryCode,message="fixture-private-marker"}),Encoding.UTF8,"application/json")
+                });
             if(Deny)return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
             object data=request.RequestUri!.AbsolutePath switch{
                 "/x/web-interface/nav"=>new{isLogin=true,mid=ChangeAccount?100:99,uname="offline"},

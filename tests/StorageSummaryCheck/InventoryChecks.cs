@@ -108,11 +108,24 @@ static partial class Program {
             Console.WriteLine("SKIP 当前环境不允许创建目录符号链接，未执行符号链接隔离验收。");
             return;
         }
-        var linked=Read();
-        Check(linked.Skipped==1&&linked.Files.Sum(x=>x.Bytes)==expected+53+59+61&&
-            linked.Files.All(x=>!x.FullPath.StartsWith(alias+"\\",StringComparison.Ordinal)),
-            "目录链接只记录跳过，不进入其他目录");
-        Check(Refused(new(alias,output))&&Refused(new(Path.Combine(alias,"子目录"),output)),
-            "下载根或其任何祖先为链接时拒绝整个请求");
+        try{
+            var linked=Read();
+            Check(linked.Skipped==1&&linked.Files.Sum(x=>x.Bytes)==expected+53+59+61&&
+                linked.Files.All(x=>!x.FullPath.StartsWith(alias+"\\",StringComparison.Ordinal)),
+                "目录链接只记录跳过，不进入其他目录");
+            Check(Refused(new(alias,output))&&Refused(new(Path.Combine(alias,"子目录"),output)),
+                "下载根或其任何祖先为链接时拒绝整个请求");
+        }finally{
+            // Release only our new, verified fixture link. Never recurse into it.
+            // A different link or parent leaves the scratch tree for inspection.
+            MediaEngine.RejectLinks(download);
+            MediaEngine.RejectLinks(outside);
+            var link=new DirectoryInfo(alias);
+            if(!link.Attributes.HasFlag(FileAttributes.ReparsePoint)||link.LinkTarget!=outside)
+                throw new InvalidDataException("目录链接已变化，保留测试目录。");
+            link.Delete(false);
+        }
+        Check(!Directory.Exists(alias)&&File.Exists(Path.Combine(target,"根外文件.mp4")),
+            "验收后仅释放本次创建的链接，目标文件保留");
     }
 }

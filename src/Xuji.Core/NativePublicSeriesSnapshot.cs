@@ -171,21 +171,90 @@ public sealed partial class NativeCreator {
         var list=Field(obj,key);
         return list.ValueKind==JsonValueKind.Object?Field(list,key):list;
     }
-    // ReadMembers normally fills incomplete /season results from /section.
-    // That would count one report twice. Use the same parser but fail closed
-    // if the season itself did not supply its complete ordered member list.
-    static async Task<NativeMembers?> DirectPublicMembers(JsonElement data,long collection,long uid,
-        CancellationToken ct,Action<string>? stage){
-        bool fallback=false;
-        try{
-            return await NativeMembers.ReadAsync(collection,uid,data,(_,_)=>{
-                fallback=true;
-                throw new InvalidDataException();
-            },ct);
-        }catch(InvalidDataException){
-            stage?.Invoke(fallback?"合集接口未独立列全成员与小节":"合集接口账号、编号或计数");
-            return null;
+    static bool CurrentMemberEvidence(CreatorDirectory directory){
+        var age=DateTimeOffset.UtcNow-directory.Captured;
+        return age>=TimeSpan.Zero&&age<=TimeSpan.FromMinutes(30);
+    }
+    // When /season lists a section header only, the section fetched by
+    // the parser cannot count twice. Require a different, already bound
+    // owner observation for every member before a fresh /section read.
+    async Task<(NativeMembers? Members,JsonElement Detail)> ReadPublicMembers(JsonElement raw,
+        CreatorDirectory directory,DirectorySeason group,long uid,CancellationToken ct,Action<string>? stage){
+        var sections=PublicList(raw,"sections");
+        if(sections.ValueKind!=JsonValueKind.Array||sections.GetArrayLength()!=1){
+            stage?.Invoke("合集接口未独立列出唯一小节");
+            return default;
         }
+        var direct=sections[0];
+        var listed=Field(direct,"section");
+        if(AmbiguousField(direct,"section")||AmbiguousField(direct,"episodes")||
+           AmbiguousField(listed,"episodes")||Field(listed,"episodes").ValueKind!=JsonValueKind.Undefined){
+            stage?.Invoke("合集小节或成员清单字段冲突");
+            return default;
+        }
+        if(listed.ValueKind==JsonValueKind.Undefined)listed=direct;
+        var entries=PublicList(direct,"episodes");
+        bool omitted=Field(direct,"episodes").ValueKind==JsonValueKind.Undefined;
+        if(!omitted&&(entries.ValueKind!=JsonValueKind.Array||entries.GetArrayLength()!=group.Members.Length)){
+            stage?.Invoke("合集接口未独立列全成员，清单不完整");
+            return default;
+        }
+        foreach(var key in new[]{"seasonId","season_id"}){
+            if(AmbiguousField(listed,key)||Field(listed,key).ValueKind!=JsonValueKind.Undefined&&N(listed,key)!=group.Id){
+                stage?.Invoke("小节对应的合集编号不一致");
+                return default;
+            }
+        }
+        bool needsSection=omitted||Field(listed,"seasonId").ValueKind==JsonValueKind.Undefined&&
+            Field(listed,"season_id").ValueKind==JsonValueKind.Undefined;
+        JsonElement detail=default;
+        if(needsSection){
+            var header=Field(raw,"season");
+            stage?.Invoke("合集摘要归属、状态与数量");
+            if(N(header,"id")!=group.Id||S(header,"title")!=group.Title||N(header,"mid")!=uid||
+               N(header,"state")!=0||(N(header,"epCount")??N(header,"ep_count")??N(header,"episode_count"))!=group.Members.Length||
+               N(listed,"id") is not (>0 and <=9007199254740991 and var sid)||
+               Field(listed,"mid").ValueKind!=JsonValueKind.Undefined&&N(listed,"mid")!=uid)return default;
+            stage?.Invoke("账号目录时效与成员数量");
+            if(!CurrentMemberEvidence(directory)||group.Members.Length==0)return default;
+            stage?.Invoke("本次账号目录成员缺少独立编号、显示名或 CID");
+            var videos=directory.Videos.ToDictionary(v=>v.Aid);
+            foreach(var aid in group.Members)
+                if(!videos.TryGetValue(aid,out var video)||NativeMemberTitles.Evidence(directory,group,video,uid)
+                    is not {Id:>0,Cid:>0} label||label.Section!=sid)return default;
+        }
+        try{
+            var live=await NativeMembers.ReadAsync(group.Id,uid,raw,async (sid,token)=>{
+                if(!needsSection||detail.ValueKind!=JsonValueKind.Undefined)
+                    throw new InvalidDataException();
+                stage?.Invoke("小节接口独立复查账号目录");
+                detail=await Section(sid,token);
+                if(!PublicUniqueFields(detail))throw new InvalidDataException();
+                return detail;
+            },ct);
+            if(needsSection!=(detail.ValueKind!=JsonValueKind.Undefined)){
+                stage?.Invoke("合集小节与目录归属");
+                return default;
+            }
+            return (live,detail);
+        }catch(InvalidDataException ex)when(!NeedsLogin(ex)&&!RequiresPause(ex)&&ResponseCode(ex)==null){
+            stage?.Invoke("合集接口账号、编号或计数");
+            return default;
+        }
+    }
+
+    static bool SameBoundMember(CreatorDirectory directory,DirectorySeason group,long uid,DirectoryVideo video,
+        long section,long id,long cid,string title)=>
+        NativeMemberTitles.Evidence(directory,group,video,uid) is {} label&&label.Section==section&&
+        label.Id==id&&label.Cid==cid&&label.Display==title;
+
+    static bool DeclaredMember(JsonElement entry,JsonElement current,long aid,long cid,DirectoryVideo? video){
+        var arc=Field(entry,"archive");
+        return video!=null&&(N(entry,"aid")??N(arc,"aid"))==aid&&N(entry,"id")==N(current,"id")&&
+            (N(entry,"cid")??N(arc,"cid"))==cid&&S(entry,"title")==S(current,"title")&&
+            (Field(entry,"bvid").ValueKind==JsonValueKind.Undefined||S(entry,"bvid")==video.Bvid)&&
+            (Field(arc,"bvid").ValueKind==JsonValueKind.Undefined||S(arc,"bvid")==video.Bvid)&&
+            (Field(arc,"title").ValueKind==JsonValueKind.Undefined||S(arc,"title")==video.Title);
     }
 
     static bool PublicMemberLinks(JsonElement row,long uid,long season,long section,long aid,long cid){
@@ -255,7 +324,9 @@ public sealed partial class NativeCreator {
         stage?.Invoke("合集接口身份与完整性");
         var raw=await Get(Member+"/x2/creative/web/season?id="+target.Collection,ct);
         if(Current()!=target||!PublicUniqueFields(raw)||target.Setting.Collection!=target.Collection)return null;
-        var live=await DirectPublicMembers(raw,target.Collection,uid,ct,stage);
+        var (live,readSection)=await ReadPublicMembers(raw,directory,group,uid,ct,stage);
+        bool bound=readSection.ValueKind!=JsonValueKind.Undefined;
+        if(Current()!=target)return null;
         if(live==null)return null;
         stage?.Invoke("合集接口独立成员全序与唯一小节");
         if(live.Id!=group.Id||live.Title!=group.Title||live.Count!=expected.Length||
@@ -263,11 +334,12 @@ public sealed partial class NativeCreator {
            prior!=null&&prior.SectionId!=section)return null;
         var direct=PublicList(raw,"sections")[0];
         var entries=PublicList(direct,"episodes");
-        if(entries.ValueKind!=JsonValueKind.Array||entries.GetArrayLength()!=expected.Length)return null;
+        bool omitted=Field(direct,"episodes").ValueKind==JsonValueKind.Undefined;
+        if(omitted?!bound:entries.ValueKind!=JsonValueKind.Array||entries.GetArrayLength()!=expected.Length)return null;
         stage?.Invoke("本人详情小节编号冲突");
         if(!PublicLocation(arc,"section_id",section)||!PublicLocation(arc,"sectionId",section))return null;
         stage?.Invoke("小节接口身份与原顺序");
-        var detail=await Section(section,ct);
+        var detail=bound?readSection:await Section(section,ct);
         if(Current()!=target||!expected.SequenceEqual(group.Members)||!PublicUniqueFields(detail))return null;
         var videos=directory.Videos.ToDictionary(x=>x.Aid);
         var episodes=PublicList(detail,"episodes");
@@ -289,10 +361,12 @@ public sealed partial class NativeCreator {
                 return null;
             }
             cids[i]=cid;
-            if(!PublicMemberLinks(entries[i],uid,group.Id,section,expected[i],cid)||
+            if(!omitted&&(!PublicMemberLinks(entries[i],uid,group.Id,section,expected[i],cid)||
+                    bound&&!DeclaredMember(entries[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i])))||
                !PublicMemberLinks(item,uid,group.Id,section,expected[i],cid)||
                !videos.TryGetValue(expected[i],out var video)||N(item,"id") is not long memberId||
                !NativeMemberTitles.Matches(live,uid,video,S(item,"title"),memberId,cid)||
+               bound&&!SameBoundMember(directory,group,uid,video,section,memberId,cid,S(item,"title"))||
                !confirmed.TryAdd(expected[i],(memberId,S(item,"title")))){
                 stage?.Invoke(i==target.Position?"两个接口的原稿身份、小节与 CID":"两个接口的其他成员身份、小节与 CID");
                 return null;
@@ -309,6 +383,10 @@ public sealed partial class NativeCreator {
         if(member.Aid!=aid||member.Episode!=target.Episode||
            prior!=null&&(prior.SectionTitle!=order.Section||!prior.Rows.SequenceEqual(order.Rows)||
                !prior.MemberCids.SequenceEqual(cids))||Current()!=target)return null;
+        if(bound&&!CurrentMemberEvidence(directory)){
+            stage?.Invoke("复查期间账号目录已过期");
+            return null;
+        }
         var result=new PublicSeriesSnapshot{
             Owner=owner,Directory=directory,Observed=DateTimeOffset.UtcNow,
             Original=target.Original,Setting=target.Setting,Season=target.Season,Episode=target.Episode,

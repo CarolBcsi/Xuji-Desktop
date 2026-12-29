@@ -96,11 +96,11 @@ internal static partial class DeletedReceiptChecks {
         check(first is {Read:4,Released:0,Continued:0,Remaining:0,Waiting:1}&&host.Reads.Order().SequenceEqual([2,7,9,11])&&
             (await Read(9)).Read==0,$"已明确版权的稿件和 CID 不一致的稿件不回读，同一快照不重读 {first} 已查 {string.Join(',',host.Reads)}");
         check(new[]{2,3,4,5,6,7}.All(ep=>db.RemovedCopyrightProtected(Post(ep))&&
-            results.Single(r=>r.Aid==ep) is {Code:"Copyright",Result:"Protected"} record&&record.Message.Contains("不自动重投"))&&
+            results.Single(r=>r.Aid==ep) is {Code:"Copyright",Result:"Protected",ConfirmedRights:true} record&&record.Message.Contains("不自动重投"))&&
             results.Single(r=>r.Aid==7).Evidence is {Deleted:true}&&db.CopyrightEpisodes(Uid,show,100,1,72).Length==0&&
             !JsonSerializer.Serialize(results).Contains("private-"),"被删除的版权原稿仍保留明确提示，重复观察不造新计票或输出原始文本");
         var blank=results.Single(r=>r.Aid==9);
-        check(blank is {Result:"Protected",Evidence:{Deleted:true}}&&blank.Message.Contains("短片尾")&&blank.Message.Contains("12 段")&&
+        check(blank is {Result:"Protected",Evidence:{Deleted:true},ConfirmedRights:false}&&blank.Message.Contains("短片尾")&&blank.Message.Contains("12 段")&&
             !db.RemovedCopyrightProtected(Post(9))&&results.Single(r=>r.Aid==11).Evidence is {Deleted:false}&&
             results.All(r=>r.Aid!=10),"本人删除无理由只保留原档与分段，不猜版权，孤立 -404 不能确认删除，损坏的 CID 不显示为完整");
         Sql("UPDATE native_missing_receipts SET checked=$0 WHERE aid=11",now.AddMinutes(-5).ToString("O"));

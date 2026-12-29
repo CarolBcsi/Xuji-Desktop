@@ -459,13 +459,17 @@ public sealed partial class CreatorWorkspace
             }
             return titles.TryGetValue(post.Title,out var aid)&&aid!=expected;
         }
+        internal MissingReceiptDiagnostic? CurrentAbsence(NativePost post,NativeReceiptIndex index,
+            MissingReceiptDiagnostic? info,ReviewHandoff.Observation? latest)=>
+            info!=null&&source!=null&&post.Updated<source.Captured&&latest==null&&info.Describes(post)&&
+            index.NoTrace(post)&&!TitleConflict(post,null)?info:null;
         internal NativeReceiptView? AbsentHold(NativePost post,NativeReceiptIndex index,NativeReview? review,
             MissingReceiptDiagnostic? missing=null,ReviewHandoff.Observation? latest=null){
             if(source==null||post.Updated==default||post.Updated>=source.Captured||
                review==null||latest!=null||!index.NoTrace(post))return null;
             // A conflicting title cannot prove removal. A documented stop
             // remains in force for the exact local receipt.
-            return MissingReviewProtection(post,index,review,TitleConflict(post,null)?null:missing);
+            return MissingReviewProtection(post,index,review,CurrentAbsence(post,index,missing,latest));
         }
         // Only use a complete current directory, as for ApplyAbsence. A
         // matching explicit review survives removal of the transient probe.
@@ -512,13 +516,17 @@ public sealed partial class CreatorWorkspace
             reviewState=observed is {State:-2}&&observed.Reason==review.Reason&&
                 Store.FallbackReceipt(review,post,pending)?"episode_split_pending":"series_split_check";
         var absent=directoryState=="current"&&index.NoTrace(post);
-        if(!absent||missing?.Describes(post)!=true)missing=null;
+        missing=absent?revisions.CurrentAbsence(post,index,missing,latest):null;
         var held=absent?revisions.AbsentHold(post,index,review,missing,latest):null;
         bool removed=held==null&&absent&&revisions.ConfirmedRemoval(post,index,review,missing,latest);
         // Keep the platform field free of local interpretations. Add the
         // same evidence-based grouping the desktop uses as a separate field.
         var displayed=held??(removed?RemovedRevisionView(view,review!):missing==null?view:ApplyAbsence(view,post,index,missing));
         var groupKey=directoryState=="current"?HomeReceiptKey(displayed):null;
+        bool publicationRestricted=NativeReview.SubmissionForbidden(review?.Reason)||
+            held!=null&&missing is {Result:"Protected",Code:"Copyright",ConfirmedRights:true};
+        if(groupKey=="protected"&&review?.PendingEdit==null&&review?.Action!=NativeReview.SexualHold)
+            reviewState=publicationRestricted?"publication_restricted":"removal_protected";
         bool inCollection = index.IsMember(post);
         bool membershipKnown = index.Verified(post.Collection);
         return new
@@ -533,7 +541,8 @@ public sealed partial class CreatorWorkspace
             episode = post.Episode, title = SafeLabel(post.Title, 1024), aid = post.Aid > 0 ? post.Aid : (long?)null,
             bvid = post.Bvid.Length == 12 && post.Bvid.StartsWith("BV", StringComparison.Ordinal) && post.Bvid.All(char.IsAsciiLetterOrDigit) ? post.Bvid : null,
             localStage = NormalizeReceiptStage(post.Stage), onlineState = NormalizeOnlineState(view.Online),
-            absenceCheck=missing,workbenchGroup=groupKey,workbenchLabel=groupKey==null?null:ReceiptTitle(groupKey),
+            absenceCheck=missing,workbenchStatus=groupKey=="protected"?displayed.Online:null,
+            workbenchGroup=groupKey,workbenchLabel=groupKey==null?null:ReceiptTitle(groupKey),
             updatedAt = post.Updated, directoryState,
             localPartProgress=PartProgressSummary(parts),
             review = new
@@ -542,10 +551,10 @@ public sealed partial class CreatorWorkspace
                 canSubmitRevision = removed||observed!=null&&revisions.CanRevise(post,index,review,observed,absent,latest,missing),
                 removalConfirmed=removed,
                 seriesSplitLevel=review?.SeriesRound?.Level,
-                seriesNextLevel=review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
+                seriesNextLevel=groupKey!="protected"&&review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
                 hadPublicReceipt=review?.HadPublicReceipt, pendingEdit=review?.PendingEdit!=null,
                 editAccepted=review?.PendingEdit?.Accepted, renderAttached=review?.Output.Length>0,
-                editStage=review?.Edit?.Phase, publicationRestricted=NativeReview.SubmissionForbidden(review?.Reason)
+                editStage=review?.Edit?.Phase, publicationRestricted
             }
         };
     }
@@ -572,6 +581,9 @@ public sealed partial class CreatorWorkspace
             NativeReview.First => "extension_1",
             NativeReview.Second => "extension_2",
             "待回查" or "编辑已受理" => "awaiting_review",
+            "末次投稿待核" or "末次投稿回执待核" => "receipt_check",
+            "身份待核" or "同集历史稿件待核" => "identity_check",
+            "状态待核" => "status_check",
             NativeReview.Final => "final_attempt",
             NativeReview.ReplacedAction => "replacement_ready",
             _ => "unknown"

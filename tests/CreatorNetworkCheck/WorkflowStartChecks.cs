@@ -100,5 +100,49 @@ static partial class Program {
             !workflow["start_full_workflow"].GetProperty("requiresNativeConfirmation").GetBoolean()&&
             !workflow["stop_full_workflow"].GetProperty("changesAccount").GetBoolean(),
             "工作流能力区分只读观测、原生确认启动和不撤回稿件的停止");
+        await DirectoryStartupFailure();
+    }
+
+    static async Task DirectoryStartupFailure(){
+        using var remote=new DirectoryFixture{IncludeSeasons=true,DirectoryCode=21107};
+        using var client=new NativeCreator(remote,remote);
+        typeof(NativeCreator).GetProperty(nameof(NativeCreator.Account))!.SetValue(client,new NativeIdentity(99,"offline"));
+        var pane=new CreatorWorkspace();
+        Set(pane,"client",client);
+        var sync=typeof(CreatorWorkspace).GetMethod("ReadOnlySync",Flags)!.CreateDelegate<Func<CancellationToken,Task>>(pane);
+        var run=typeof(CreatorWorkspace).GetMethod("Run",Flags)!.CreateDelegate<Func<Func<CancellationToken,Task>,Task>>(pane);
+        try{
+            Set(pane,"startRequested",true);
+            Set(pane,"startRequestedByControl",true);
+            var before=DateTimeOffset.UtcNow;
+            await (Task)typeof(CreatorWorkspace).GetMethod("StartRequestedWorkflow",Flags)!.Invoke(pane,null)!;
+            var state=pane.CaptureWorkflowRuntime();
+            Check(state.Gate.NextCheckAt>=before.AddSeconds(29)&&state.StartRequest is {Requested:true,State:"directoryRequired"}&&
+                state.StartRequest.Reason.Contains("复查")&&state.LastIssue is {Deferred:true}&&
+                pane.CurrentDirectory==null&&!state.Gate.Armed&&remote.Writes==0,
+                "启动时合集暂不可读，保留同一请求，等待定时只读核对");
+            Check(state.LastIssue!.Reason.Contains("21107")&&state.LastIssue.Reason.Contains("合集")&&
+                !JsonSerializer.Serialize(state).Contains("fixture-private-marker"),
+                "启动读目录保留内部业务码及接口类别，不写入平台正文");
+            int calls=remote.Requests;
+            await (Task)typeof(CreatorWorkspace).GetMethod("StartRequestedWorkflow",Flags)!.Invoke(pane,null)!;
+            Check(calls==remote.Requests,"复查到期前不立即重跑失败的目录页");
+            await pane.HandleCommandAsync("stop-workflow");
+            Check(!pane.WorkflowStartRequested&&!Read<bool>(pane,"startRequestedByControl")&&remote.Writes==0,
+                "复查等待期停止工作清除授权意图");
+            remote.DirectoryCode=0;
+            await run(sync);
+            Check(pane.CurrentDirectory?.Seasons.Length==3&&!pane.ContinuousRunning&&remote.Writes==0,
+                "人工停止后完整只读同步不会重新授权");
+            foreach(var item in new[]{(21107,"/x/web/archives"),(-403,"/x2/creative/web/season")}){
+                remote.DirectoryCode=item.Item1;
+                remote.FailurePath=item.Item2;
+                await run(sync);
+                var deny=pane.CaptureWorkflowRuntime();
+                Check(deny.LastIssue is {Deferred:false}&&deny.LastIssue.Reason.Contains(item.Item1.ToString())&&
+                    Read<DateTimeOffset?>(pane,"reconnectAt")==null&&pane.CurrentDirectory==null&&remote.Writes==0,
+                    "不把其他接口或拒绝访问当作可恢复的合集故障 "+item);
+            }
+        }finally{pane.EndSession();}
     }
 }

@@ -38,11 +38,12 @@ public sealed partial class CreatorWorkspace {
         NativeReview? review,MissingReceiptDiagnostic? missing=null){
         if(review==null||!SameReceiptReview(post,review)||!index.NoTrace(post))return null;
         bool stopped=review.Action==NativeReview.SexualHold;
-        bool restricted=NativeReview.SubmissionForbidden(review.Reason);
+        bool recorded=missing is {Result:"Protected",Code:"Copyright",ConfirmedRights:true}&&missing.Describes(post);
+        bool restricted=recorded||NativeReview.SubmissionForbidden(review.Reason);
         if(!stopped&&!restricted)return null;
         var view=index.View(post);
         if(view.Online!="等待回查")return null;
-        bool rights=restricted&&(NativeReview.RightsComplaint(review.Reason)||review.Reason.Contains("版权")||
+        bool rights=recorded||restricted&&(NativeReview.RightsComplaint(review.Reason)||review.Reason.Contains("版权")||
             review.Reason.Contains("侵权")||review.Reason.Contains("未经授权")||review.Reason.Contains("未获授权"));
         // Only a current, verified protection record can add deletion evidence.
         if(missing is {Result:"Protected",Code:not ("OwnerMismatch" or "AccountMismatch" or "DeletionConflict")}&&

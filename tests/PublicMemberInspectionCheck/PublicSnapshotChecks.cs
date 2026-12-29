@@ -31,12 +31,30 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
             switch(request.RequestUri!.PathAndQuery){
                 case "/x/web-interface/nav":return new{mid=99,uname="隔离",isLogin=true};
                 case "/x2/creative/web/season?id=73":
+                    if(Mode.StartsWith("summary",StringComparison.Ordinal)){
+                        var entry=new JsonObject{["section"]=JsonSerializer.SerializeToNode(section)};
+                        if(Mode is "summary-no-parent" or "summary-no-parent-conflict"){
+                            entry["section"]!.AsObject().Remove("seasonId");
+                            entry["episodes"]=JsonSerializer.SerializeToNode(items);
+                            if(Mode=="summary-no-parent-conflict")entry["episodes"]![0]!["id"]=999;
+                        }
+                        if(Mode=="summary-empty")entry["episodes"]=new JsonArray();
+                        if(Mode=="summary-null")entry["episodes"]=null;
+                        if(Mode=="summary-case")entry["Episodes"]=new JsonArray();
+                        if(Mode=="summary-nested")entry["section"]!["episodes"]=new JsonArray();
+                        if(Mode=="summary-parent-null")entry["section"]!["seasonId"]=null;
+                        if(Mode=="summary-orphan")entry["section"]!["season_id"]=74;
+                        return new{season=new{id=73,title=group.Title,mid=Mode=="summary-owner"?100:99,epCount=2,state=0},sections=new[]{entry}};
+                    }
                     if(Mode=="order")Array.Reverse(items);
                     if(Mode is "fallback" or "fallback-zero")items=items[..1];
                     return new{season=new{id=73,title=group.Title,mid=99,epCount=2,state=0},sections=new[]{new{section,episodes=items}}};
                 case "/x2/creative/web/season/section?id=9":
-                    if(Mode=="section-order")Array.Reverse(items);
+                    if(Mode is "section-order" or "summary-order")Array.Reverse(items);
                     var rows=JsonSerializer.SerializeToNode(items)!.AsArray();
+                    if(Mode=="summary-cid")rows[0]!["cid"]=201;
+                    if(Mode=="summary-id")rows[1]!["id"]=311;
+                    if(Mode=="summary-title")rows[0]!["title"]="第2话 自定义名";
                     if(Mode=="missing-section-cid")rows[1]!.AsObject().Remove("cid");
                     if(Mode=="nested-conflict")rows[1]!["archive"]!["cid"]=12346;
                     return new{section,episodes=rows};
@@ -148,6 +166,48 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
             http.Mode=mode;
             check(await Read(first)!=null,"两次独立核实后容许一个放置字段未返回或为零 "+mode);
         }
+        http.Mode="summary";
+        check(await Read()==null&&step.Contains("目录成员"),"合集只列小节时，缺少本账号独立成员底册不能把小节响应算两次");
+        var fresh=directory with{Seasons=[directory.Seasons.Single() with{Members=[2,3]}]};
+        var stored=new NativeMembers(73,fresh.Seasons.Single().Title,2,[2,3],9);
+        var labels=fresh.Videos.ToDictionary(v=>v.Aid,v=>new NativeMemberTitles.Label(v.Title,v.Title,v.Bvid,null,
+            9,v.Aid*10,v.Aid==2?200:12345));
+        NativeMemberTitles.Remember(stored,99,labels);
+        NativeMemberTitles.Bind(fresh,99,new(){[73]=stored},fresh.Videos.ToDictionary(v=>v.Aid,v=>(DirectoryVideo?)v),null,null);
+        Bind("Directory",fresh);
+        Task<NativeCreator.PublicSeriesSnapshot?> Cached(NativeCreator.PublicSeriesSnapshot? prior=null)=>
+            client.ReadPublicSeriesSnapshotAsync(db,99,fresh,3,token,CancellationToken.None,prior,s=>step=s);
+        int startSummary=http.requests;
+        var summaryRead=await Cached()??throw new Exception("已认证的完整目录与实时小节应能互证 "+step);
+        check(await Cached(summaryRead)!=null&&http.requests==startSummary+8&&summaryRead.MemberCids.SequenceEqual([200L,12345L]),
+            "合集只列唯一小节，账号目录和两次独立小节检查所有成员和 CID，原稿位置保持");
+        http.Mode="summary-no-parent";
+        check(await Cached(summaryRead)!=null,"合集已列齐成员但未给出小节父编号，须由账号目录、列表及小节共同确认");
+        foreach(var mode in new[]{"summary-cid","summary-id","summary-order","summary-owner","summary-title","summary-no-parent-conflict",
+            "summary-empty","summary-null","summary-case","summary-nested","summary-parent-null","summary-orphan",
+            "fallback","fallback-zero"}){
+            http.Mode=mode;
+            check(await Cached()==null,"有完整目录时仍拒绝冲突或截断的成员清单 "+mode);
+        }
+        http.Mode="summary";
+        var current=fresh;
+        foreach(var captured in new[]{DateTimeOffset.UtcNow.AddMinutes(-31),DateTimeOffset.UtcNow.AddMinutes(1)}){
+            fresh=current with{Captured=captured,Seasons=[current.Seasons.Single() with{Members=[2,3]}]};
+            NativeMemberTitles.Bind(fresh,99,new(){[73]=stored},fresh.Videos.ToDictionary(v=>v.Aid,v=>(DirectoryVideo?)v),null,null);
+            Bind("Directory",fresh);
+            check(await Cached()==null,"摘要不能依赖过期或未来的目录凭据");
+        }
+        fresh=current;
+        Bind("Directory",fresh);
+        labels[2]=labels[2] with{Cid=901};
+        check(await Cached()!=null,"绑定后改动来源字典不污染已有目录");
+        fresh=fresh with{Seasons=[fresh.Seasons.Single() with{Members=[2,3]}]};
+        Bind("Directory",fresh);
+        check(await Cached()==null,"复制目录不能继承同名成员凭据");
+        NativeMemberTitles.Bind(fresh,99,new(){[73]=stored},fresh.Videos.ToDictionary(v=>v.Aid,v=>(DirectoryVideo?)v),null,null);
+        check(await Cached()==null,"账号目录中其他成员 CID 变化，整组保留");
+        labels[2]=labels[2] with{Cid=200};
+        Bind("Directory",directory);
         http.Mode="custom";
         var custom=await Read();
         check(custom!=null&&custom.Rows[1].Title=="第3话 自定义名"&&await Read(custom)!=null,

@@ -149,6 +149,8 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
 internal sealed record MissingReceiptDiagnostic(long Aid,long Collection,int Episode,string Result,string Code,
     string Message,DateTimeOffset? Checked){
     public RemovalEvidence? Evidence{get;init;}
+    // A confirmed return is stronger than a copyright mention in a detail response.
+    internal bool ConfirmedRights{get;init;}
     // A diagnostic can outlive a changed post, or a later edit of the same AID.
     // It is a display hint only, never permission to remove or resend the post.
     internal bool Describes(NativePost post)=>Aid>0&&Aid==post.Aid&&Collection==post.Collection&&
@@ -507,7 +509,7 @@ public sealed partial class Store {
         if(uid<=0||!MigrationTable("native_posts"))return [];
         var known=RecordedCopyright(uid);
         MissingReceiptDiagnostic[] Rights()=>known.Select(x=>new MissingReceiptDiagnostic(x.Key,x.Value.Collection,
-            x.Value.Episode,"Protected","Copyright",RemovalRightsMessage,x.Value.At)).ToArray();
+            x.Value.Episode,"Protected","Copyright",RemovalRightsMessage,x.Value.At){ConfirmedRights=true}).ToArray();
         if(!MigrationTable("native_missing_receipts"))return Rights();
         using var query=Cmd($"""
             SELECT m.aid,p.season,p.ep,m.result,m.checked,{(HasRemovalColumn("diagnostic")?"m.diagnostic":"''")},
@@ -544,14 +546,15 @@ public sealed partial class Store {
                 else if(result=="Protected"||evidence.Deleted)message=evidence.Summary;
             }
             DateTimeOffset? checkedAt=ParseReceiptTime(rows.GetString(4),out var at)?at:null;
-            if(known.Remove(rows.GetInt64(0),out var signal)||code==RemovalCode.CopyrightReturn){
+            bool confirmedRights=known.Remove(rows.GetInt64(0),out var signal)||code==RemovalCode.CopyrightReturn;
+            if(confirmedRights){
                 if(signal.At!=default&&(checkedAt==null||checkedAt<signal.At)){checkedAt=signal.At;evidence=null;}
                 result="Protected";code=RemovalCode.Copyright;
                 message=(evidence?.Deleted==true?evidence.Summary+" · ":"")+RemovalRightsMessage;
             }
             if(retained&&code!=RemovalCode.RemovedSplitReturn&&RetainedRemovalLabel(stamp) is {Length:>0} note){result="Protected";message+=" · "+note;}
             records.Add(new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt32(2),result,code.ToString(),
-                message,checkedAt){Evidence=evidence});
+                message,checkedAt){Evidence=evidence,ConfirmedRights=confirmedRights});
         }
         return [..records,..Rights()];
     }
