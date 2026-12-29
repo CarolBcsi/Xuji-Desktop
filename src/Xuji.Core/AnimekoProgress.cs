@@ -78,7 +78,7 @@ public sealed partial class Store {
         var previous=AnimekoObservations(row,season,subject,now).SingleOrDefault(x=>x.Source==provider.Id);
         if(previous?.NextCheckAt>now)return previous with{Status=previous.Status+" · 最近记录"};
         if(RuntimePaths.TestDirectory!=null&&transport==null)throw new InvalidOperationException("隔离环境未提供目录。");
-        using var client=new CatalogClient(transport??new WatchHandler(this,Guard)){Timeout=Timeout.InfiniteTimeSpan};
+        using var client=new CatalogClient(transport??new WatchHandler(this,Guard,subscriptionHost:ReviewableSubscriptionHost(provider))){Timeout=Timeout.InfiniteTimeSpan};
         var result=await CheckAnimeko(row,subject,season,provider,Guard,client,ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if(result.Deferred)return result;
@@ -151,7 +151,7 @@ public sealed partial class Store {
                    ShelfShow(row.Id,season)!=row||Dispatch().Mode!=WorkMode.Prepare||Provider(p.Id)!=p)
                     throw new InvalidOperationException("追踪设置已变化，丢弃本次查询。");
             }
-            using var client=new CatalogClient(new WatchHandler(this,Guard,fixture?.Invoke())){Timeout=Timeout.InfiniteTimeSpan};
+            using var client=new CatalogClient(new WatchHandler(this,Guard,fixture?.Invoke(),subscriptionHost:ReviewableSubscriptionHost(p))){Timeout=Timeout.InfiniteTimeSpan};
             var result=await CheckAnimeko(row,subject,season,p,Guard,client,ct,linkPeer:true).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if(result.Deferred){skipped++;continue;}

@@ -43,6 +43,7 @@ public sealed partial class Store{
     void PreparePublicReviews(long now){
         Atomic(()=>{
             PrepareRiceCatalog(now);
+            PreparePriorSubscriptions(now);
             using var marker=Cmd("INSERT OR IGNORE INTO online_watch_review_turn VALUES(0,$0)",now);
             if(marker.ExecuteNonQuery()==1){
                 foreach(var row in WatchHostStatuses()){

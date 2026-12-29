@@ -160,6 +160,10 @@ static partial class Program {
             await (Task)typeof(CreatorWorkspace).GetMethod("TryAutoSubmit",Flags)!.Invoke(panel,[CancellationToken.None])!;
             await Task.WhenAll(shortStarted.Task,longStarted.Task).WaitAsync(TimeSpan.FromSeconds(8));
             typeof(CreatorWorkspace).GetMethod("BeginParallelReview",Flags)!.Invoke(panel,[permit,creator.Account,head]);
+            var parallelLabel=(string)typeof(CreatorWorkspace).GetProperty("concurrentStatus",Flags)!.GetValue(panel)!;
+            const string matching="正在匹配下一集的原片、回执与成片。";
+            Check(parallelLabel.Length>0&&parallelLabel.IndexOf(matching,StringComparison.Ordinal)==
+                parallelLabel.LastIndexOf(matching,StringComparison.Ordinal),"多个准备任务匹配中只显示一次相同状态");
             release.SetResult();
             var due=DateTime.UtcNow.AddSeconds(8);
             while(permit.OriginHold(501,DateTimeOffset.UtcNow)==null&&DateTime.UtcNow<due)await Task.Delay(15);

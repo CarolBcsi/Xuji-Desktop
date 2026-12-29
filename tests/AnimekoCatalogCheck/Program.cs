@@ -168,6 +168,78 @@ try{
     var oldControl=db.Control();
     db.Stop();
     Check(!db.SaveAnimekoObservation(owner,1,subject,oldControl,stale,result),"停止后丢弃原代次的晚到回应");
+    const string metaSite="AK-nyaa-land",metaHost="nyaa.land";
+    db.EnableSource(metaSite,true);
+    void History(string sql,params object[] args){
+        using var conn=new SqliteConnection("Data Source="+RuntimePaths.Database);
+        conn.Open();
+        using var q=conn.CreateCommand();
+        q.CommandText=sql;
+        for(int i=0;i<args.Length;i++)q.Parameters.AddWithValue("$"+i,args[i]);
+        q.ExecuteNonQuery();
+    }
+    db.StartDrill();
+    var since=DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeSeconds();
+    db.PauseCatalogResponse(metaHost,new(403,true,false,null));
+    History("""
+        UPDATE online_watch_hold SET since=$0 WHERE host=$1;
+        UPDATE online_watch_probe SET since=$0,due=$0+3601 WHERE host=$1;
+        INSERT OR REPLACE INTO online_watch_review_turn VALUES(0,$0+7200);
+        INSERT INTO events(at,kind,detail) VALUES($2,'ONLINE_WATCH_HOLD',$1||' · HTTP 403');
+        INSERT INTO animeko_observation VALUES($3,$4,1,$5,$6,'[]',0,$0+3600,'来源暂停');
+        """,since,metaHost,DateTimeOffset.FromUnixTimeSeconds(since).ToString("O"),metaSite,show,subject,title);
+    Task<SourceHoldReview?> Review(Handler h)=>db.ReviewDueCatalogAsync(true,db.Control(),default,h);
+    var metadataCheck=new Handler(req=>{
+        if(req.Method!=HttpMethod.Get||req.RequestUri?.IdnHost!=metaHost||req.RequestUri.AbsolutePath!="/"||
+           !req.RequestUri.Query.Contains("page=rss")||req.Headers.Authorization!=null||req.Headers.Contains("Cookie"))
+            throw new Exception("不应访问订阅以外的内容或使用身份");
+        return Response("<rss><channel><item><title>[组] 星港假期 - 05 [1080p]</title><enclosure url='https://example.invalid/no'/></item></channel></rss>","application/rss+xml");
+    });
+    Check(await Review(metadataCheck) is {Resumed:true,SourceId:metaSite}&&metadataCheck.Count==1&&
+        !db.OnlineWatchHolds().Contains(metaHost)&&!db.SourceDownloadAllowed(metaSite),"旧版仅查集来源凭匹配的暂停、作品观测和时间恢复，不跟随附件、不开放下载");
+    Check(await Review(busy)==null&&busy.Count==0,"已复核来源不能重复领取");
+    db.PauseCatalogResponse(metaHost,new(456,true,true,null));
+    Check(db.WatchHostStatuses().Single(x=>x.Host==metaHost).CatalogReview=="pending"&&
+        await Review(busy)==null,"新拒绝纳入查集时钟，冷却期不请求");
+    void AgeBy(int seconds)=>History("""
+        UPDATE online_watch_hold SET since=since-$0;
+        UPDATE online_watch_probe SET since=since-$0,due=due-$0;
+        UPDATE online_watch_public_review SET since=since-$0;
+        UPDATE online_watch_catalog_limit SET since=since-$0;
+        UPDATE online_watch_review_turn SET due=due-$0 WHERE id=1;
+        """,seconds);
+    AgeBy(3700);
+    var refused=new Handler(req=>{
+        var response=new HttpResponseMessage(HttpStatusCode.Forbidden){RequestMessage=req};
+        response.Headers.TryAddWithoutValidation("Retry-After","7200");
+        return response;
+    });
+    Check(await Review(refused) is {Resumed:false}&&refused.Count==1&&
+        db.WatchHostStatuses().Single(x=>x.Host==metaHost) is {CatalogFailures:1,CatalogReview:"pending"} later&&
+        later.ReviewAfter>DateTimeOffset.UtcNow.AddMinutes(119),"匿名复查拒绝，保留服务端更长等待");
+    AgeBy(7300);
+    var auth=new Handler(req=>{
+        var response=new HttpResponseMessage(HttpStatusCode.Forbidden){RequestMessage=req};
+        response.Headers.TryAddWithoutValidation("WWW-Authenticate","Basic realm=fixture");
+        return response;
+    });
+    Check(await Review(auth) is {Resumed:false}&&auth.Count==1,"需要登录时不继续申请");
+    AgeBy(86401);
+    Check(await Review(busy)==null&&busy.Count==0&&db.OnlineWatchHolds().Contains(metaHost),
+        "认证暂停不会被旧迁移重复开启");
+    db.PauseCatalogResponse("www.aniwatch.top",new(403,true,true,null));
+    AgeBy(3700);
+    var searchCheck=new Handler(req=>{
+        if(req.Method!=HttpMethod.Get||req.RequestUri?.IdnHost!="www.aniwatch.top"||
+           req.Headers.Contains("Cookie")||req.Headers.Authorization!=null)
+            throw new Exception("不应请求其他入口");
+        return Response(search);
+    });
+    Check(await Review(searchCheck) is {Resumed:true,SourceId:site}&&searchCheck.Count==1&&
+        !db.SourceDownloadAllowed(site)&&db.OnlineWatchHolds().Contains(metaHost),
+        "只查集的 JSON 目录用一次题名核对恢复，其他暂停不受影响");
+    db.Stop();
+    db.EnableSource(metaSite,false);
     db.EnableSource(site,false);
     Check(db.WatchCounts()[show].SourceLatest==null,"停用后立即移除进度贡献");
     db.EnableSource(site,true);

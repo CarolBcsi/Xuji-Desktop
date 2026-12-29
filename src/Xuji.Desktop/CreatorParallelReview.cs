@@ -44,7 +44,8 @@ public sealed partial class CreatorWorkspace {
     readonly List<RenderWork> preparations=[];
     readonly System.Collections.Concurrent.ConcurrentDictionary<int,SemaphoreSlim> renderOrigins=new();
     string concurrentEpisode=>string.Concat(preparations.Select(x=>x.Episode));
-    string concurrentStatus=>string.Join(" · ",preparations.Where(x=>!concurrentEncoding||x.Encoding).Select(x=>x.Status));
+    string concurrentStatus=>string.Join(" · ",preparations.Where(x=>!concurrentEncoding||x.Encoding)
+        .Select(x=>x.Status).Distinct(StringComparer.Ordinal));
     bool concurrentEncoding=>preparations.Any(x=>x.Encoding);
     bool ParallelReviewRunning=>concurrentRender!=null;
     bool refreshRenderPlan;

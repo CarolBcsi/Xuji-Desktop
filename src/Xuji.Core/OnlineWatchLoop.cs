@@ -163,10 +163,12 @@ public sealed partial class Store {
     }
     // Search and detail share the same transport policy as their interactive versions.
     // Gate each HTTP request, not just the first one for each show.
-    sealed class WatchHandler(Store store,Action guard,HttpMessageHandler? transport=null,bool catalogRequest=false):
+    sealed class WatchHandler(Store store,Action guard,HttpMessageHandler? transport=null,bool catalogRequest=false,
+        string? subscriptionHost=null):
         DelegatingHandler(transport??PublicCatalogTransport()){
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
             var host=request.RequestUri!.IdnHost;
+            bool catalogAccess=catalogRequest||host==subscriptionHost;
             string[] Holds()=>catalogRequest&&host==RiceCatalog?store.MetadataHolds():store.OnlineWatchHolds();
             if(WatchHostPaused(Holds(),host))throw new InvalidDataException("自动追踪待复核");
             if(InnerHandler is CatalogTransport catalog)catalog.Policy.Check(request.RequestUri);
@@ -186,15 +188,15 @@ public sealed partial class Store {
                 throw;
             }
             if((int)response.StatusCode is 401 or 403 or 407 or 412 or 429 or 451 or 456||
-               (catalogRequest||!response.IsSuccessStatusCode)&&response.Headers.NonValidated.Contains("Retry-After")){
-                var refusal=WatchCatalogBackoff.Measure(response,request.RequestUri!,catalogRequest);
+               (catalogAccess||!response.IsSuccessStatusCode)&&response.Headers.NonValidated.Contains("Retry-After")){
+                var refusal=WatchCatalogBackoff.Measure(response,request.RequestUri!,catalogAccess);
                 response.Dispose();
                 store.PauseCatalogResponse(host,refusal);
                 throw new InvalidDataException("站点拒绝，自动追踪待复核");
             }
             if((int)response.StatusCode is 502 or 503 or 504 or 522)
                 store.watchOutcome?.Interrupted(host,$"HTTP {(int)response.StatusCode}");
-            if(catalogRequest&&response.StatusCode==System.Net.HttpStatusCode.OK&&
+            if(catalogAccess&&response.StatusCode==System.Net.HttpStatusCode.OK&&
                WatchCatalogBackoff.Measure(response,request.RequestUri!,true) is {Catalog:true,Known:true} evidence)
                 request.Options.Set(CatalogChallenge,reason=>{
                     guard();

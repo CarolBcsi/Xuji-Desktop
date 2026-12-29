@@ -6,13 +6,13 @@ public sealed partial class Store {
     // The host and timestamp identify an existing hold. They are never used to
     // construct a request. Only the corresponding built-in catalog may be read.
     internal SourceProvider ReviewProvider(string host){
-        var matches=SourceProviders().Where(p=>p.SupportsDownload&&WatchCatalogHost(p)==host).ToArray();
+        var matches=CatalogOwners(host);
         if(matches.Length!=1)
             throw new InvalidOperationException("该主机没有唯一的内置目录。媒体线路和其他服务的暂停不能通过目录查询解除。");
         var provider=matches[0];
-        if(!provider.Enabled||!provider.DownloadAllowed||!WatchSupported(provider.Id))
+        if(!AllowedCatalogOwner(provider,host))
             throw new InvalidOperationException("该来源未开启、未授权下载或尚未适配，保留暂停。");
-        if(provider.Id!="AniCh"&&LookupAddress(provider,"")?.IdnHost!=host)
+        if(provider.Id!="AniCh"&&!provider.IsAnimekoRule&&LookupAddress(provider,"")?.IdnHost!=host)
             throw new InvalidOperationException("原始公开目录入口不符，保留暂停。");
         if(FeedPauses().Any(p=>p.Source==provider.Id||WatchHostPaused([p.Host],host)))
             throw new InvalidOperationException("该来源另有订阅暂停，保留目录暂停。");
@@ -25,7 +25,7 @@ public sealed partial class Store {
         using(var q=Cmd("SELECT show FROM source_page WHERE provider=$0 AND chosen<>''",provider.Id))
         using(var r=q.ExecuteReader())while(r.Read())bound.Add(r.GetString(0));
         var targets=new List<(ShowRow,BangumiEntry,int,string,SourceCandidate?)>();
-        foreach(var row in Shows().Where(s=>s.Tracking&&s.Download&&!IsOfflineSample(s)).OrderByDescending(s=>bound.Contains(s.Id))){
+        foreach(var row in Shows().Where(s=>s.Tracking&&(s.Download||provider.IsAnimekoRule)&&!IsOfflineSample(s)).OrderByDescending(s=>bound.Contains(s.Id))){
             if(BangumiFor(row.Id) is not int id||!entries.TryGetValue(id,out var entry))continue;
             var season=WatchSeason(row,entry);
             if(season<=0||!WatchAllowed(row,id,season))continue;
@@ -158,7 +158,7 @@ public sealed partial class Store {
             return true;
         });
         using var probe=new ReviewLookup(transport??new CatalogTransport(SourceNetwork.SingleCatalogRequest(),CatalogRequestPolicy.Shared),
-            catalogHost,Guard,automatic!=null&&sourceId!="AniCh");
+            catalogHost,Guard,provider.IsAnimekoRule||automatic!=null&&sourceId!="AniCh");
         try{
             AnimeSearchHit[] hits;
             var (names,year)=CandidateNames(target.Owner.Id,target.Season);
@@ -169,7 +169,9 @@ public sealed partial class Store {
                 hits=rows.Select(h=>new AnimeSearchHit(h.Title,"AniCh-"+h.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
             }else{
                 using var client=new HttpClient(probe,false){Timeout=Timeout.InfiniteTimeSpan};
-                if(sourceId=="FSDM"){
+                if(provider.IsAnimekoRule&&provider.Subscription is {} rule){
+                    hits=await ReadSubscriptionReview(client,rule,target.Keyword,names,target.Season,year,limit.Token).ConfigureAwait(false);
+                }else if(sourceId=="FSDM"){
                     var page=await ReadLookupAsync(client,LookupAddress(provider,"")!,false,limit.Token).ConfigureAwait(false);
                     // The valid seven-day schedule can omit an older target.
                     RejectLoginPage(page);

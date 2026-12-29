@@ -64,8 +64,8 @@ public sealed partial class Store {
     internal void PauseCatalogResponse(string host,WatchCatalogBackoff response){
         InitOnlineWatch();
         var now=DateTimeOffset.UtcNow;
-        var provider=response.Automatic||response.PublicReview?SourceProviders().Where(p=>p.SupportsDownload&&WatchCatalogHost(p)==host).Take(2).ToArray():[];
-        var eligible=provider is [{Enabled:true,DownloadAllowed:true} active]&&WatchSupported(active.Id)&&
+        var provider=response.Automatic||response.PublicReview?CatalogOwners(host):[];
+        var eligible=provider is [var active]&&AllowedCatalogOwner(active,host)&&
             (response.Automatic||active.Id!="AniCh")&&
             !FeedPauses().Any(p=>p.Source==active.Id||WatchHostPaused([p.Host],host));
         Atomic(()=>{

@@ -84,6 +84,10 @@ static partial class Program {
             Check(Report().Detail.Contains("打码审阅")&&Report().Detail.Contains("未解决前不重投")&&
                 Report().Detail.Contains("等待平台结果")&&!slot.AllowsNewUpload(uid,waiting,ordinary),
                 "涉色情、版权和正常审核分别说明下一步，不因展示原因释放其他作品");
+            var deleted=new UploadSeriesAudit(3,3,0,"",new Dictionary<int,string>{{2,"原稿已删，版权待处理"}});
+            Check(deleted.Waiting&&deleted.Detail.Contains("保留删除前的审核原因")&&
+                deleted.Detail.Contains("未解决前不重投")&&deleted.Detail.Contains("回执与核序"),
+                "明确已删且仍有版权限制时展示原因、处理入口和不重复提交的后果");
             var multiple=new UploadSeriesAudit(40,40,0,"",Enumerable.Range(1,40).ToDictionary(x=>x,_=>"待出片"));
             Check(multiple.Detail.Contains("待出片 1–40 集")&&!multiple.Detail.Contains("另有"),
                 "连续缺口合并区间，长篇不截掉第 24 集后的状态");
