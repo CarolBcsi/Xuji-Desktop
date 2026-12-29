@@ -25,7 +25,7 @@ public sealed partial class CreatorWorkspace {
     readonly TextBlock journalCounts=CreatorVisual.Text("",CreatorVisual.Accent,13,true);
     static bool NeedsReview(NativeReceiptView row)=>row.Online is "退回" or "锁定" or "仅自见" or "身份待核" or "状态待核" or "未确认受理" or "未提交，待复核"||
         row.Online.StartsWith("公开限流",StringComparison.Ordinal)||row.Online.StartsWith("已删除 ·",StringComparison.Ordinal)||
-        row.Online=="原稿受限待核"||row.Online!=RemovedRevisionLabel&&row.Stage is "入集待核" or "排序待核";
+        row.Online=="原稿受限待核"||IsMissingReviewProtection(row.Online)||row.Online!=RemovedRevisionLabel&&row.Stage is "入集待核" or "排序待核";
     static bool Processing(NativeReceiptView row)=>row.Online is "尚未提交" or "目录待同步" or "等待回查" or "缺失待回查" or "审核中" or "处理中" or "转码中" or RemovedRevisionLabel;
     UIElement BuildJournal(){
         journal.Name="CreatorReceipts";
@@ -63,8 +63,9 @@ public sealed partial class CreatorWorkspace {
         journalDetail.SetBinding(ToolTipProperty,new Binding(nameof(TextBlock.Text)){Source=journalDetail});
         CreatorVisual.HideEmpty(journalCounts,TextBlock.TextProperty);
         CreatorVisual.HideEmpty(journalDetail,TextBlock.TextProperty);
-        DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(journalDetail,Dock.Bottom);
-        var receipts=new DockPanel{Children={top,journalDetail,CreatorVisual.Table(journal,"暂无符合条件的回执")}};
+        var foot=new StackPanel{Children={journalDetail,BuildPartDetails()}};
+        DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(foot,Dock.Bottom);
+        var receipts=new DockPanel{Children={top,foot,CreatorVisual.Table(journal,"暂无符合条件的回执")}};
         var root=new Grid{Margin=new(10,6,10,9)};
         var auditRow=new RowDefinition{Height=GridLength.Auto};
         var receiptRow=new RowDefinition();
@@ -87,22 +88,6 @@ public sealed partial class CreatorWorkspace {
             void Show(DataGridColumn col,double minimum)=>col.Visibility=width>=minimum?Visibility.Visible:Visibility.Collapsed;
             journalFilter.Width=small?116:132;
             journalQuery.MinWidth=width<520?60:130;
-            journal.Columns[0].MinWidth=135;
-            journal.Columns[0].Width=new DataGridLength(1.4,DataGridLengthUnitType.Star);
-            journal.Columns[1].Width=width<555?112:small?150:165;
-            journal.Columns[2].Width=width<555?117:small?140:145;
-            journal.Columns[3].Width=50;
-            journal.Columns[4].MinWidth=115;
-            journal.Columns[4].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-            journal.Columns[8].Width=178;
-            Show(journal.Columns[4],755);
-            Show(journal.Columns[5],875);
-            Visibility Any(int threshold,Func<NativeReceiptView,bool> present)=>width>=threshold&&
-                journal.ItemsSource is NativeReceiptView[] visible&&visible.Any(present)?Visibility.Visible:Visibility.Collapsed;
-            journal.Columns[6].Visibility=Any(1390,r=>r.Aid>0);
-            journal.Columns[6].Width=144;
-            journal.Columns[7].Visibility=Any(1220,r=>CreatorTableLayout.Meaningful(r.Bvid));
-            journal.Columns[8].Visibility=Any(1110,r=>CreatorTableLayout.Meaningful(r.Message));
             membershipAuditGrid.Columns[0].MinWidth=small?140:225;
             membershipAuditGrid.Columns[0].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
             membershipAuditGrid.Columns[2].Width=small?148:Math.Clamp(width*.21,177,325);
@@ -114,9 +99,13 @@ public sealed partial class CreatorWorkspace {
         audit.Expanded+=(_,_)=>FitAudit();
         audit.Collapsed+=(_,_)=>FitAudit();
         root.SizeChanged+=(_,e)=>{FitColumns(e.NewSize.Width);FitAudit();};
-        ((System.Collections.Specialized.INotifyCollectionChanged)journal.Items).CollectionChanged+=(_,_)=>{
-            if(root.ActualWidth>0)FitColumns(root.ActualWidth);
-        };
+        // Size after optional columns have settled. WPF can otherwise leave
+        // star columns clipped after resizing a visible journal from wide to compact.
+        CreatorTableLayout.Fit<NativeReceiptView>(journal,
+            [(-7,0),(164,0),(139,0),(59,0),(-5,755),(150,875),(144,1390),(140,1220),(178,1110)],
+            (i,row)=>i switch{
+                6=>row.Aid>0,7=>CreatorTableLayout.Meaningful(row.Bvid),8=>CreatorTableLayout.Meaningful(row.Message),_=>true
+            });
         journalQuery.TextChanged+=(_,_)=>FilterJournal();
         journalFilter.SelectionChanged+=(_,_)=>{
             if(journalFilter.SelectedIndex is 5 or 6)onlyLocalReceipts=false;
@@ -159,7 +148,10 @@ public sealed partial class CreatorWorkspace {
             views.Add(local.View(new NativePost(uid,rows.GetInt64(0),rows.GetInt32(1),rows.GetString(2),rows.GetString(3),
                 rows.GetInt64(4),rows.GetString(5),rows.GetString(6),DateTimeOffset.Parse(rows.GetString(7)))));
         }
-        return views.ToArray();
+        rows.Close();
+        var result=views.ToArray();
+        Store.TagPartReceipts(db,uid,result,ct);
+        return result;
     }
     async Task ShowLocalJournalAsync(NativeCreator active,NativeIdentity owner,CancellationToken ct){
         if(closed||ct.IsCancellationRequested||owner.Uid<=0||!ReferenceEquals(active,client)||!ReferenceEquals(active.Account,owner))return;
@@ -202,6 +194,7 @@ public sealed partial class CreatorWorkspace {
     void ClearJournal(){
         journalUpdating=true;
         try{
+            ForgetParts();
             journalGeneration++;journalLoading=false;journalOwner=null;
             receiptRows=[];journalUid=0;receiptCount=0;journal.ItemsSource=null;
             journalStatus.Text="登录后显示当前账号的本机投稿回执与平台回查结果。";
@@ -256,8 +249,12 @@ public sealed partial class CreatorWorkspace {
         journalLocate.IsEnabled=row!=null&&CanLocate(row);
         CreatorVisual.SetAction(journalLocate,journalLocate.IsEnabled);
         journalDetail.Foreground=row!=null&&NeedsReview(row)?CreatorVisual.Danger:CreatorVisual.Muted;
-        journalDetail.Text=row==null?"":$"{CreatorLabels.ReceiptNext(row)} · {row.Collection} · 第 {row.Episode} 话\n"+
+        string partsHint=journalFilter.SelectedIndex!=receiptIndices["parts"]?"":receiptRows.Take(receiptCount)
+            .Any(x=>x.LocalReceipt!=null&&x.HasPartManifest==null)?"部分分 P 清单暂不可读，可在全部回执中按标题查找。":
+            journal.Items.Count==0?"当前范围内没有匹配的本机分 P 清单。":"选一条回执，再展开下方「分 P 明细」查看每个 P 的合并记录。";
+        journalDetail.Text=row==null?partsHint:$"{CreatorLabels.ReceiptNext(row)} · {row.Collection} · 第 {row.Episode} 话\n"+
             "本机进度 · "+row.Stage+" · "+(row.Message.Length>0?row.Message+" · ":"")+row.Title+$" · {row.Updated:MM-dd HH:mm}"+
             (row.Aid>0?$" · av{row.Aid} · {row.Bvid}":"");
+        ReadSelectedParts();
     }
 }

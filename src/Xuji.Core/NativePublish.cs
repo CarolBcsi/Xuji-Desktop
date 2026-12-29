@@ -5,7 +5,13 @@ namespace Xuji.Core;
 
 public sealed record NativePost(long Uid,long Collection,int Episode,string Title,string Sha256,long Aid,string Bvid,
     string Stage,DateTimeOffset Updated);
-public sealed record NativeProgress(string Step,long Bytes=0,long Total=0);
+public sealed record NativeProgress(string Step,long Bytes=0,long Total=0){
+    // The progress bar includes earlier, verified parts. Speed and activity
+    // indicators must count only bytes confirmed in this transfer.
+    public long ReusedBytes {get;init;}
+    internal bool Submitting {get;init;}
+    public long NewBytes=>Bytes>0?Bytes-Math.Clamp(ReusedBytes,0,Bytes):0;
+}
 // Only the publishing code before the durable "提交待核" boundary can issue this
 // signal. The workspace must obtain a new account snapshot before a new attempt.
 internal sealed class PreSubmitInterruption(long uid,long collection,int subject,int episode,string digest,
@@ -125,9 +131,8 @@ public sealed partial class Store {
           post.Sha256,post.Stage,post.Aid,post.Updated.ToString("O"));
         if(c.ExecuteNonQuery()!=1)throw new InvalidDataException("任务版本已变化，请刷新回执。");
         EndTransferOwner(post);
-        if(post.Stage=="传输中"&&next=="未提交，待复核"&&MigrationTable("native_part_checkpoint"))
-            Exec("UPDATE native_part_checkpoint SET slot=$4 WHERE uid=$0 AND season=$1 AND ep=$2 AND origin=$3 AND slot='held'",
-                post.Uid,post.Collection,post.Episode,post.Updated.ToString("O"),"pending:"+saved.Updated.ToString("O"));
+        if(post.Stage=="传输中"&&next=="未提交，待复核")
+            InterruptPartJournal(post,saved.Updated.ToString("O"));
         if(next=="已受理"&&saved.Aid>0){
             ReviewTables();
             if(NativeReviews(saved.Uid).Any(x=>x.Aid==saved.Aid||x.Bvid==saved.Bvid))throw new InvalidDataException("平台回执重复，待复核。");
@@ -687,7 +692,7 @@ public sealed partial class NativeCreator {
             Guard();
             if(item.ContinuousReview is {} run&&(!run.Grant.OwnsClaim(item)||!run.Grant.SameScope(db,uid,DateTimeOffset.UtcNow)))
                 throw new InvalidDataException("自动投稿授权已变化，未提交。");
-            progress.Report(new("分片合并完成，正在提交"));
+            progress.Report(new("分片合并完成，正在提交"){Submitting=true});
             // Recheck under the write lock so a concurrent hold committed
             // before this claim crosses the POST boundary cannot be missed.
             receipt=db.AdvancePost(receipt,"提交待核",beforeAdvance:Guard);

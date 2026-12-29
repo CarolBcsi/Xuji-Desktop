@@ -85,6 +85,14 @@ public sealed partial class NativeCreator {
 public sealed record NativeReceiptView(string Title,string Stage,string Online,string Collection,int Episode,long Aid,string Bvid,DateTimeOffset Updated,string Message){
     // Set only for an exact pre-submit refusal. A timestamp here is not a retry grant.
     internal DateTimeOffset? PreuploadReviewAt {get;init;}
+    // Retain the immutable identity for an on-demand, local-only part read.
+    // Trial rows have no local receipt. Never expose the media digest on the wire.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal NativePost? LocalReceipt{get;init;}
+    // Exact local manifest presence is a filter hint only. It says nothing
+    // about merge, acceptance, review or whether a transfer can be resumed.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool? HasPartManifest{get;init;}
     // NativePublish persists 提交待核 before sending the add request. A complete local
     // claim in an earlier stage is not an ambiguous reply or evidence of a live transfer.
     // Read-only trial imports omit the media digest. Keep those conservative.
@@ -104,6 +112,8 @@ public sealed record NativeReceiptView(string Title,string Stage,string Online,s
             0=>"已公开 · 待核入集",-2=>"退回",-4=>"锁定",-50=>"仅自见",-30 or -1=>"审核中",-60=>"转码中",-6=>"处理中",_=>"状态待核"
         };
         return new(saved.Title,saved.Stage,state,season?.Title??"待核对",saved.Episode,saved.Aid,saved.Bvid,
-            saved.Updated.ToLocalTime(),entry?.Reason??"");
+            saved.Updated.ToLocalTime(),entry?.Reason??""){
+            LocalReceipt=saved.Uid>0&&saved.Sha256 is {Length:64}&&saved.Sha256.All(char.IsAsciiHexDigit)?saved:null
+        };
     }
 }

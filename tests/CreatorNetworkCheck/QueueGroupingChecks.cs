@@ -188,12 +188,30 @@ static partial class Program
         Check(ObservePost(ordered,current with{Seasons=vanished.Seasons}).State==CreatorQueueWorkflowStates.Membership&&
             ObservePost(ordered,current).State==CreatorQueueWorkflowStates.Completed,
             "稿件还在但已不在目标合集与重新入集能够区分");
+        var waitingForCollection=ObservePost(ordered with{Stage="已受理"},current with{Seasons=vanished.Seasons});
+        var linked=ObservePost(ordered with{Stage="已受理"},current);
+        Check(waitingForCollection.State==CreatorQueueWorkflowStates.Membership&&waitingForCollection.Stage=="入集待核"&&
+            waitingForCollection.BlockingReason.Contains("公开")&&!waitingForCollection.BlockingReason.Contains("等待审核")&&
+            waitingForCollection.ControlKey==null&&waitingForCollection.ExecutionSequence==null,
+            "已受理后确认公开但不在目标合集，转到入集核对");
+        Check(linked.State==CreatorQueueWorkflowStates.Membership&&linked.Stage=="排序待核"&&
+            linked.BlockingReason.Contains("入集")&&!linked.Enabled&&linked.ControlKey==null,
+            "已受理且平台已入集时等待核序，不能把成员身份当成排序完成");
+        var wrong=ObservePost(ordered with{Stage="已受理"},current with{
+            Seasons=[..vanished.Seasons,season with{Id=999,Title="另一部作品"}]});
+        Check(wrong.State==CreatorQueueWorkflowStates.Blocked&&wrong.Stage=="合集归属待核"&&
+            wrong.ControlKey==null&&!wrong.Enabled,"已公开但在其他合集时不直接建议加入本合集");
+        Check(ObservePost(ordered with{Stage="已受理"},current with{Seasons=[]}).Stage=="目标合集待核"&&
+            ObservePost(ordered,current with{Seasons=[season with{State=-4}]}).Stage=="目标合集待核",
+            "目标合集已不存在或被锁定时不再算已核序");
         foreach(var (code,expected) in new[]{(-50,"仅自见"),(-6,"处理中"),(-60,"转码中"),(-33,"状态待核"),(-30,"审核中"),(-4,"稿件锁定")}){
             var changed=ObservePost(ordered,current with{Videos=[exact with{State=code}]});
             Check(changed.Stage==expected&&changed.State!=CreatorQueueWorkflowStates.Completed&&changed.ControlKey==null,
                 "已核序后状态变化优先采用当前观察 "+expected);
         }
         panel.EndSession();
+        QueuePredecessorChecks();
+        QueueHistoricalChecks();
     }
 
     static CreatorQueueWorkflowItem Item(

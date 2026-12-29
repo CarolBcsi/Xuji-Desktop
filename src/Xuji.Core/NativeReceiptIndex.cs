@@ -43,6 +43,7 @@ internal sealed class NativeReceiptIndex {
         bvids.GetValueOrDefault(v.Bvid)==aid?v:null;
     internal bool Verified(long id)=>id>0&&Collection(id)!=null&&!uncertain.Contains(id);
     internal bool IsMember(NativePost post)=>Verified(post.Collection)&&membership.GetValueOrDefault(post.Aid)==post.Collection;
+    internal bool InAnotherCollection(NativePost post)=>membership.TryGetValue(post.Aid,out var group)&&group!=post.Collection;
     // Absence in a list is not a deletion receipt. Only use this predicate to
     // decide whether existing independent evidence of removal can be displayed.
     internal bool NoTrace(NativePost post)=>post.Aid>0&&post.Bvid.Length>0&&

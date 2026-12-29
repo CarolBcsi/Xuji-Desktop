@@ -78,12 +78,16 @@ public sealed partial class AutoQueuePanel {
     // A refresh disables every action on the old directory, but an existing
     // transfer may still be reading its file. Keep just that observation.
     CreatorQueueWorkflowSnapshot DuringRefresh(CreatorQueueWorkflowSnapshot snapshot){
-        if(snapshot.AccountUid!=uid||edits.Count==0){
+        if(snapshot.AccountUid!=uid||edits.Count==0&&primaryObservation==null&&seriesObservation==null){
             ShowEditRows(null);
             return snapshot;
         }
         var changed=new Dictionary<(string,int),CreatorQueueWorkflowItem>();
         var items=snapshot.Items.ToArray();
+        for(int i=0;i<items.Length;i++){
+            if(ProjectTransfer(items[i]) is {} transfer)
+                items[i]=changed[(transfer.Collection,transfer.Episode)]=transfer;
+        }
         foreach(var work in edits.Values){
             var row=work.Row;
             if(EditObservation(row) is not {Active:true} edit)continue;
@@ -95,6 +99,7 @@ public sealed partial class AutoQueuePanel {
         ShowEditRows(changed.Count>0?changed:null);
         return changed.Count==0?snapshot:snapshot with{
             Items=items,Groups=BuildWorkflowGroups(items),HeldCount=items.Count(x=>x.State==CreatorQueueWorkflowStates.Blocked),
+            ExecutableCount=items.Count(x=>x.ExecutionSequence!=null),RemovedCount=items.Count(x=>x.RemovedSequence!=null),
             NeedsReviewCount=items.Count(NeedsWorkflowReview)
         };
     }
@@ -108,6 +113,25 @@ public sealed partial class AutoQueuePanel {
             if(!rows.TryGetValue(key,out var existing))continue;
             rows[key]=(changed??=[])[key]=ProjectEdit(existing,review,edit);
         }
+        // The visible upload order remains pinned during a claim. In the
+        // plan and the monitor, only unclaimed work gets an executable number.
+        // Keep this overlay reversible when the local task or claim ends.
+        foreach(var original in visiblePlanRows){
+            var key=(original.Collection,original.Episode);
+            if(!rows.TryGetValue(key,out var result))continue;
+            if(changed?.ContainsKey(key)!=true&&ProjectTransfer(result) is {} transfer)
+                rows[key]=result=transfer;
+            if(result.Active&&(result.ExecutionSequence!=null||result.RemovedSequence!=null)){
+                if(result.State is CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Parked)
+                    result=result with{State=CreatorQueueWorkflowStates.Preparing,Stage="核对投稿资料",
+                        BlockingReason="已领取，等待传输状态。"};
+                rows[key]=result=result with{ExecutionSequence=null,RemovedSequence=null,ControlKey=null,Enabled=false};
+            }
+            if(result.Active||original.Active!=result.Active||original.Sequence!=result.ExecutionSequence||
+                original.RemovedSequence!=result.RemovedSequence||original.HasReceipt!=result.HasReceipt||
+                result.HasReceipt&&(original.Stage!=result.Stage||original.Title!=result.Title||original.Reason!=result.BlockingReason))
+                (changed??=[])[key]=result;
+        }
         ShowEditRows(changed);
     }
     void ShowEditRows(Dictionary<(string,int),CreatorQueueWorkflowItem>? changed){
@@ -117,9 +141,12 @@ public sealed partial class AutoQueuePanel {
             return;
         }
         var display=visiblePlanRows.Select(row=>changed.TryGetValue((row.Collection,row.Episode),out var result)?
-            row with{State=result.State,Stage=result.Stage,Reason=result.BlockingReason,Source=result.SourceFileName,
-                File=result.OutputFileName,Sequence=null,RemovedSequence=null,Review=false,Active=result.Active,
-                Enabled=false,HasReceipt=true,Render=result.RenderState,Upload=result.UploadState}:row).ToArray();
+            row with{Projected=true,State=result.State,Stage=result.Stage,Title=result.Title,
+                Reason=result.State==CreatorQueueWorkflowStates.Completed&&result.BlockingReason.Length==0
+                    ?PostProgress(result.Stage):result.BlockingReason,Source=result.SourceFileName,
+                File=result.OutputFileName,Sequence=result.ExecutionSequence,RemovedSequence=result.RemovedSequence,
+                Review=result.Review,Active=result.Active,Enabled=result.Enabled,HasReceipt=result.HasReceipt,
+                Render=result.RenderState,Upload=result.UploadState}:row).ToArray();
         if(!projectedPlan.SequenceEqual(display))SetPlanView(display);
         editRowsShown=true;
     }

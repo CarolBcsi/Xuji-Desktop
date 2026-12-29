@@ -26,7 +26,7 @@ static partial class Program {
                     break;
                 case "/x/web-interface/view":
                     int aid=int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["aid"]!);
-                    Assert(aid==Accepted[^1]&&State==0,"public view");
+                    Assert((aid==Accepted[^1]||Accepted.Contains(aid)&&Episodes.Contains(aid))&&State==0,"public view");
                     data=new{aid,bvid=Code(aid),title=Label(aid),owner=new{mid=99},cid=500+aid,pages=new[]{new{cid=500+aid}}};
                     break;
                 case "/x2/creative/web/season":

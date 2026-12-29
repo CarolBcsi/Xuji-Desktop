@@ -2,10 +2,12 @@ namespace Xuji.Core;
 
 public sealed partial class Store {
     sealed record WatchGroup(List<SourceRoute> Routes,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,
-        bool Accelerated=false);
+        bool Accelerated=false){
+        internal bool Manual {get;init;}
+    }
 
-    IEnumerable<(ShowRow Owner,int Gap,bool Accelerated,bool RepairTier)> RotateWatchOwners(ShowRow[] owners,HashSet<string> repairShows,
-        Dictionary<string,int> gaps){
+    IEnumerable<(ShowRow Owner,int Gap,bool Accelerated,bool RepairTier,bool Manual)> RotateWatchOwners(ShowRow[] owners,
+        HashSet<string> repairShows,Dictionary<string,int> gaps,WatchDownloadPriority? priority){
         // Preserve Shows() order for the first pass. A show with a large
         // backlog gets one fresh turn before its peers, even across restarts.
         foreach(bool repair in new[]{true,false}){
@@ -16,23 +18,27 @@ public sealed partial class Store {
             using var query=Cmd("SELECT last_show FROM watch_download_cursor WHERE repair=$0",repair?1:0);
             var last=query.ExecuteScalar() as string;
             int start=Array.FindIndex(tier,x=>x.Id==last)+1;
-            bool fast=gaps.Count>0&&GapTurnAvailable(repair?1:0);
+            bool fast=(gaps.Count>0||!repair&&priority!=null)&&GapTurnAvailable(repair?1:0);
             if(fast){
+                // Share the ordinary acceleration allowance, including when
+                // the selected show already occupies the head of the queue.
+                if(!repair&&priority!=null&&tier.FirstOrDefault(x=>x.Id==priority.Show) is {} selected)
+                    yield return (selected,priority.Episode,true,false,true);
                 for(int i=0;i<tier.Length;i++){
                     var owner=tier[(i+start)%tier.Length];
-                    if(gaps.TryGetValue(owner.Id,out int episode))yield return (owner,episode,i>0,repair);
+                    if(gaps.TryGetValue(owner.Id,out int episode))yield return (owner,episode,i>0,repair,false);
                 }
             }
             // A rejected gap cannot promote an unrelated episode. The owner
             // keeps its ordinary place for the rest of its eligible backlog.
-            for(int i=0;i<tier.Length;i++)yield return (tier[(i+start)%tier.Length],0,false,repair);
+            for(int i=0;i<tier.Length;i++)yield return (tier[(i+start)%tier.Length],0,false,repair,false);
         }
     }
 
     // Called under the existing auto-feed file lease. A slow probe can take
     // longer than the retry window. Alternate new episodes with the oldest
     // eligible retry across ticks, including after a process restart.
-    async Task<WatchGroup?> NextWatchGroup(Action<string> waiting,CancellationToken ct){
+    async Task<WatchGroup?> NextWatchGroup(Action<string> waiting,CancellationToken ct,bool tryPriority=true){
         Exec("""
             CREATE TABLE IF NOT EXISTS watch_download_turn(
                 id INTEGER PRIMARY KEY CHECK(id=1),prefer_retry INTEGER NOT NULL);
@@ -54,6 +60,14 @@ public sealed partial class Store {
         using(var query=Cmd("SELECT prefer_retry FROM watch_download_turn WHERE id=1"))
             preferRetry=retries.Count>0&&query.ExecuteScalar() is 1L;
         long oldest=retries.Count>0?retries.Values.Min():long.MaxValue;
+        var priority=GetWatchPriority();
+        if(priority!=null&&WatchPriorityBlock(priority.Show,priority.Subject,priority.Season,priority.Episode,out _)!=""){
+            ForgetWatchPriority(priority);
+            priority=null;
+        }
+        var fast=tryPriority?priority:null;
+        if(fast!=null&&(clock.Contains((fast.Show,fast.Season,fast.Episode))||retries.ContainsKey((fast.Show,fast.Season,fast.Episode))))
+            fast=null;
         WatchGroup? fresh=null,retry=null;
         long best=long.MaxValue;
         bool Complete()=>preferRetry?retry!=null&&best==oldest:fresh!=null;
@@ -61,8 +75,8 @@ public sealed partial class Store {
             retries.TryGetValue((show,season,episode),out var deadline)&&deadline<best;
         // Only WatchPlan can nominate routes. Keep all matching sources in
         // their original order for duration, subtitle and fallback checks.
-        await foreach(var (route,missing,repairTier,original,accelerated) in WatchPlan(waiting,now,clock,
-            retries.Keys,Complete,Needed,ct).ConfigureAwait(false)){
+        await foreach(var (route,missing,repairTier,original,accelerated,manual) in WatchPlan(waiting,now,clock,
+            retries.Keys,Complete,Needed,fast,ct).ConfigureAwait(false)){
             var key=(route.Show,route.Season,route.Episode);
             bool tried=retries.TryGetValue(key,out long due);
             var group=tried?retry:fresh;
@@ -74,7 +88,7 @@ public sealed partial class Store {
                 }
             }
             if(preferRetry?best==oldest:fresh!=null)break;
-            if(!tried)fresh??=new([route],missing,repairTier,original,accelerated);
+            if(!tried)fresh??=new([route],missing,repairTier,original,accelerated){Manual=manual};
             else if(due<best){
                 best=due;
                 retry=new([route],missing,repairTier,original);
@@ -84,7 +98,12 @@ public sealed partial class Store {
         if(chosen==null)return null;
         ct.ThrowIfCancellationRequested();
         var head=chosen.Routes[0];
-        Atomic(()=>{
+        var claimed=Atomic(()=>{
+            // A click can be cancelled or replaced while WatchPlan is scanning
+            // files. Validate the exact winner before reserving any cooldown.
+            if(chosen.Manual&&(priority==null||!ClaimWatchPriority(priority,chosen)))return false;
+            if(!chosen.Manual&&priority!=null&&priority.Matches(head.Show,BangumiFor(head.Show)??0,head.Season,head.Episode))
+                ForgetWatchPriority(priority);
             Exec("INSERT OR REPLACE INTO watch_retry VALUES($0,$1,$2,$3)",
                 head.Show,head.Season,head.Episode,DateTimeOffset.UtcNow.AddMinutes(10).UtcTicks);
             // A first attempt which itself ran past ten minutes must not
@@ -97,6 +116,8 @@ public sealed partial class Store {
             }
             return true;
         });
-        return chosen;
+        // Re-plan at most once if a concurrent change cancelled this request.
+        // Do not delay normal work or consume the replacement's fast turn.
+        return claimed?chosen:await NextWatchGroup(waiting,ct,false).ConfigureAwait(false);
     }
 }

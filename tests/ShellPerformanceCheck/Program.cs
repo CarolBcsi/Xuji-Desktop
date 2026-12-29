@@ -36,14 +36,15 @@ partial class Program {
     }
     [STAThread]
     static void Main(string[] args){
-        if(args is ["--receipts"]){ReceiptIndexCheck();return;}
         bool measureOnly=args is ["--measure-only"];
         var folder=Directory.CreateTempSubdirectory("xuji-window-check-");
         RuntimePaths.TestDirectory=folder.FullName;
         try{
+            if(!measureOnly){TransferDisplayCheck();ArchiveCaptionCheck();}
+            if(args is ["--receipts"]){ReceiptIndexCheck();return;}
             if(args is ["--progress"]){ProgressReadCheck();return;}
             if(!measureOnly)ProgressReadCheck();
-            Run(measureOnly);
+            Run(measureOnly,args is ["--cover-profile"]);
         }
         catch(Exception ex){
             Console.Error.WriteLine(ex);
@@ -54,8 +55,8 @@ partial class Program {
             folder.Delete(true);
         }
     }
-    static void Run(bool measureOnly){
-        if(!measureOnly){HomeSummaryCheck();ReceiptIndexCheck();}
+    static void Run(bool measureOnly,bool coversOnly){
+        if(!measureOnly&&!coversOnly){HomeSummaryCheck();ReceiptIndexCheck();}
         var app=new IsolatedApp{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Xuji.Desktop;component/WorkspaceTheme.xaml",UriKind.Relative)});
@@ -63,6 +64,7 @@ partial class Program {
         typeof(App).GetProperty("LocalStart",access)!.SetValue(app,true);
         Check(app.LocalStart&&!CreatorProfile.Exists,"隔离启动，禁用真实账号及队列恢复");
         using var store=new Store(RuntimePaths.Database);
+        if(coversOnly){CoverReadProfile(store);return;}
         using var writer=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=RuntimePaths.Database,Pooling=false}.ToString());
         writer.Open();
         Sql(writer,"""
@@ -138,9 +140,12 @@ partial class Program {
             ReceiptStartupCheck();
             JournalActionCheck(store);
             ParallelCoverCheck(store);
+            ManualCoverCheck(w);
+            CollectionCoverCheck(store);
             LifetimeCheck(w,store);
             WatchProgressCheck(w,store);
             SourceDecisionCheck(store,writer);
+            PriorityButtonCheck(w,store);
             WorkspaceJourneyCheck(w,store,writer);
             w.WindowState=WindowState.Minimized;
             var minimized=Measure("minimized-10",()=>Repeat(10,tick));

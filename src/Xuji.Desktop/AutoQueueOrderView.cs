@@ -11,6 +11,40 @@ public sealed partial class AutoQueuePanel {
         planTab=new(){Name="ShowFullPlan"};
     readonly StackPanel orderPane=new(),parkedPane=new(),planPane=new();
     readonly TextBlock rowInfo=Note("OrderRowDetails");
+    readonly Button setPostingTarget=new(){Name="SelectPostingTarget",Content="切换到这一集",
+        Visibility=Visibility.Collapsed,Padding=new Thickness(9,5,9,5),Margin=new Thickness(0,2,0,5),
+        HorizontalAlignment=HorizontalAlignment.Left,
+        ToolTip="只更换本次投稿目标。重新核对账号、稿件与文件后，仍需另行确认投稿。"};
+    CreatorQueueItem? ViewedChoice(){
+        if(planPane.Visibility==Visibility.Visible)
+            return planRows.SelectedItem is PlanRow {Sequence:>0,Active:false,ScheduleOnly:false,ReceiptOnly:false} row?row.Item:null;
+        return orderPane.Visibility==Visibility.Visible?(uploadRows.SelectedItem as QueueRow)?.Item:null;
+    }
+    bool CanChooseViewed(CreatorQueueItem item)=>
+        !closed&&!ConfigurationLocked&&!RankingFailed&&ranking==null&&!queueEditBusy&&Scope==null&&
+        !bindingChoices&&IsEnabled&&choices.Visibility==Visibility.Visible&&chooseEpisode.IsEnabled&&
+        item!=Current&&!seriesQueue.Waiting(item)&&!IsCurrentTask(item)&&
+        !item.HasReceipt&&!item.Review&&item.Enabled&&uid>0&&directory!=null&&
+        NativeRepairPlan.CurrentTimestamp(directory.Captured,DateTimeOffset.UtcNow)&&
+        Volatile.Read(ref workflowSnapshot) is {Available:true,AccountSynchronized:true,IsRanking:false,RankingFailed:false} snapshot&&
+        snapshot.AccountUid==uid&&snapshot.DirectoryCapturedAt==directory.Captured&&
+        visibleQueueRows.Any(x=>x.Item==item)&&chooseEpisode.Items.Contains(item);
+    void UpdateViewedChoice(){
+        var show=ViewedChoice() is {} item&&CanChooseViewed(item);
+        setPostingTarget.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+        setPostingTarget.IsEnabled=show;
+    }
+    void SelectViewedChoice(){
+        // Use the normal manual picker. It rechecks the identity, digest and
+        // permissions, and refuses to substitute a different episode.
+        if(ViewedChoice() is not {} item||!CanChooseViewed(item)||QueueEditBlock().Length!=0){
+            UpdateViewedChoice();return;
+        }
+        chooseEpisode.SelectedItem=item;
+    }
+    string ViewingLabel(CreatorQueueItem item,string collection)=>
+        (Current!=null&&item==Current&&Scope==null&&!RankingFailed?"本次投稿目标":"正在查看")+
+        (string.IsNullOrWhiteSpace(collection)?"":"  ·  合集 "+collection);
     readonly Button restoreAutomatic=new(){Name="RestoreAutomaticUploadOrder",Content="恢复自动排序",
         Padding=new(9,4,9,4),Margin=new(5,0,0,0),IsEnabled=false,
         ToolTip="清除当前账号的手动顺序，按当前方案排列。已移出、在传和待核项目保持不变。"};
@@ -114,14 +148,15 @@ public sealed partial class AutoQueuePanel {
                 r.Title.Contains(query,StringComparison.CurrentCultureIgnoreCase)||r.Collection==query||
                 r.Episode.ToString()==query||r.DisplayState.Contains(query,StringComparison.CurrentCultureIgnoreCase)||
                 r.Reason.Contains(query,StringComparison.CurrentCultureIgnoreCase)))return false;
-            bool done=r.State==CreatorQueueWorkflowStates.Completed;
+            var status=PlanStatus(r).State;
+            bool done=status==CreatorQueueWorkflowStates.Completed;
             return planScope.SelectedIndex switch{
                 1=>!done,
-                2=>r.State==CreatorQueueWorkflowStates.WaitingDownload||r.DisplayState is "等待原片" or "待补查来源" or "补档待下载" or "下载待复查" or "来源暂停",
-                3=>r.State is CreatorQueueWorkflowStates.Rendering or CreatorQueueWorkflowStates.WaitingRender||r.DisplayState is "待出片" or "出片中",
-                4=>r.State is CreatorQueueWorkflowStates.AwaitingReceipt or CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Transmitting or CreatorQueueWorkflowStates.Editing||r.Sequence!=null||r.DisplayState=="已有回执",
-                5=>r.State==CreatorQueueWorkflowStates.Membership||r.Stage is "已公开待入集" or "合集待核",
-                6=>!done&&(r.State==CreatorQueueWorkflowStates.Blocked||r.Review||r.DisplayState.Contains("停投")),
+                2=>status is CreatorQueueWorkflowStates.WaitingDownload or CreatorQueueWorkflowStates.Downloading||r.DisplayState is "等待原片" or "待补查来源" or "补档待下载" or "下载待复查" or "来源暂停",
+                3=>status is CreatorQueueWorkflowStates.Rendering or CreatorQueueWorkflowStates.WaitingRender||r.DisplayState is "待出片" or "出片中",
+                4=>status is CreatorQueueWorkflowStates.AwaitingReceipt or CreatorQueueWorkflowStates.Ready or CreatorQueueWorkflowStates.Preparing or CreatorQueueWorkflowStates.Transmitting or CreatorQueueWorkflowStates.Editing||r.Sequence!=null||r.DisplayState=="已有回执",
+                5=>status==CreatorQueueWorkflowStates.Membership||r.Stage is "已公开待入集" or "合集待核",
+                6=>!done&&(status==CreatorQueueWorkflowStates.Blocked||r.Review||r.DisplayState.Contains("停投")),
                 7=>done,
                 _=>true
             };
@@ -143,7 +178,7 @@ public sealed partial class AutoQueuePanel {
         CreatorQueueWorkflowStates.WaitingDownload=>"待下载", CreatorQueueWorkflowStates.Downloading=>"下载中",
         CreatorQueueWorkflowStates.WaitingRender=>"待出片", CreatorQueueWorkflowStates.Rendering=>"出片中",
         CreatorQueueWorkflowStates.Ready=>"可上传", CreatorQueueWorkflowStates.Transmitting=>"传输中",
-        CreatorQueueWorkflowStates.Editing=>"编辑中",
+        CreatorQueueWorkflowStates.Editing=>"编辑中",CreatorQueueWorkflowStates.Preparing=>"已领取",
         CreatorQueueWorkflowStates.AwaitingReceipt=>"回查中", CreatorQueueWorkflowStates.Membership=>"核对合集",
         CreatorQueueWorkflowStates.Parked or CreatorQueueWorkflowStates.Removed=>"已移出",
         CreatorQueueWorkflowStates.Blocked=>"暂缓",CreatorQueueWorkflowStates.MetadataWait=>"等待资料",
@@ -234,7 +269,8 @@ public sealed partial class AutoQueuePanel {
         planPane.Children.Add(filters);planPane.Children.Add(planResult);
         planPane.Children.Add(CreatorVisual.Table(planRows,"当前没有符合条件的计划项目"));
         CreatorVisual.HideEmpty(rowInfo,TextBlock.TextProperty);
-        foreach(var view in new UIElement[]{links,orderPane,parkedPane,planPane,rowInfo,queueEditHint})
+        setPostingTarget.Click+=(_,_)=>SelectViewedChoice();
+        foreach(var view in new UIElement[]{links,orderPane,parkedPane,planPane,setPostingTarget,rowInfo,queueEditHint})
             manualQueuePanel.Children.Add(view);
         manualQueuePanel.Margin=new(0,0,0,6);
     }
@@ -256,14 +292,17 @@ public sealed partial class AutoQueuePanel {
         ShowOrderDetails();
     }
     void ShowOrderDetails(){
+        UpdateViewedChoice();
         if(planPane.Visibility==Visibility.Visible){
             rowInfo.ToolTip=planRows.SelectedItem is PlanRow detail?$"{detail.Title}\n合集编号 {detail.Collection}":null;
             rowInfo.Text=planRows.SelectedItem is PlanRow row
                 ?string.Join("\n",new[]{
-                    row.Show+(row.Episode>0?$"  ·  第 {row.Episode} 集":"")+"  ·  "+row.DisplayDetail,
-                    !row.Title.Contains(row.Show,StringComparison.Ordinal)&&row.Title.Length>0&&row.Title!=row.Collection?"稿件  "+row.Title:"",
+                    ViewingLabel(row.Item,row.Collection)+"  ·  "+row.DisplayDetail,
+                    row.Reason,
+                    row.Show+(row.Episode>0?$"  ·  第 {row.Episode} 集":""),
+                    row.Title.Length>0&&row.Title!=row.Collection&&row.Title!=row.Show?"稿件  "+row.Title:"",
                     row.Sequence is {} position?$"上传顺位  第 {position} 位":row.RemovedSequence!=null?"已移出，可在「已移出」恢复。":"",
-                    row.Reason,row.PriorityReason,
+                    row.PriorityReason,
                     row.Source.Length==0?"":"原片  "+row.Source,row.File.Length==0?"":"成片  "+row.File
                 }.Where(value=>!string.IsNullOrWhiteSpace(value)))
                 :"选中一项，查看原因、优先级、原片和成片。";
@@ -272,8 +311,11 @@ public sealed partial class AutoQueuePanel {
         var grid=orderPane.Visibility==Visibility.Visible?uploadRows:parkedRows;
         rowInfo.ToolTip=grid.SelectedItem is QueueRow entry?$"合集编号 {entry.BangumiCollection}":null;
         rowInfo.Text=grid.SelectedItem is QueueRow item
-            ?$"{item.Show}  ·  第 {item.Episode} 集  ·  {item.Action}"+
+            ?ViewingLabel(item.Item,item.BangumiCollection)+"  ·  "+item.Action+
+                $"\n{item.Show}  ·  第 {item.Episode} 集"+
+                (item.Item.Title.Length>0&&item.Item.Title!=item.Show?"\n稿件  "+item.Item.Title:"")+
                 (grid==uploadRows&&workflowPick?.PriorityReasonsByIndex.GetValueOrDefault(item.Item.Index) is {Length:>0} why?"\n"+why:"")+
-                (item.File.Length>0?"\n成片  "+item.File:""):"";
+                (CutsAtSubmission(item.Item)?"\n原片  "+Leaf(item.Item.Fresh?.Local?.Raw.Path)+" · 领取后切分":
+                    item.File.Length>0?"\n成片  "+item.File:""):"";
     }
 }

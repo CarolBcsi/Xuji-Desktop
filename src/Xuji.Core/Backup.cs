@@ -46,7 +46,8 @@ public static class OfflineBackup {
             while(rows.Read()){
                 // Handle CRLF/LF from preview builds without accepting modified statements.
                 var sql=rows.GetString(0).ReplaceLineEndings("\n").Replace("\n  UPDATE "," UPDATE ");
-                if(!Store.ContinuityTriggers.Contains(sql,StringComparer.Ordinal)&&rows.GetString(0)!=Store.TrackingTrigger)
+                if(!Store.ContinuityTriggers.Contains(sql,StringComparer.Ordinal)&&rows.GetString(0)!=Store.TrackingTrigger&&
+                   !Store.WatchPriorityTriggers.Contains(rows.GetString(0).ReplaceLineEndings("\n"),StringComparer.Ordinal))
                     throw new InvalidDataException("发现非标准触发器，未执行恢复或写入");
             }
         }

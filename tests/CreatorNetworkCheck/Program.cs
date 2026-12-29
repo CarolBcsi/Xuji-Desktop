@@ -25,6 +25,11 @@ static partial class Program {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.DispatcherUnhandledException+=(_,e)=>{Console.Error.WriteLine(e.Exception);e.Handled=true;app.Shutdown(2);};
         app.Startup+=async (_,_)=>{
+            if(args is ["--ranking-read"]){
+                try{await RankingReadChecks();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+                catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
+                return;
+            }
             if(args is ["--parallel-preparation"]){
                 try{
                     var host=(MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
@@ -59,7 +64,7 @@ static partial class Program {
                 catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
                 return;
             }
-            try{if(args is ["--membership-audit"])await MembershipAuditChecks();else if(args is ["--transfer-review"])await TransferReviewChecks();else if(args is ["--layout"])await LayoutChecks();else if(args is ["--queue-pages"])QueueSnapshotPagingChecks();else if(args is ["--queue-grouping"])QueueGroupingChecks();else if(args is ["--queue-recheck"])await QueueRecheckChecks();else if(args is ["--workflow-start"])await WorkflowStartChecks();else if(args is ["--mcp-operations"])await McpOperationChecks();else if(args is ["--media-members"])await MediaAndMembersMcpChecks();else if(args is ["--member-edges"])await CollectionMembersEdgeChecks.RunAsync(Check);else if(args is ["--navigation"])await NavigationMcpChecks();else if(args is ["--retention-failure"])await RetentionFailureChecks();else if(args is ["--season-creation"])await SeasonCreationMcpChecks();else if(args is ["--transfer-diagnostics"])await TransferDiagnosticsChecks();else await Verify();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
+            try{if(args is ["--membership-audit"])await MembershipAuditChecks();else if(args is ["--transfer-review"])await TransferReviewChecks();else if(args is ["--layout"])await LayoutChecks();else if(args is ["--queue-pages"])QueueSnapshotPagingChecks();else if(args is ["--queue-grouping"]){QueueGroupingChecks();await QueueSplitDisplayChecks();}else if(args is ["--queue-recheck"])await QueueRecheckChecks();else if(args is ["--workflow-start"])await WorkflowStartChecks();else if(args is ["--mcp-operations"])await McpOperationChecks();else if(args is ["--media-members"])await MediaAndMembersMcpChecks();else if(args is ["--member-edges"])await CollectionMembersEdgeChecks.RunAsync(Check);else if(args is ["--navigation"])await NavigationMcpChecks();else if(args is ["--retention-failure"])await RetentionFailureChecks();else if(args is ["--season-creation"])await SeasonCreationMcpChecks();else if(args is ["--transfer-diagnostics"])await TransferDiagnosticsChecks();else await Verify();Console.WriteLine($"TOTAL {passed} checks passed");app.Shutdown(0);}
             catch(Exception ex){Console.Error.WriteLine(ex);app.Shutdown(1);}
         };
         return app.Run();

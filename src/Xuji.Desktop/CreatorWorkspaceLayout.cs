@@ -77,7 +77,7 @@ public sealed partial class CreatorWorkspace {
         holdsLink.Click+=(_,_)=>{tabs.SelectedIndex=5;OpenPostingHolds();};
         form.Children.Add(BuildDailyActions(holdsLink,batchLink));
         form.Children.Add(intro);
-        var heading=CreatorVisual.Heading("\uE898","公开投稿");
+        var heading=CreatorVisual.Heading("\uE898","本次投稿目标");
         heading.Margin=new Thickness(0,0,0,5);
         posting.Children.Add(heading);
         pick.Foreground=CreatorVisual.Ink;pick.FontSize=15;pick.FontWeight=FontWeights.SemiBold;

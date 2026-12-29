@@ -195,24 +195,27 @@ public sealed partial class CreatorWorkspace
                 });
 
             {
-                var (posts,reviews,diagnostics) = ReadAccountPage(receiptOwner.Uid,db=>
-                    (db.NativePosts(receiptOwner.Uid),db.NativeReviews(receiptOwner.Uid),db.MissingReceiptDiagnostics(receiptOwner.Uid)));
-                var allPosts = posts
-                    .Where(x => collectionFilter is null || x.Collection == collectionFilter.Value)
-                    .OrderByDescending(x => x.Updated).ThenBy(x => x.Collection).ThenBy(x => x.Episode).ThenBy(x => x.Aid)
-                    .ToArray();
+                var (total,visible,reviews,diagnostics,progress) = ReadAccountPage(receiptOwner.Uid,db=>{
+                    var posts=db.NativePosts(receiptOwner.Uid)
+                        .Where(x=>collectionFilter is null||x.Collection==collectionFilter.Value)
+                        .OrderByDescending(x=>x.Updated).ThenBy(x=>x.Collection).ThenBy(x=>x.Episode).ThenBy(x=>x.Aid)
+                        .ToArray();
+                    var selected=posts.Skip(receiptOffset).Take(receiptLimit).ToArray();
+                    return (posts.Length,selected,db.NativeReviews(receiptOwner.Uid),
+                        db.MissingReceiptDiagnostics(receiptOwner.Uid),db.ReadPartProgressPage(selected));
+                });
                 var latestReviews = LatestReviews(reviews);
                 var missing = diagnostics.ToDictionary(m=>m.Aid);
-                int start = Math.Min(receiptOffset, allPosts.Length);
+                int start = Math.Min(receiptOffset,total);
                 string directoryState = DirectoryState(receiptDirectory);
                 string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
                 var index=NativeReceiptIndex.ForJournal(receiptDirectory,directoryState=="current");
                 var revisions=new ReceiptReviewIndex(receiptDirectory);
-                var page = allPosts.Skip(start).Take(receiptLimit)
+                var page = visible
                     .Select(post => IndexedReceiptRow(post,index,revisions,latestReviews,directoryState,
                         directoryState=="current"&&receiptDirectory!=null?
                             handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
-                        missing.GetValueOrDefault(post.Aid))).ToArray();
+                        missing.GetValueOrDefault(post.Aid),progress.GetValueOrDefault(post))).ToArray();
                 return Reply(true, "ok", directoryState == "current" ? "已读取本账号限定页内的投稿回执。" :
                     $"已读取本账号本机回执；平台目录为 {directoryState}，在线审核和入集状态需要重新同步。", new
                 {
@@ -224,7 +227,7 @@ public sealed partial class CreatorWorkspace
                         collection_id = collectionFilter,
                         collection_found = collectionFilter is null || receiptDirectory?.Seasons.Count(x => x.Id == collectionFilter.Value) == 1
                     },
-                    total = allPosts.Length, offset = start, limit = receiptLimit, has_more = start + page.Length < allPosts.Length, items = page
+                    total, offset = start, limit = receiptLimit, has_more = start + page.Length < total, items = page
                 });
             }
         }
@@ -446,7 +449,23 @@ public sealed partial class CreatorWorkspace
     internal sealed class ReceiptReviewIndex(CreatorDirectory? source)
     {
         Dictionary<string,long>? titles;
-        HashSet<long>? members;
+        bool TitleConflict(NativePost post,long? expected){
+            if(source==null)return true;
+            if(titles==null){
+                titles=new(source.Videos.Length,StringComparer.Ordinal);
+                foreach(var video in source.Videos)
+                    if(!titles.TryAdd(video.Title,video.Aid))titles[video.Title]=0;
+            }
+            return titles.TryGetValue(post.Title,out var aid)&&aid!=expected;
+        }
+        internal NativeReceiptView? AbsentHold(NativePost post,NativeReceiptIndex index,NativeReview? review,
+            MissingReceiptDiagnostic? missing=null,ReviewHandoff.Observation? latest=null){
+            if(source==null||post.Updated==default||post.Updated>=source.Captured||
+               review==null||latest!=null||!index.NoTrace(post))return null;
+            // A conflicting title cannot prove removal. A documented stop
+            // remains in force for the exact local receipt.
+            return MissingReviewProtection(post,index,review,TitleConflict(post,null)?null:missing);
+        }
         // Only use a complete current directory, as for ApplyAbsence. A
         // matching explicit review survives removal of the transient probe.
         internal bool ConfirmedRemoval(NativePost post,NativeReceiptIndex index,NativeReview? review,
@@ -458,27 +477,13 @@ public sealed partial class CreatorWorkspace
         internal bool CanRevise(NativePost post,NativeReceiptIndex index,NativeReview? review,
             DirectoryVideo? observed,bool absent,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
         {
-            if(source==null||review is not {CanSubmitRevision:true}||post.Uid<=0||post.Aid<=0||post.Episode<=0||
-               post.Bvid is not {Length:12}||!post.Bvid.StartsWith("BV",StringComparison.Ordinal)||
-               !post.Bvid.All(char.IsAsciiLetterOrDigit)||string.IsNullOrWhiteSpace(post.Title)||
-               (review.Uid,review.Collection,review.Episode,review.Aid,review.Bvid,review.Title)!=
-               (post.Uid,post.Collection,post.Episode,post.Aid,post.Bvid,post.Title)||
+            if(source==null||review is not {CanSubmitRevision:true}||!SameReceiptReview(post,review)||
                !index.Verified(post.Collection)||index.Collection(post.Collection)?.State!=0||
                missing!=null||latest!=null&&(latest.PlatformState!=observed?.State||latest.Bvid!=post.Bvid||latest.Title!=post.Title)||
                observed==null&&(!absent||review.Reason!=NativeReview.ConfirmedRemoval)||
                observed!=null&&(review.Reason==NativeReview.ConfirmedRemoval||NativeReview.SubmissionForbidden(observed.Reason)))
                 return false;
-            // Build once per page, only when a review can actually qualify.
-            if(titles==null){
-                titles=new(source.Videos.Length,StringComparer.Ordinal);
-                foreach(var video in source.Videos)
-                    if(!titles.TryAdd(video.Title,video.Aid))titles[video.Title]=0;
-            }
-            if(titles.TryGetValue(post.Title,out var aid)&&aid!=observed?.Aid)return false;
-            if(observed!=null&&!index.IsMember(post)){
-                members??=source.Seasons.SelectMany(s=>s.Members).ToHashSet();
-                if(members.Contains(post.Aid))return false;
-            }
+            if(TitleConflict(post,observed?.Aid)||observed!=null&&index.InAnotherCollection(post))return false;
             // Exact/NoTrace already checked AID and BV on the full directory.
             // Title and collection conflicts were resolved above. Run the
             // shared review rules on this identity without rescanning the list.
@@ -494,19 +499,21 @@ public sealed partial class CreatorWorkspace
     }
     static object IndexedReceiptRow(NativePost post, NativeReceiptIndex index,ReceiptReviewIndex revisions,
         IReadOnlyDictionary<long,NativeReview> reviews,
-        string directoryState,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
+        string directoryState,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing,NativePartProgressRead? parts=null)
     {
         var view = index.View(post);
         var group = index.Collection(post.Collection);
         var review = reviews.GetValueOrDefault(post.Aid);
+        if(review!=null&&!SameReceiptReview(post,review))review=null;
         string reviewState = NormalizeReviewState(review);
         var observed = directoryState=="current"?index.Exact(post):null;
         var absent=directoryState=="current"&&index.NoTrace(post);
         if(!absent||missing?.Describes(post)!=true)missing=null;
-        bool removed=absent&&revisions.ConfirmedRemoval(post,index,review,missing,latest);
+        var held=absent?revisions.AbsentHold(post,index,review,missing,latest):null;
+        bool removed=held==null&&absent&&revisions.ConfirmedRemoval(post,index,review,missing,latest);
         // Keep the platform field free of local interpretations. Add the
         // same evidence-based grouping the desktop uses as a separate field.
-        var displayed=removed?RemovedRevisionView(view,review!):missing==null?view:ApplyAbsence(view,post,index,missing);
+        var displayed=held??(removed?RemovedRevisionView(view,review!):missing==null?view:ApplyAbsence(view,post,index,missing));
         var groupKey=directoryState=="current"?HomeReceiptKey(displayed):null;
         bool inCollection = index.IsMember(post);
         bool membershipKnown = index.Verified(post.Collection);
@@ -524,6 +531,7 @@ public sealed partial class CreatorWorkspace
             localStage = NormalizeReceiptStage(post.Stage), onlineState = NormalizeOnlineState(view.Online),
             absenceCheck=missing,workbenchGroup=groupKey,workbenchLabel=groupKey==null?null:ReceiptTitle(groupKey),
             updatedAt = post.Updated, directoryState,
+            localPartProgress=PartProgressSummary(parts),
             review = new
             {
                 state = reviewState, attempt = review?.Attempt, passed = review?.Passed, restricted = review?.Restricted,

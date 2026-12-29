@@ -11,6 +11,9 @@ internal sealed record LiveEpisodeLine(int Episode,string Air,string Source,stri
     public bool Aired {get;init;}
     public bool SourceSeen {get;init;}
     public bool MissingOriginal {get;init;}
+    // The posting page still needs a collection. This exception is only
+    // for ordering a download, never for inferring a gap or upload rights.
+    internal bool CollectionCheckOnly {get;init;}
 }
 internal sealed record LiveEpisodeShow(string Key,string Title,int Subject,int Season,string Permissions,string Collection,
     string LastCheck,LiveEpisodeLine[] Rows,string SearchTerms){
@@ -152,6 +155,7 @@ public sealed partial class Store {
             }
         }
         var result=new List<LiveEpisodeShow>();
+        ILookup<SourceMatching.Parts,int>? unboundTitles=null;
         foreach(var owner in owners){
             ct.ThrowIfCancellationRequested();
             var row=owner.Row;string id=row.Id;
@@ -167,6 +171,16 @@ public sealed partial class Store {
             var related=valid?videos.Where(v=>v.Group==groupId||owner.Names.Exact(v.Name)).ToArray():[];
             bool uncertain=related.Any(x=>x.Number<=0||!owner.Names.Exact(x.Name));
             var matched=related.Where(v=>v.Number>0).ToLookup(v=>v.Number);
+            HashSet<int>? possiblePosts=null;
+            if(directory!=null&&row.Season==""&&!row.Upload&&owner.Entry is {} entry&&owner.Season>0){
+                // An unbound collection cannot establish ownership. An exact
+                // title hit can still block a priority click for that episode.
+                var names=PriorityWatchNames(row,entry);
+                if(names.Usable){
+                    unboundTitles??=videos.ToLookup(v=>NativeAlias.Parse(v.Name),v=>v.Number);
+                    possiblePosts=names.Identities.SelectMany(key=>unboundTitles[key]).ToHashSet();
+                }
+            }
             var dates=(owner.Proof?.Air??[]).ToLookup(x=>x.Episode);
             var current=(owner.Proof?.Sites??[]).Where(s=>s is {Selected.Length:>0}).Select(s=>s.Provider).ToHashSet();
             var sourceRows=owner.Sources.Select(s=>(ep:s.Episode,Provider:current.Contains(s.Provider)?s.Provider:s.Provider+" · 上次核实"))
@@ -222,8 +236,11 @@ public sealed partial class Store {
                     original==null&&cut==null&&!rawConflict&&!cutConflict&&download==null&&!jobs.ContainsKey(key)&&
                     !uncertain&&hit==null&&!duplicate&&received==null;
                 if(missing)rawText="未见原片";
-                bool review=rawConflict||cutConflict||duplicate||badIdentity||mismatch||uncertain||online is "退回" or "锁定" or "仅自见" or "公开限流" or "状态待核"||
-                    hit!=null&&!joined||download!=null&&!same||owner.Subject<=0||owner.Season<=0||directory!=null&&!valid;
+                bool episodeReview=rawConflict||cutConflict||duplicate||badIdentity||mismatch||uncertain||online is "退回" or "锁定" or "仅自见" or "公开限流" or "状态待核"||
+                    hit!=null&&!joined||download!=null&&!same||owner.Subject<=0||owner.Season<=0;
+                bool review=episodeReview||directory!=null&&!valid;
+                bool collectionOnly=review&&!episodeReview&&possiblePosts!=null&&!possiblePosts.Contains(0)&&
+                    !possiblePosts.Contains(ep)&&received==null&&download==null&&!jobs.ContainsKey(key);
                 string note=duplicate?"同集多稿，待选择":mismatch?"回执与目录待核":badIdentity?"标题待核":
                     rawConflict||cutConflict?"文件重名或归属待核":
                     hit!=null?online=="已公开"?(joined?"已入集":"待核入集"):online:
@@ -231,7 +248,8 @@ public sealed partial class Store {
                     (gap?"目录缺集线索":dated&&date>today?"尚未到期":missing?"未见原片":!valid?"账号或合集待核":"排期待核");
                 rows.Add(new(ep,schedule,listed==""?"—":listed,rawText,cutText,received?.Stage??"—",online,
                     joined?$"第 {hit!.Position} 位":hit==null?"—":hit.Group==0?"未入集":"待核",note,
-                    original!=null,cut!=null,joined,gap,review){Aired=aired,SourceSeen=seen,MissingOriginal=missing});
+                    original!=null,cut!=null,joined,gap,review){Aired=aired,SourceSeen=seen,MissingOriginal=missing,
+                        CollectionCheckOnly=collectionOnly});
             }
             var title=owner.Entry is {} bgm?(bgm.Chinese!=""?bgm.Chinese:bgm.Name):row.Site;
             var terms=$"{title}\n{owner.Entry?.Name}\n{row.Site}\n{row.Local}\n{row.DisplayAliases}";

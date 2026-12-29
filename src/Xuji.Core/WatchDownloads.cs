@@ -154,9 +154,9 @@ public sealed partial class Store {
         }
     }
 
-    async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,bool Accelerated)> WatchPlan(Action<string> waiting,
+    async IAsyncEnumerable<(SourceRoute Route,WatchReceipt? Missing,bool RepairTier,WatchOriginal? Original,bool Accelerated,bool Manual)> WatchPlan(Action<string> waiting,
         DateTimeOffset now,HashSet<(string,int,int)> clock,
-        IEnumerable<(string,int,int)> retries,Func<bool> complete,Func<string,int,int,bool> needed,
+        IEnumerable<(string,int,int)> retries,Func<bool> complete,Func<string,int,int,bool> needed,WatchDownloadPriority? priority,
         [System.Runtime.CompilerServices.EnumeratorCancellation]CancellationToken ct){
         var seen=Intakes().Select(j=>(j.Show,j.Season,j.Episode)).ToHashSet();
         var native=new HashSet<(string,int)>();
@@ -175,16 +175,21 @@ public sealed partial class Store {
             .Select(r=>(r.ShowId,r.Subject,r.Season,r.Episode)).ToHashSet()??[];
         var repairShows=repairKeys.Select(x=>x.ShowId).ToHashSet();
         var gaps=FindWatchGaps(owners,local,clock,retries.ToHashSet(),now,ct);
-        foreach(var (owner,gap,accelerated,repairTier) in RotateWatchOwners(owners,repairShows,gaps)){
+        foreach(var (owner,gap,accelerated,repairTier,manual) in RotateWatchOwners(owners,repairShows,gaps,priority)){
             ct.ThrowIfCancellationRequested();
             if(complete())yield break;
             if(BangumiFor(owner.Id) is not {} subject||!calendar.TryGetValue(subject,out var entry))continue;
             int season=WatchSeason(owner,entry);
             if(season<=0||!WatchAllowed(owner,subject,season))continue;
+            if(manual&&priority?.Matches(owner.Id,subject,season,gap)!=true)continue;
             bool IsRepair(int episode)=>repairKeys.Contains((owner.Id,subject,season,episode));
             if(gap>0&&IsRepair(gap)!=repairTier)continue;
             var proof=Proof(owner.Id);
             var old=PublicVodShelf.LocalEpisodes(owner.Id,subject,season);
+            if(manual&&(local?.GetValueOrDefault(owner.Id)?.Contains(gap)==true||old.Contains(gap))){
+                ForgetWatchPriority(priority!);
+                continue;
+            }
             var today=DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).DateTime);
             var vote=ProgrammeTotal(owner,subject,season,now);
             var window=new EpisodeWindow(proof?.Air??[],today,vote.Total);
@@ -215,6 +220,7 @@ public sealed partial class Store {
                 WatchOriginal? original=null;
                 if(seen.Contains(key)||native.Contains((owner.Season,ep))||ReadVerifiedPublished(owner.Id,season,ep)||
                    RequiresPublicSeriesOriginal(owner.Id,subject,season,ep)){
+                    if(manual)continue;
                     if(!originals.TryGetValue(ep,out original)){
                         try{originals[ep]=original=OriginalForReview(owner,subject,season,ep);}
                         catch(Exception ex)when(WatchFailure(ex)||ex is JsonException){originals[ep]=null;}
@@ -233,6 +239,7 @@ public sealed partial class Store {
                 WatchChange change=WatchChange.None;
                 if(original!=null&&(saved!=null&&Path.Exists(saved.Source)||saved==null&&seen.Contains(key)))continue;
                 if(saved!=null){
+                    if(manual)continue;
                     if(!MatchesWatch(saved,owner.Id,season,ep,subject))continue;
                     try{change=await WatchChangeFor(saved,ct).ConfigureAwait(false);}
                     catch(Exception ex)when(!ct.IsCancellationRequested&&WatchFailure(ex)){continue;}
@@ -254,7 +261,7 @@ public sealed partial class Store {
                     if(repair==null&&saved.RepairOf==null&&saved.Route!=null&&owner.Upload&&saved.Subject==subject&&SameOrigin(saved.Route,route)&&
                         WatchRouteAllowed(route,subject,local:true)&&PriorArrival(owner.Id,season,ep)==null){
                         if(WatchOutputStatus(saved,owner) is {} status)waiting(status);
-                        else yield return (saved.Route,null,repairTier,null,accelerated);
+                        else yield return (saved.Route,null,repairTier,null,accelerated,false);
                     }
                     continue;
                 }
@@ -289,11 +296,11 @@ public sealed partial class Store {
                     waiting($"{owner.Site} 第 {ep} 话 · 已找到繁中候补，另有 {pending} 个来源待查简中，最多等 {CaptionWaitMinutes} 分钟。");
                     continue;
                 }
-                yield return (route,change==WatchChange.Recover?saved:null,repairTier,original,accelerated);
+                yield return (route,change==WatchChange.Recover?saved:null,repairTier,original,accelerated,manual);
             }
             // Only skip a second inspection within this pass. Persistent
             // cooldowns and cursor updates belong to the chosen group alone.
-            if(gap>0)clock.Add((owner.Id,season,gap));
+            if(gap>0&&!manual)clock.Add((owner.Id,season,gap));
         }
     }
 
@@ -307,14 +314,21 @@ public sealed partial class Store {
         new EpisodeWindow(air,today,declared).Allows(episode);
 
     internal bool WatchReceivedThisPass{get;private set;}
+    internal const string WatchQueueBusy="本机目录或队列暂被占用，30 秒后核对原任务。";
     public Task<string> WatchDownloadAsync(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,
         CancellationToken ct,IProgress<string>? progress=null)=>WatchDownloadCore(defaultTail,resolve,ct,progress:progress);
     internal async Task<string> WatchDownloadCore(string defaultTail,Func<PlayPageRequest,CancellationToken,Task<PlayMedia>> resolve,CancellationToken ct,
-        Func<HttpMessageHandler>? transport=null,Func<Uri,CancellationToken,Task<string>>? reader=null,IProgress<string>? progress=null){
+        Func<HttpMessageHandler>? transport=null,Func<Uri,CancellationToken,Task<string>>? reader=null,IProgress<string>? progress=null,
+        long? expectedGeneration=null){
         WatchReceivedThisPass=false;
         ct.ThrowIfCancellationRequested();
-        var start=Control();
-        if(start.Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare)return "请先启动仅准备队列。";
+        bool Busy(Exception error)=>expectedGeneration.HasValue&&!ct.IsCancellationRequested&&LocalReadContention.IsTemporary(error);
+        (string Intent,long Generation) start;
+        try{
+            start=Control();
+            if(expectedGeneration.HasValue&&expectedGeneration!=start.Generation)return "准备代次已变。";
+            if(start.Intent!="simulation"||Dispatch().Mode!=WorkMode.Prepare)return "请先启动仅准备队列。";
+        }catch(Exception error)when(Busy(error)){return WatchQueueBusy;}
         string path=Path.GetFullPath(db.DataSource);
         if(!string.Equals(path,Path.GetFullPath(RuntimePaths.Database),StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("资料库不一致。");
@@ -324,14 +338,27 @@ public sealed partial class Store {
         try{lease=File.Open(mutex,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException){return "自动接收正在运行或资料库锁不可用。";}
         using var owned=lease;
-        InitWatchReceipts();
-        string? waiting=null;
-        var next=await NextWatchGroup(note=>waiting??=note,ct).ConfigureAwait(false);
-        if(next==null)return WatchWaiting(waiting??"等待日历排期和已核准来源，或本机已收齐。");
+        WatchGroup? next;
+        WatchReceipt? before;
+        NativeRepairItem? repair;
+        try{
+            InitWatchReceipts();
+            string? waiting=null;
+            next=await NextWatchGroup(note=>waiting??=note,ct).ConfigureAwait(false);
+            if(next==null)return WatchWaiting(waiting??"等待日历排期和已核准来源，或本机已收齐。");
+            ct.ThrowIfCancellationRequested();
+            if(expectedGeneration.HasValue&&Control()!=start)return "准备代次已变。";
+            var route=next.Routes[0];
+            before=ReadWatch(route.Show,route.Season,route.Episode);
+            repair=ReadRepair(route.Show,route.Season,route.Episode);
+        }catch(Exception error)when(Busy(error)){
+            // Rebuild from committed turns and cooldowns on a later tick. Do
+            // not catch any errors from probing, file moves or intake commits.
+            return WatchQueueBusy;
+        }
+        ct.ThrowIfCancellationRequested();
         var (group,missing,_,original,_)=next;
         var first=group[0];
-        var before=ReadWatch(first.Show,first.Season,first.Episode);
-        var repair=ReadRepair(first.Show,first.Season,first.Episode);
         bool repairOnly=repair!=null||before?.RepairOf!=null||missing!=null;
         var selected=await CompareWatchDurations(group,resolve,ct,transport,reader,progress).ConfigureAwait(false);
         if(selected.Length==0)return WatchWaiting($"{first.Title} 第 {first.Episode} 话 · 可用时长或线路待复核，本次未下载。");

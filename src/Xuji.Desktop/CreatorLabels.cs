@@ -86,6 +86,9 @@ internal static class CreatorLabels {
         "已删除 · 版权待核"=>"核对版权授权",
         "已删除 · 受限待核" or "原稿受限待核"=>"核对原稿限制",
         "已删除 · 待核补投"=>"核对原稿与授权",
+        CreatorWorkspace.MissingEpisodeHold or CreatorWorkspace.DeletedEpisodeHold=>"查看单集停投",
+        CreatorWorkspace.MissingRightsHold or CreatorWorkspace.DeletedRightsHold=>"核对权利与授权",
+        CreatorWorkspace.MissingPublicationHold or CreatorWorkspace.DeletedPublicationHold=>"核对投稿限制",
         CreatorWorkspace.RemovedRevisionLabel=>"查看修订进度",
         "目录待同步"=>"同步账号目录",
         "缺失待回查" or "等待回查"=>"等待回查稿件",
@@ -110,6 +113,12 @@ internal static class CreatorLabels {
         "已删除 · 版权待核"=>"核对原稿版权和授权，暂不重发",
         "已删除 · 受限待核" or "原稿受限待核"=>"查看原稿限制和停投原因，暂不重发",
         "已删除 · 待核补投"=>"核对投稿授权和同集现有稿件，暂不重发",
+        CreatorWorkspace.MissingEpisodeHold or CreatorWorkspace.DeletedEpisodeHold=>
+            "涉色情单集停投，先在「停投与恢复」核对素材，暂不重发",
+        CreatorWorkspace.MissingRightsHold or CreatorWorkspace.DeletedRightsHold=>
+            "核对原稿的权利记录与授权，暂不重发",
+        CreatorWorkspace.MissingPublicationHold or CreatorWorkspace.DeletedPublicationHold=>
+            "在「审核与修订」核对原稿投稿限制，暂不重发",
         CreatorWorkspace.RemovedRevisionLabel=>"在「审核与修订」查看接续进度，保留原审核记录",
         "审核中" or "处理中" or "转码中"=>"等待平台处理完成，再核对公开状态",
         "退回" or "仅自见" or "锁定"=>"在「审核与修订」查看退回原因或限制",

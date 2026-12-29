@@ -8,6 +8,7 @@ public sealed partial class CreatorWorkspace {
         internal readonly NativeAutoSlot Grant=grant;
         internal readonly NativeSeriesTransfer Transfer=transfer;
         internal readonly CancellationTokenSource Source=new();
+        internal AutoQueuePanel.TransferObservation? Observation;
         internal Task Work=Task.CompletedTask;
         internal string State="checking",Message="核对原片和分段";
         internal string Label=>Transfer.Item.Title+" · "+Message;
@@ -26,8 +27,9 @@ public sealed partial class CreatorWorkspace {
     }
     // Capture the current queue selection on the UI thread, including an
     // unsaved choice. The sampler only needs the mode and the first P's frames.
-    internal Func<VideoCoverFrame[],byte[]> CaptureParallelCover(){
-        var mode=queue.SelectedPreferences.Cover;
+    internal Func<VideoCoverFrame[],byte[]> CaptureParallelCover()=>CaptureSeriesCover(0);
+    internal Func<VideoCoverFrame[],byte[]> CaptureSeriesCover(long collection){
+        var mode=CoverFor(collection);
         return frames=>PostingPreferences.SelectFrame(frames,mode).Jpeg;
     }
     // Can start on a queue refresh or when a render finishes mid-upload.
@@ -52,17 +54,19 @@ public sealed partial class CreatorWorkspace {
                 throw new InvalidDataException(reason);
             batch=permit.PreparedSeries.Take(request);
             if(batch==null)return;
-            var selectCover=CaptureParallelCover();
+            var selectCover=CaptureSeriesCover(request.Collection);
             ParallelSeries? owner=null;
             staged=permit.StageSeries(db,user.Uid,request,batch,category,()=>{
                 _=Dispatcher.InvokeAsync(()=>{
                     if(owner==null||parallelSeries!=owner||closed||!owner.Transfer.Waiting)return;
                     owner.State="waitingCommit";
                     owner.Message="全部传完，正在等待提交前复核";
+                    queue.MarkSeriesWaiting(owner.Observation);
                     WakeSeries(owner);
                 });
             });
             var run=parallelSeries=owner=new ParallelSeries(permit,staged);
+            run.Observation=queue.BeginTransferObservation(user.Uid,item,staged);
             run.Work=ProcessParallelSeries(active,user,category,run,batch,selectCover);
             batch=null;
             staged=null;
@@ -90,6 +94,7 @@ public sealed partial class CreatorWorkspace {
         var request=transfer.Request;
         var original=request.Item;
         var token=run.Source.Token;
+        NativePost? observedReceipt=null;
         bool Current()=>!closed&&parallelSeries==run&&client==active&&ReferenceEquals(active.Account,user)&&slot==grant;
         void Guard(){
             token.ThrowIfCancellationRequested();
@@ -121,16 +126,19 @@ public sealed partial class CreatorWorkspace {
             }
             var submission=transfer.Item with{ContinuousReview=(grant,grant.AcceptedThisRun)};
             var command=active.PrepareSubmission(submission,category,digest,true,"");
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
             var progress=new Progress<NativeProgress>(p=>{
                 if(!Current()||token.IsCancellationRequested||transfer.Waiting||transfer.Committing)return;
-                if(p.Bytes>0)run.State="transmitting";
-                run.Message=p.Step+(p.Total>0?$" · {(double)p.Bytes/p.Total:P0}":"");
+                queue.ObserveTransferProgress(run.Observation,p);
+                if(p.NewBytes>0)run.State="transmitting";
+                run.Message=DescribeTransfer(p,elapsed.Elapsed).Label;
                 if(running==null&&!controlling)automaticHint.Text=flowHint.Text=run.Label;
             });
             Guard();
             batch.HandOff();
             var post=await Task.Run(()=>command.SubmitAsync(RuntimePaths.Database,progress,token,jpeg),token);
             if(!Current())return;
+            observedReceipt=post;
             using(var db=new Store(RuntimePaths.Database))grant.FinishSeries(db,transfer,post);
             acceptedThisSession.Add(post.Aid);
             lastAccepted=NativeReceiptView.From(post,active.Directory);
@@ -145,6 +153,7 @@ public sealed partial class CreatorWorkspace {
                 using var db=new Store(RuntimePaths.Database);
                 var now=DateTimeOffset.UtcNow;
                 var receipt=db.NativePosts(user.Uid).SingleOrDefault(x=>x.Collection==request.Collection&&x.Episode==original.Episode);
+                observedReceipt??=receipt;
                 bool uncertain=receipt?.Stage=="提交待核";
                 bool restriction=error is UploadQuotaWaitException||IsPostingOnlyLimit(error);
                 if(restriction)RememberPostingLimit(db,user.Uid,error);
@@ -177,6 +186,7 @@ public sealed partial class CreatorWorkspace {
             }
         }finally{
             grant.EndSeries(transfer);
+            queue.EndTransferObservation(run.Observation,observedReceipt,checkMissing:token.IsCancellationRequested);
             batch.Dispose();
             if(parallelSeries==run)parallelSeries=null;
             run.Source.Dispose();
@@ -191,6 +201,7 @@ public sealed partial class CreatorWorkspace {
            run.Grant.SelectedCategory!=tid.SelectedItem as NativeCategory||
            !run.Grant.AllowSeriesCommit(run.Transfer))return false;
         run.State="submitting";
+        queue.MarkSeriesSubmitting(run.Observation);
         run.Message="复核原片、账号、回执和合集并提交";
         using var cancel=ct.Register(run.Cancel);
         await run.Work;

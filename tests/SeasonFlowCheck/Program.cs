@@ -84,7 +84,12 @@ static partial class Program {
                     }else data=new{season,sections=new{sections=new[]{new{section,episodes}}}};
                     break;
                 case "/x2/creative/web/season/section":data=new{section,episodes=new{episodes}};break;
-                case "/x/web-interface/view":data=new{aid=1,bvid=Code(1),title=Label(1),owner=new{mid=99},cid=501,pages=new[]{new{cid=BadCid?502:501}}};break;
+                case "/x/web-interface/view":{
+                    int aid=int.Parse(System.Web.HttpUtility.ParseQueryString(r.RequestUri.Query)["aid"]!);
+                    Assert(aid==1||aid==2&&Episodes.Contains(aid),"only query this receipt or a confirmed season member");
+                    data=new{aid,bvid=Code(aid),title=Label(aid),owner=new{mid=99},cid=500+aid,pages=new[]{new{cid=(BadCid?501:500)+aid}}};
+                    break;
+                }
                 case "/x/vu/web/cover/up":
                     var form=WebUtility.UrlDecode(await r.Content!.ReadAsStringAsync(token));
                     Assert(form.Contains("cover=data:image/jpeg;base64,")&&form.Contains("csrf=offline-only"),"cover");

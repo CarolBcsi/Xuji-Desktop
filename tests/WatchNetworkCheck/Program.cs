@@ -12,6 +12,7 @@ void Check(bool value,string description){
 var root=Directory.CreateTempSubdirectory("Xuji-WatchNetwork-").FullName;
 RuntimePaths.TestDirectory=root;
 await CatalogPolicyChecks.Run(Check);
+await WatchContentionChecks.Run(root,Check);
 var proxy=new WatchNetworkState(true,true);
 var direct=new WatchNetworkState(true,false);
 var offline=new WatchNetworkState(false,null);

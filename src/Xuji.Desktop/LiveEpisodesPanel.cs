@@ -81,11 +81,24 @@ public sealed partial class LiveEpisodesPanel:UserControl {
         ToolTipService.SetShowOnDisabled(sourceDetails,true);
         sourceDetails.Click+=(_,_)=>ViewSourceDetails();
         UpdateSourceDetails();
-        var foot=new DockPanel();
-        DockPanel.SetDock(sourceDetails,Dock.Right);foot.Children.Add(sourceDetails);foot.Children.Add(help);
+        var foot=PriorityFooter(help);
         DockPanel.SetDock(foot,Dock.Bottom);dock.Children.Add(foot);
         void Column(string title,string path,double minimum,string? positive=null){
             var cell=MediaSurface.Cell(path);
+            if(path=="Episode"){
+                // Mark the selected episode even when focus has moved to the
+                // action buttons. Leave the grid's focus and hover visuals intact.
+                cell.Setters.Add(new Setter(TextBlock.TextAlignmentProperty,TextAlignment.Center));
+                cell.Setters.Add(new Setter(TextBlock.PaddingProperty,new Thickness(0,2,0,2)));
+                cell.Triggers.Add(new DataTrigger{
+                    Binding=new Binding("IsSelected"){RelativeSource=new RelativeSource(RelativeSourceMode.FindAncestor,typeof(DataGridRow),1)},
+                    Value=true,Setters={
+                        new Setter(TextBlock.BackgroundProperty,new DynamicResourceExtension("Workspace.Teal")),
+                        new Setter(TextBlock.ForegroundProperty,Brushes.White),
+                        new Setter(TextBlock.FontWeightProperty,FontWeights.Bold)
+                    }
+                });
+            }
             if(positive!=null)cell.Triggers.Add(new DataTrigger{Binding=new Binding(positive),Value=true,
                 Setters={new Setter(TextBlock.ForegroundProperty,MediaSurface.Success),new Setter(TextBlock.FontWeightProperty,FontWeights.SemiBold)}});
             if(path=="Note"){
@@ -110,16 +123,26 @@ public sealed partial class LiveEpisodesPanel:UserControl {
         string guide=help.Text;
         grid.SelectionChanged+=(_,_)=>{
             UpdateSourceDetails();
+            UpdatePriority();
             if(grid.SelectedItem is not LiveEpisodeLine row){help.Text=guide;help.ToolTip=null;return;}
             selectedEpisode=row.Episode;
             var detail=new[]{("排期",row.Air),("来源",row.Source),(row.MissingOriginal?"":"原片",row.Raw),("出片",row.Output),
                 ("投稿",row.Receipt),("平台",row.Online),("合集",row.Member),("提示",row.Note==row.Raw?"":row.Note)};
-            help.Text=$"第 {row.Episode} 集　"+(row.Aired?"已到排期　":"")+(row.SourceSeen?"来源已见　":"")+
+            help.ToolTip=$"第 {row.Episode} 集　"+(row.Aired?"已到排期　":"")+(row.SourceSeen?"来源已见　":"")+
                 string.Join("　",detail.Where(x=>WorkNames.HasText(x.Item2)).Select(x=>x.Item1==""?x.Item2:x.Item1+" "+x.Item2));
-            help.ToolTip=help.Text;
+            var fields=new List<string>{$"第 {row.Episode} 集"};
+            if(WorkNames.HasText(row.Air))fields.Add(row.Air);
+            else if(row.Aired)fields.Add("已到排期");
+            if(WorkNames.HasText(row.Source))fields.Add(row.Source);
+            else if(row.SourceSeen)fields.Add("来源已见");
+            fields.AddRange(detail.Skip(2).Where(x=>WorkNames.HasText(x.Item2))
+                .Select(x=>x.Item1==""||x.Item1=="提示"?x.Item2:x.Item1+" "+x.Item2));
+            help.Text=string.Join(" · ",fields);
         };
         help.MaxHeight=44;help.TextTrimming=TextTrimming.CharacterEllipsis;
-        grid.SizeChanged+=(_,e)=>{if(e.WidthChanged&&grid.ItemsSource is LiveEpisodeLine[] list)FitRows(list);};
+        // The header is visible before the first asynchronous read completes.
+        // Fit it even while the grid is empty or between two selections.
+        grid.SizeChanged+=(_,e)=>{if(e.WidthChanged)FitRows(grid.ItemsSource as LiveEpisodeLine[]??[]);};
         dock.Children.Add(MediaSurface.DataView(grid,empty));Content=dock;
         IsVisibleChanged+=(_,_)=>{
             if(!IsVisible){Clear();SetFocus(null);return;}
@@ -160,6 +183,7 @@ public sealed partial class LiveEpisodesPanel:UserControl {
 
     void Clear(){
         expiry.Stop();request?.Cancel();request=null;
+        ClearPriority();
         all=[];visible=[];rollup.Text="";
         previous.IsEnabled=next.IsEnabled=copy.IsEnabled=false;
         copy.Content="复制缺集清单";
@@ -291,7 +315,7 @@ public sealed partial class LiveEpisodesPanel:UserControl {
         if(shows.SelectedItem is not Series series){
             empty.Text=focus is {} target?$"《{target.Title}》的追踪状态、条目或季号已变化。请返回我的追番重新选择。":
                 book.Shows.Length==0?"暂无追踪作品，请先从 Bangumi 名单开启追踪。":"未找到匹配作品，请检查片名、条目编号或作品筛选。";
-            return;
+            UpdatePriority();return;
         }
         var show=series.Show;
         if(selected!=show.Key)selectedEpisode=null;
@@ -304,7 +328,7 @@ public sealed partial class LiveEpisodesPanel:UserControl {
         var progress=rows.LastOrDefault(x=>x.Aired) is {} aired?$"排期至第 {aired.Episode} 话":"排期待核";
         var total=show.TotalEpisodes is int count?show.TotalEstimated?$"约 {count} 话（来源推定）":$"共 {count} 话":"总集数未公布";
         var source=show.SourceLatest is int highest?$" · 来源已见至第 {highest} 话":" · 来源待核";
-        details.Text=$"{progress} · {total}{source}   ·   {show.Permissions}   ·   {(show.Season>0?$"第 {show.Season} 季":"季号待核")}   ·   查集 {show.LastCheck}   ·   {show.Collection}";
+        details.Text=$"{progress} · {total}{source} · {show.Permissions} · {(show.Season>0?$"第 {show.Season} 季":"季号待核")} · 查集 {show.LastCheck} · {show.Collection}";
         string raw=show.RawScanned?$"原片 {rows.Count(x=>x.HasRaw)}":"原片待核";
         string output=show.OutputScanned?$"出片 {rows.Count(x=>x.HasOutput)}":"出片待核";
         int missing=rows.Count(x=>x.MissingOriginal);
@@ -323,6 +347,6 @@ public sealed partial class LiveEpisodesPanel:UserControl {
             ??shown.LastOrDefault(x=>x.SourceSeen||x.Aired)??shown.FirstOrDefault();
         if(targetRow is {} row){
             grid.SelectedItem=row;grid.ScrollIntoView(row);
-        }
+        }else UpdatePriority();
     }
 }

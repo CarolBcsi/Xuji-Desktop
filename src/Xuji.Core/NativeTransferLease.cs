@@ -129,11 +129,7 @@ public sealed partial class Store {
                       AND stage='传输中' AND aid=0 AND bvid=''
                     """,uid,p.Collection,p.Episode,p.Title,p.Sha256,p.Updated.ToString("O"),stamp);
                 if(update.ExecuteNonQuery()!=1)continue;
-                if(MigrationTable("native_part_checkpoint"))
-                    Exec("""
-                        UPDATE native_part_checkpoint SET slot=$4
-                        WHERE uid=$0 AND season=$1 AND ep=$2 AND origin=$3 AND slot='held'
-                        """,uid,p.Collection,p.Episode,p.Updated.ToString("O"),"pending:"+stamp);
+                InterruptPartJournal(p,stamp);
                 EndTransferOwner(p);
                 Event("NATIVE_TRANSFER_RECOVERY",$"{p.Collection} E{p.Episode} · 上次传输中断，尚未提交，等待重新核对完整目录");
                 marked++;

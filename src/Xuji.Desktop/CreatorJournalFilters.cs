@@ -14,7 +14,7 @@ public sealed partial class CreatorWorkspace {
         ("member","已入集"),("local","仅本机投稿"),("trial","仅试投记录"),("pending","提交待核"),
         ("interrupted","提交前中断"),("audit","审核中"),("missing","目录未见"),("transfer","传输已登记"),
         ("transcoding","转码与处理"),("restricted","退回或受限"),("published","公开且已入集"),
-        ("verify","其他待核"),("protected","原稿保护"),("revision","移除后待修订")];
+        ("verify","其他待核"),("protected","原稿保护"),("revision","移除后待修订"),("parts","分 P 回执")];
     static readonly Dictionary<string,int> receiptIndices=receiptKeys.Select((entry,i)=>(entry.Key,i)).ToDictionary(x=>x.Key,x=>x.i);
     internal static string ReceiptTitle(string key)=>receiptKeys[receiptIndices[key]].Title;
     readonly WrapPanel receiptShortcuts=new(){Name="ReceiptShortcuts",Margin=new(0,0,0,4),Visibility=Visibility.Collapsed};
@@ -29,6 +29,7 @@ public sealed partial class CreatorWorkspace {
         // The quick links partition the records using exactly the home
         // counts. Legacy combo filters can overlap (e.g. limited + in group).
         int flags=1|(1<<receiptIndices[HomeReceiptKey(row)]);
+        if(row is {HasPartManifest:true,LocalReceipt:not null})flags|=1<<receiptIndices["parts"];
         if(NeedsReview(row))flags|=1<<1;
         if(Processing(row))flags|=1<<2;
         if(row.Online.EndsWith("待核入集",StringComparison.Ordinal))flags|=1<<3;

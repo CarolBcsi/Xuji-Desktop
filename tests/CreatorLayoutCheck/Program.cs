@@ -137,6 +137,10 @@ static partial class Program {
         }
         Invoke(queue,"ShowFullPlan",new CreatorQueueIndex(items),pick);Invoke(queue,"ShowManualQueue",pick);
         Property(queue,"Current",items[0]);
+        if(queueOnly){
+            Invoke(queue,"ShowChoices",pick,false);
+            queue.PublishWorkflowSnapshot();
+        }
         Get<TextBlock>(panel,"pick").Text=items[0].Title;
         Get<TextBlock>(panel,"status").Text="已核对 30 份稿件与 3 个合集。";
         Get<TextBlock>(queue,"summary").Text=$"完整计划 {Get<DataGrid>(queue,"planRows").Items.Count} 集 · 可上传 {Get<DataGrid>(queue,"uploadRows").Items.Count} 集 · 已移出 {Get<DataGrid>(queue,"parkedRows").Items.Count} 集";
@@ -187,11 +191,16 @@ static partial class Program {
                         upload.SelectedIndex=2;
                         Get<StackPanel>(queue,"manualQueuePanel").BringIntoView();
                         await Capture("00-order");
+                        if(queueOnly)Require(Get<Button>(queue,"setPostingTarget").IsVisible&&
+                            Get<TextBlock>(queue,"rowInfo").Text.Contains("正在查看")&&
+                            Get<TextBlock>(queue,"rowInfo").Text.Contains(items[2].Title)&&
+                            queue.Current==items[0],"选中不同作品时只展示切换入口，不修改投稿目标");
                         Require(upload.Items.Count==13&&upload.Columns.Count==4&&Equals(upload.Columns[0].Header,"顺位")&&upload.Columns[1].ActualWidth>=90&&Get<Button>(queue,"moveUp").IsEnabled,
                             "Unreadable or disabled upload order");
                         var parked=Get<DataGrid>(queue,"parkedRows");
                         Click(Get<Button>(queue,"parkedTab"));parked.SelectedIndex=0;
                         await Capture("00-removed");
+                        Require(!Get<Button>(queue,"setPostingTarget").IsVisible,"移出行不能切换投稿目标");
                         Require(parked.IsVisible&&parked.Items.Count==2&&parked.Columns.Count==3&&Equals(parked.Columns[0].Header,"作品")&&Get<Button>(queue,"restoreToQueue").IsEnabled,
                             "Cannot restore a parked task");
                         var plan=Get<DataGrid>(queue,"planRows");
@@ -220,7 +229,9 @@ static partial class Program {
                             Require(ReadRow(first,"Reason").Contains("顺序")&&ReadRow(first,"Reason").Contains("合集"),"回执行丢失入集或排序结果");
                             plan.SelectedItem=first;plan.ScrollIntoView(first);
                             await Settle();
-                            Require(Get<TextBlock>(queue,"rowInfo").Text.Contains(receiptOnly),"选中项缺少完整番名");
+                            Require(Get<TextBlock>(queue,"rowInfo").Text.Contains(receiptOnly)&&
+                                Get<TextBlock>(queue,"rowInfo").Text.Contains("合集 9400101")&&
+                                !Get<Button>(queue,"setPostingTarget").IsVisible,"回执详情需要完整番名、合集编号，禁用重新选稿");
                         }
                         await Capture("00-plan");
                         Require(plan.IsVisible&&plan.Items.Count>=15&&plan.Columns.Count==4&&Equals(plan.Columns[0].Header,"作品")&&plan.Columns[0].ActualWidth>=76&&

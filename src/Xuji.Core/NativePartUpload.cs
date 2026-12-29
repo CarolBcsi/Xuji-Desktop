@@ -120,8 +120,10 @@ internal sealed class NativePartUpload : IDisposable {
             throw;
         }
     }
-    sealed class PartProgress(IProgress<NativeProgress> report,long total,long sent,int index,int count):IProgress<NativeProgress>{
-        public void Report(NativeProgress update)=>report.Report(new($"第 {index}/{count} P · {update.Step}",sent+update.Bytes,total));
+    internal sealed class PartProgress(IProgress<NativeProgress> report,long total,long sent,int index,int count,long reused):IProgress<NativeProgress>{
+        public void Report(NativeProgress update)=>report.Report(new($"第 {index}/{count} P · {update.Step}",sent+update.Bytes,total){
+            ReusedBytes=reused
+        });
     }
     internal async Task<string[]> TransferAsync(NativeCreator creator,Action guard,IProgress<NativeProgress> progress,CancellationToken ct,
         NativePartJournal? journal=null){
@@ -132,12 +134,13 @@ internal sealed class NativePartUpload : IDisposable {
         int first=journal?.Restore(cids,result)??0;
         if(first>0){
             sent=files.Take(first).Sum(f=>f.Length);
-            progress.Report(new($"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total));
+            progress.Report(new($"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total){ReusedBytes=sent});
         }
+        long reused=sent;
         for(int i=first;i<files.Count;i++){
             ct.ThrowIfCancellationRequested();
             guard();
-            var reporter=files.Count==1?progress:new PartProgress(progress,total,sent,i+1,files.Count);
+            var reporter=files.Count==1?progress:new PartProgress(progress,total,sent,i+1,files.Count,reused);
             try{
                 result[i]=await creator.Transfer(files[i],guard,reporter,ct,files.Count>1,cids.Add,
                     journal==null?null:(cid,media,done)=>journal.Merge(i,cid,media,done),

@@ -62,8 +62,9 @@ partial class Program {
         var originalSource=sourceHost.Content;
         foreach(var (query,key) in new[]{
             ("马赛克","Review"),("停投","Holds"),("分Ｐ","Parts"),("分批上传","Parts"),
-            ("缺原片","Progress"),("选源","Progress"),("分 P 上传","Parts"),("原稿保护","Protected"),("删除后修订","RemovedRevision"),
-            ("片尾","Tails"),("上传顺序","Plan"),("封面设置","Presets"),("广告","Inspect"),
+            ("缺原片","Progress"),("选源","Progress"),("优先下载","Progress"),("取消优先","Progress"),
+            ("断点","PartReceipts"),("分 P 进度","PartReceipts"),("分 P 明细","PartReceipts"),("合并待核","PartReceipts"),("分 P 上传","Parts"),("原稿保护","Protected"),("删除后修订","RemovedRevision"),
+            ("片尾","Tails"),("上传顺序","Plan"),("封面设置","Presets"),("合集封面","CollectionCovers"),("字幕标注","CaptionLabels"),("简繁不一致","CaptionLabels"),("广告","Inspect"),
             ("受限站点","Sources"),("缓存","Space"),("搜番","Add"),("本机回执","Receipts"),
             ("提交待核","Pending"),("406","Interrupted"),("目录未见","Missing"),("锁定","Restricted"),
             ("审核中","InReview"),("待核入集","Membership"),("修订","ReviewLog"),("管理合集","Collections"),
@@ -136,11 +137,15 @@ partial class Program {
                     "点概览查看同一组本机回执 "+key);
                 if(key is "restricted" or "revision")CaptureTestView(root,"journal-"+key);
             }
+            PartJournalCheck(w,studio,store);
             Bind(false);OpenHome();
             Check(buttons.Children.Count==0,"不完整目录不沿用历史已入集数量");
             Bind(true);Observe(directory with{Captured=now.AddSeconds(-4)});
             Check(studio.CurrentHomeJournal(total,now)==null,"同账号目录切换立即失效");
-            Observe(directory);Login(11172);
+            Observe(directory);
+            CollectionCoverUiCheck(w,studio,store,account);
+            CaptionUiCheck(w,studio,account);
+            Login(11172);
             Check(studio.CurrentHomeJournal(total,now)==null,"不同账号不能看到原回执分组");
             Check(offline.Requests==0&&store.Control()==before,"全程未联网，未启动、放行或停止任务");
         }finally{

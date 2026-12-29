@@ -74,6 +74,7 @@ public sealed partial class LiveEpisodesPanel {
             var dialog=new RouteReviewWindow(show.Key,show.Season,row.Episode){Owner=Window.GetWindow(this)};
             dialog.ShowDialog();
             if(IsVisible&&dialog.ProgressChanged)Refresh();
+            else if(IsVisible)UpdatePriority();
         }catch(Exception ex)when(ex is not OutOfMemoryException){
             info.Text="未能核对本季来源。请刷新进度，并检查本机资料库是否可用。";
         }finally{viewingSources=false;}

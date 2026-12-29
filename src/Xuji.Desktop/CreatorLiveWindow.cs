@@ -83,7 +83,8 @@ public sealed partial class CreatorWorkspace:UserControl {
     public CreatorWorkspace(PostDraft? draft){
         IdentityChanged+=_=>CloseAccountReader();
         covers.Prefer(queue.SelectedPreferences.Cover);
-        queue.CoverChanged+=covers.Prefer;
+        queue.CoverChanged+=_=>ChooseQueueCover(queue.Current);
+        BuildCollectionCovers();
         queue.TransmittingEdit=()=>parallelEdit is {State:"transmitting"} run?run.Row:null;
         queue.DeferredEdits=uid=>trafficDeferred.Where(x=>x.Key.Owner==uid&&x.Value>DateTimeOffset.UtcNow)
             .Select(x=>x.Key.Aid).ToHashSet();
@@ -359,6 +360,13 @@ public sealed partial class CreatorWorkspace:UserControl {
                 }
                 else{
                     try{UpdateJournal();}
+                    catch(Exception ex)when(retryRankingAt!=null&&LocalReadContention.IsTemporary(ex)&&
+                        rankingGrant!=null&&rankingOwner!=null&&OwnsRankingRead(rankingGrant,rankingOwner)){
+                        // This scan already stopped before a claim. A second
+                        // failed local read must not cancel its bounded retry.
+                        ClearJournal();
+                        journalStatus.Text="本机回执暂被占用，等待排片复查。";
+                    }
                     catch(Exception ex){
                         ok=false;
                         ClearReconnect();
@@ -373,7 +381,7 @@ public sealed partial class CreatorWorkspace:UserControl {
                     if(ok&&VerificationPending&&slot is {Continuous:true})KeepVerificationWait();
                     if(ok){
                         if(slot!=null){
-                            if(renderReady&&retryDirectoryAt==null)ScheduleDirectoryRetry(DateTimeOffset.UtcNow.AddSeconds(1));
+                            if(renderReady&&ReadBarrier==null)ScheduleDirectoryRetry(DateTimeOffset.UtcNow.AddSeconds(1));
                             else if(NextReadAt is {} due)ScheduleDirectoryRetry(due);
                         }
                         timer.Start();
@@ -402,15 +410,17 @@ public sealed partial class CreatorWorkspace:UserControl {
         WorkNames? names=null;
         var views=records.Select(r=>{
             var view=index.View(r);
-            if(view.Online=="未提交，待复核"&&db.PartRefusalUntil(r) is {} due)
+            if(view.Online=="未提交，待复核"&&db.ReceiptPartRefusalUntil(r) is {} due)
                 view=view with{PreuploadReviewAt=due};
             if(view.Online=="等待回查"&&revisions!=null&&observed!=null&&index.NoTrace(r)){
                 var info=missing?.GetValueOrDefault(r.Aid);
-                if(info!=null)view=ApplyAbsence(view,r,index,info);
-                if(view.Online=="等待回查"&&r.Updated<observed.Captured){
+                if(r.Updated<observed.Captured){
                     if(removalReviews==null)db.ReadHome(()=>removalReviews=LatestReviews(db.NativeReviews(user.Uid)));
                     var review=removalReviews!.GetValueOrDefault(r.Aid);
-                    if(revisions.ConfirmedRemoval(r,index,review,info,handoff.Latest(r,observed.Captured,DateTimeOffset.UtcNow)))
+                    var latest=handoff.Latest(r,observed.Captured,DateTimeOffset.UtcNow);
+                    if(revisions.AbsentHold(r,index,review,info,latest) is {} held)view=held;
+                    else if(info!=null&&info.Describes(r))view=ApplyAbsence(view,r,index,info);
+                    else if(revisions.ConfirmedRemoval(r,index,review,info,latest))
                         view=RemovedRevisionView(view,review!);
                 }
             }
@@ -420,6 +430,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             var title=names.Resolve(r.Collection.ToString());
             return view with{Collection=title=="未匹配番名"?"待确认合集":title+"（待确认）"};
         }).ToArray();
+        db.TagPartReceipts(user.Uid,views);
         if(lastAccepted is {} prior&&views.FirstOrDefault(v=>v.Aid==prior.Aid&&v.Bvid==prior.Bvid) is {} view){
             lastAccepted=view;
             if(result.Text.StartsWith("平台已受理 ·",StringComparison.Ordinal))
@@ -474,6 +485,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         if(data==null||!repairPlan.Matches(client.Account?.Uid??0,data))repairPlan.Reset();
         ReleaseViews();
         displayUid=client.Account?.Uid??0;displayDirectory=data;displayDetails=details;
+        LoadCoverOptions();
         ShowDirectoryLinks(data);
         PopulateSelectedView();
         summary.Text=data==null?$"目录未完整同步 · 已读取 {details.Length} 条稿件，仅供查看":
@@ -578,6 +590,9 @@ public sealed partial class CreatorWorkspace:UserControl {
             summary.Text="目录同步未完成，已保留原有回执，暂不投稿。";
             library.SetDirectory(null);
             map.SetData([],null,[],[]);
+            // A failed directory read invalidates the local snapshot. Only
+            // this existing read-only recovery may now restore the directory.
+            ClearRankingRetry();
             retryDirectoryAt=DateTimeOffset.UtcNow+CreatorReadRecovery.Delay(++directoryFailures);
             var due=nextAfterReceipt is {} receipt&&receipt>retryDirectoryAt?receipt:retryDirectoryAt.Value;
             RecordIssue(ex,true);
@@ -662,6 +677,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         long request=++version;
         origin.Clear();media.Reset();covers.Reset();
         rights.SelectedIndex=0;
+        ChooseQueueCover(item);
         if(item==null){pick.Text="等待可投稿的成片";Controls();return;}
         pick.Text=item.Title+"\n"+CreatorTitles.DefaultTags(item.Show);
         if(client?.Directory is {} directory&&long.TryParse(item.Collection,out var id)){
@@ -732,6 +748,7 @@ public sealed partial class CreatorWorkspace:UserControl {
                 digest=NativePartUpload.ReceiptDigest(uploadItem)??throw new InvalidDataException("分 P 首段指纹缺失。");
                 // The cover panel keys its selection by file AND digest. The bound
                 // P1 is no longer the queue input, so sample the actual submitted file.
+                ChooseQueueCover(row);
                 covers.LoadVideo(uploadItem.File,digest);
             }
         }
@@ -745,22 +762,22 @@ public sealed partial class CreatorWorkspace:UserControl {
         if(slot is {Continuous:true}&&jpeg==null)throw new InvalidDataException("自动抽帧未取得视频封面，未上传。");
         var transfer=System.Diagnostics.Stopwatch.StartNew();
         bool signalled=false,transferClosed=false;
+        var observation=queue.BeginTransferObservation(user.Uid,row,digest:digest);
+        NativePost? observedReceipt=null;
         var report=new Progress<NativeProgress>(x=>{
             if(transferClosed||closed||running?.Token!=ct)return;
+            queue.ObserveTransferProgress(observation,x);
             if(uploadItem.Parts!=null)splitUploading=x.Step;
             status.Text=x.Step;
             if(x.Total>0){
-                if(!signalled&&x.Bytes>0&&slot is {Continuous:true} permit&&autoState=="transferring"){
+                if(!signalled&&x.NewBytes>0&&slot is {Continuous:true} permit&&autoState=="transferring"){
                     signalled=true;
                     BeginParallelReview(permit,user,row);
                     BeginParallelEdit(permit,user,row);
                 }
-                bar.IsIndeterminate=false;bar.Value=(double)x.Bytes/x.Total;
-                var speed=x.Bytes/Math.Max(.01,transfer.Elapsed.TotalSeconds);
-                if(speed>0){
-                    var remaining=TimeSpan.FromSeconds(Math.Clamp((x.Total-x.Bytes)/speed,0,86400));
-                    status.Text+=$" · {bar.Value:P0} · {speed/1048576:F1} MiB/s · 预计剩余 {remaining:hh\\:mm\\:ss}";
-                }
+                var progress=DescribeTransfer(x,transfer.Elapsed);
+                bar.IsIndeterminate=false;bar.Value=progress.Fraction;
+                status.Text=progress.Label;
             }
         });
         result.Text="正在重新核对指纹、账号和名单…";
@@ -774,6 +791,7 @@ public sealed partial class CreatorWorkspace:UserControl {
             var post=submission.ContinuousReview is {} run
                 ?await TransferWithReviews(active,user,run.Grant,row,StartTransfer,ct)
                 :await StartTransfer(ct);
+            observedReceipt=post;
             acceptedThisSession.Add(post.Aid);
             if(standalone)standaloneAccepted.Add(post.Aid);
             lastAccepted=NativeReceiptView.From(post,active.Directory);
@@ -786,7 +804,8 @@ public sealed partial class CreatorWorkspace:UserControl {
         finally{
             transferClosed=true;
             splitUploading="";
-            await queue.BeginTargetedRecheck();
+            try{await queue.BeginTargetedRecheck();}
+            finally{queue.EndTransferObservation(observation,observedReceipt,checkMissing:true);}
             if(lastAccepted!=null)queue.ShowReceipt(lastAccepted);
         }
     }

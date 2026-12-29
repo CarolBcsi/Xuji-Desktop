@@ -8,18 +8,37 @@ namespace Xuji.Core;
 internal sealed class LocalProgrammeException(string message,Exception? cause=null):IOException(message,cause);
 
 internal static class LocalProgrammeQuality {
+    // A failed read is not a media property. Use elapsed time so a wall-clock
+    // correction cannot keep an unchanged, now readable file on hold.
+    sealed class RetryWindow(TimeProvider clock){
+        readonly long started=clock.GetTimestamp();
+        internal bool Active {
+            get{
+                long now=clock.GetTimestamp();
+                return now>=started&&clock.GetElapsedTime(started,now)<TimeSpan.FromMinutes(2);
+            }
+        }
+    }
     // Reference identity lets a concurrent successful probe replace even an
     // identical stamp without a late invalidation removing the new result.
-    sealed class Seen(long bytes,DateTime written,int width,int height,MediaInfo? media,string? error){
+    sealed class Seen(long bytes,DateTime written,int width,int height,MediaInfo? media,string? error,RetryWindow? retry=null){
         internal readonly long Bytes=bytes;
         internal readonly DateTime Written=written;
         internal readonly int Width=width,Height=height;
         internal readonly MediaInfo? Media=media;
         internal readonly string? Error=error;
+        internal readonly RetryWindow? Retry=retry;
     }
     static readonly ConcurrentDictionary<string,Seen> Cache=new(StringComparer.OrdinalIgnoreCase);
+    static Seen? Cached(string path){
+        while(Cache.TryGetValue(path,out var seen)){
+            if(seen.Retry is not {Active:false})return seen;
+            if(Cache.TryRemove(new KeyValuePair<string,Seen>(path,seen)))break;
+        }
+        return null;
+    }
     static Seen? Lookup(string path){
-        if(!Cache.TryGetValue(path,out var seen))return null;
+        if(Cached(path) is not {} seen)return null;
         var file=new FileInfo(path);
         try{
             // Exists also returns false for inaccessible paths. Read the stamp
@@ -41,7 +60,7 @@ internal static class LocalProgrammeQuality {
     internal static bool KnownLow(string file)=>TryGet(file,out var w,out var h)&&!ProgrammeQuality.MeetsMinimum(w,h);
     internal static string? Issue(string file)=>Lookup(Path.GetFullPath(file))?.Error;
     internal static string? Issue(LocalEpisodeFile file)=>
-        Cache.TryGetValue(file.Path,out var seen)&&seen.Bytes==file.Bytes&&seen.Written==file.LastWriteUtc?seen.Error:null;
+        Cached(file.Path) is {} seen&&seen.Bytes==file.Bytes&&seen.Written==file.LastWriteUtc?seen.Error:null;
     internal static string? Resolution(int width,int height)=>ProgrammeQuality.MeetsMinimum(width,height)?null:
         $"画幅 {width}×{height} 低于 1080p（1920×1080），待补高清原片";
 
@@ -52,10 +71,12 @@ internal static class LocalProgrammeQuality {
             Cache[info.FullName]=new(info.Length,info.LastWriteTimeUtc,width,height,null,Resolution(width,height));
     }
 
-    internal static async Task<MediaInfo> ProbeAsync(string file,string encoder,CancellationToken ct,bool refresh=false){
+    internal static async Task<MediaInfo> ProbeAsync(string file,string encoder,CancellationToken ct,bool refresh=false,
+        TimeProvider? clock=null){
         ct.ThrowIfCancellationRequested();
         var path=Path.GetFullPath(file);
-        if(!refresh&&Lookup(path) is {} seen){
+        var seen=Lookup(path);
+        if(!refresh&&seen!=null){
             if(seen.Media!=null)return seen.Media;
             if(seen.Error!=null&&seen.Width==0)throw new LocalProgrammeException(seen.Error);
         }
@@ -80,8 +101,17 @@ internal static class LocalProgrammeQuality {
         }catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException||
                                   ex is OperationCanceledException&&timeout.IsCancellationRequested){
             ct.ThrowIfCancellationRequested();
-            const string reason="无法核实音视频或分辨率，文件损坏或不可读，待补";
-            Cache[path]=new(stamp.Length,stamp.LastWriteTimeUtc,0,0,null,reason);
+            bool temporary=ex is not InvalidDataException;
+            string reason=temporary?"暂时无法读取音视频信息，2 分钟后可自动复查":"音视频轨道、时长或分辨率无效，待补";
+            // Keep a confirmed rejection, e.g. a measured low resolution, if
+            // a forced refresh could not read the file. A late failure must
+            // not overwrite a newer successful inspection for the same path.
+            if(!temporary||seen is not {Error:not null,Retry:null}){
+                var failure=new Seen(stamp.Length,stamp.LastWriteTimeUtc,0,0,null,reason,
+                    temporary?new RetryWindow(clock??TimeProvider.System):null);
+                if(seen==null)Cache.TryAdd(path,failure);
+                else Cache.TryUpdate(path,failure,seen);
+            }
             throw new LocalProgrammeException(reason,ex);
         }
         var current=new FileInfo(path);

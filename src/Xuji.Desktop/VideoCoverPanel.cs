@@ -16,19 +16,29 @@ internal sealed class VideoCoverPanel:UserControl {
     string path="",proof="";
     string? rawPath;
     byte[]? selected;
+    bool manualSelection,applyingPreference;
     PostingCoverMode preferred;
     VideoCoverFrame[] available=[];
     internal void Prefer(PostingCoverMode mode){
         preferred=mode;
-        if(available.Length==0)return;
+        // Keep the latest default for the next sample batch. A user choice
+        // belongs to this file and digest until Reset or an explicit resample.
+        if(manualSelection||available.Length==0)return;
         var next=PostingPreferences.SelectFrame(available,preferred);
         var index=Array.IndexOf(available,next);
-        if(index>=0&&index<choices.Children.Count&&choices.Children[index] is RadioButton choice)
-            choice.IsChecked=true;
+        if(index>=0&&index<choices.Children.Count&&choices.Children[index] is RadioButton choice){
+            applyingPreference=true;
+            try{choice.IsChecked=true;}finally{applyingPreference=false;}
+        }
     }
     bool deferred;
     readonly List<Image> thumbnails=new();
-    public VideoCoverPanel(){
+    internal delegate Task<(VideoCoverFrame[]? Frames,bool Verified)> FrameSampler(
+        string file,string digest,string? source,CancellationToken ct);
+    readonly FrameSampler sample;
+    public VideoCoverPanel():this(SampleLocal){}
+    internal VideoCoverPanel(FrameSampler sample){
+        this.sample=sample;
         var head=new DockPanel{Margin=new Thickness(0,4,0,5)};
         DockPanel.SetDock(again,Dock.Right);
         head.Children.Add(again);head.Children.Add(label);
@@ -48,7 +58,7 @@ internal sealed class VideoCoverPanel:UserControl {
     public void Reset(){
         pending?.Cancel();pending=null;
         deferred=false;sampling=Task.CompletedTask;
-        path=proof="";rawPath=null;selected=null;available=[];
+        path=proof="";rawPath=null;selected=null;available=[];manualSelection=false;
         foreach(var thumb in thumbnails)thumb.Source=null;
         thumbnails.Clear();choices.Children.Clear();
         Visibility=Visibility.Collapsed;
@@ -90,23 +100,29 @@ internal sealed class VideoCoverPanel:UserControl {
         };
         return thumb;
     }
+    static Task<(VideoCoverFrame[]? Frames,bool Verified)> SampleLocal(string file,string digest,string? source,CancellationToken ct)=>
+        Task.Run<(VideoCoverFrame[]?,bool)>(async()=>{
+            string? encoder;
+            double? seconds;
+            using(var db=new Store(RuntimePaths.Database)){
+                encoder=db.ConfiguredEncoder();
+                if(encoder==null)return (null,false);
+                seconds=await db.CoverProgrammeAsync(encoder,file,digest,ct,source).ConfigureAwait(false);
+            }
+            ct.ThrowIfCancellationRequested();
+            var frames=await VideoCoverFrames.SampleAsync(encoder,file,ct,seconds).ConfigureAwait(false);
+            return (frames,seconds.HasValue);
+        },ct);
     async Task SampleAsync(string file,string digest,string? source){
         label.Text="视频封面 · 正在从本地成片抽帧…";
         again.IsEnabled=false;
         using var operation=new CancellationTokenSource();
         pending=operation;
         try{
-            string? encoder;
-            using(var db=new Store(RuntimePaths.Database))encoder=db.ConfiguredEncoder();
-            if(encoder==null){label.Text="请在环境与路径配置 FFmpeg 后重试。";return;}
-            var seconds=await Task.Run(async ()=>{
-                using var db=new Store(RuntimePaths.Database);
-                return await db.CoverProgrammeAsync(encoder,file,digest,operation.Token,source);
-            },operation.Token);
+            var (frames,verified)=await sample(file,digest,source,operation.Token);
             if(operation.IsCancellationRequested)return;
-            var range=seconds.HasValue?"正片范围已核":"正片边界待核，请确认画面";
-            var frames=await VideoCoverFrames.SampleAsync(encoder,file,operation.Token,seconds);
-            if(operation.IsCancellationRequested)return;
+            if(frames==null){label.Text="请在环境与路径配置 FFmpeg 后重试。";return;}
+            var range=verified?"正片范围已核":"正片边界待核，请确认画面";
             foreach(var frame in frames){
                 var thumb=Thumbnail(frame.Jpeg);thumbnails.Add(thumb);
                 var time=TimeSpan.FromSeconds(frame.Seconds).ToString(@"hh\:mm\:ss");
@@ -115,10 +131,16 @@ internal sealed class VideoCoverPanel:UserControl {
                         thumb,new TextBlock{Text=time,FontSize=12,Margin=new Thickness(0,3,0,0),HorizontalAlignment=HorizontalAlignment.Center}}}};
                 option.SetResourceReference(StyleProperty,"Creator.Cover");
                 System.Windows.Automation.AutomationProperties.SetName(option,"视频封面 "+time);
-                option.Checked+=(_,_)=>{
+                void Choose(bool manual){
+                    if(option.IsChecked!=true||!ReferenceEquals(option.Parent,choices))return;
+                    manualSelection=manual;
                     selected=frame.Jpeg;
-                    label.Text="视频封面 · 已选 "+time+" · "+range;
-                };
+                    label.Text="视频封面 · "+(manual?"手选 ":"自动选择 ")+time+" · "+range;
+                }
+                // Checked includes keyboard navigation. Clicking the already
+                // checked recommendation only raises Click, and still pins it.
+                option.Checked+=(_,_)=>Choose(!applyingPreference);
+                option.Click+=(_,_)=>{if(!manualSelection)Choose(true);};
                 choices.Children.Add(option);
             }
             available=frames;

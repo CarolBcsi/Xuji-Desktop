@@ -17,12 +17,14 @@ public partial class MainWindow {
         new("Tails","更换加长视频","自定义设置","片尾 尾片 尾段 拼接顺序 加长素材 快速版 最长档 第一档 第二档",w=>w.EditEndings(w)),
         new("Plan","查看上传顺序","排片与投稿","手动调整 排队顺序 排片顺序 手动排序 队列顺序 下一集 先上传 恢复自动排序",w=>w.CustomTool("ordering")),
         new("Presets","排片方案与封面","自定义设置","排片方案 模板 保存方案 上传优先级 封面设置 封面偏好 同番顺序",w=>w.ShowCustomSettings()),
+        new("CollectionCovers","按合集选封面","排片与投稿","合集封面 合集取帧 单独设置封面 按合集设置封面 自动取帧",w=>w.CustomTool("collectionCovers")),
         new("Inspect","广告与字幕检查","我的追番","广告 字幕 查广告 扫码下载 画面抽检 博彩 OCR 简中 繁中 字幕组",PlaybackInspectionWindow.ShowLatest),
         new("Sources","来源顺序","我的追番","源站 来源 线路黑名单 受限站点 换网 站点暂停 优先来源 来源管理 屏蔽线路",w=>w.CustomTool("sources")),
         new("Space","空间管理","设置与维护","缓存 垃圾 硬盘 磁盘占用 自动清理 回收空间",w=>w.CustomTool("storage")),
-        new("Progress","逐集进度","我的追番","本番进度 查看选源 选源 缺原片 缺集 未见原片 缺片 补下载 下载进度 缺集清单 单集选源 来源记录",w=>w.ShowCurrentEpisodes()),
+        new("Progress","逐集进度","我的追番","本番进度 查看选源 选源 缺原片 缺集 未见原片 缺片 补下载 下载进度 缺集清单 单集选源 来源记录 优先下载 优先下载此集 先下载 取消优先",w=>w.ShowCurrentEpisodes()),
         new("Add","添加追番","我的追番","添加番剧 搜番 搜索番剧 追新番 番剧日历 新番时间表 Bangumi",w=>w.ShowBangumi()),
         new("Receipts","本机回执","投稿与回查","本机记录 投稿回执 回执 核序结果 受理记录",w=>w.OpenJournalShortcut("all",true)),
+        new("PartReceipts","分 P 回执","回执与核序","分P明细 断点 分P进度 合并待核 分P传输 每个P 续传 分段状态",w=>w.OpenJournalShortcut("parts",true)),
         new("Pending","提交待核","本机回执","待核 结果不明 提交结果未知 投稿待核 重复投稿",w=>w.OpenJournalShortcut("pending",true)),
         new("Interrupted","提交前中断","本机回执","406 中断 未提交 传输中断 未提交待复核",w=>w.OpenJournalShortcut("interrupted",true)),
         new("Missing","目录未见","本机回执","稿件消失 目录待核 缺失待回查 找不到稿件",w=>w.OpenJournalShortcut("missing",true)),
@@ -32,6 +34,7 @@ public partial class MainWindow {
         new("InReview","审核中","本机回执","审核进度 待审核 审核结果",w=>w.OpenJournalShortcut("audit",true)),
         new("Membership","待核入集","本机回执","回查入集 等待入集 未入集 缺失合集",w=>w.OpenJournalShortcut("membership",true)),
         new("ReviewLog","审核与修订","投稿与回查","修订 编辑旧稿 加长修订 审核记录 复审",w=>w.PostTool(5)),
+        new("CaptionLabels","字幕标注核对","稿件与合集","字幕标注 字幕差异 合集字幕 标题不一致 简繁不一致 合集展示名 单集展示名 合集总名",w=>w.OpenCaptionLabels()),
         new("Collections","管理合集","投稿与回查","合集管理 合集名称 合集成员 绑定稿件",w=>w.PostTool(9)),
         new("Order","合集核序","投稿与回查","合集顺序 排序重复 缺话 集号顺序",w=>w.PostTool(8)),
         new("Batch","批量投稿","投稿与回查","批量上传 多集上传 多P上传 多文件",w=>w.PostTool(10)),
@@ -120,6 +123,12 @@ public partial class MainWindow {
             Status.Text=tool.Name+"暂时无法打开，请核对账号或本机资料。";
         }
     }
+    void OpenCaptionLabels(){
+        ShowCreator();
+        var pane=EnsureCreator();
+        if(!pane.TryBrowsePostPage(1,false)||!pane.ShowCaptionLabels())
+            Status.Text="请先登录并同步账号目录，再查看合集和单集的字幕标注。";
+    }
     void OpenJournalShortcut(string state,bool localOnly){
         ShowCreator();
         if(!EnsureCreator().OpenReceiptFilter(state,localOnly))
@@ -133,6 +142,7 @@ public partial class MainWindow {
 }
 
 public sealed partial class CreatorWorkspace {
+    internal bool ShowCaptionLabels()=>HasCurrentDirectory&&library.OpenCaptions();
     internal bool TryBrowsePostPage(int index,bool holds){
         if(!CanOpenPostPage(index))return false;
         OpenPostPage(index);

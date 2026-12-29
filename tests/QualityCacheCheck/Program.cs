@@ -52,5 +52,73 @@ try{
     }catch(InvalidOperationException ex)when(ex.Message.Contains("ffprobe")){
         Check(LocalProgrammeQuality.TryGet(file,out _,out _),"强制核验仍需真实工具，工具未配置不影响原记录");
     }
+    // An exclusive read fails before any process can start. All other probes
+    // use an invalid encoder so that they only exercise the cache boundary.
+    var encoder=Path.Combine(root.FullName,"ffmpeg.exe");
+    File.WriteAllBytes(encoder,[]);
+    File.WriteAllBytes(Path.Combine(root.FullName,"ffprobe.exe"),[]);
+    var clock=new ProbeClock();
+    var cooldown=TimeSpan.FromMinutes(2);
+    async Task<string> Busy(bool refresh=false){
+        using var locked=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None);
+        try{await LocalProgrammeQuality.ProbeAsync(file,encoder,default,refresh,clock);}
+        catch(LocalProgrammeException ex)when(ex.InnerException is IOException){return ex.Message;}
+        throw new Exception("文件独占期间不应取得媒体信息");
+    }
+    async Task<bool> ProbeDeferred(){
+        try{await LocalProgrammeQuality.ProbeAsync(file,"",default);}
+        catch(LocalProgrammeException ex)when(ex.InnerException==null){return true;}
+        catch(InvalidOperationException ex)when(ex.Message.Contains("ffprobe")){return false;}
+        throw new Exception("未配置工具，不能把临时故障或旧排片提示当作探测成功");
+    }
+    var reason=await Busy(refresh:true);
+    Check(reason.Contains("复查")&&!reason.Contains("损坏")&&LocalProgrammeQuality.Issue(file)==reason&&
+        LocalProgrammeQuality.Issue(snapshot)==reason&&!LocalProgrammeQuality.TryGet(file,out _,out _)&&
+        !LocalProgrammeQuality.KnownLow(file)&&await ProbeDeferred(),"临时占用覆盖过时的高清提示，两个入口共用本集退避，不误判为低清或损坏");
+    Check(LocalProgrammeQuality.Issue(snapshot with{Bytes=99})==null&&LocalProgrammeQuality.Issue(snapshot)==reason,
+        "旧盘点快照不污染当前暂缓");
+    try{await LocalProgrammeQuality.ProbeAsync(file,"",new CancellationToken(true));throw new Exception("取消失效");}
+    catch(OperationCanceledException){Check(LocalProgrammeQuality.Issue(file)==reason,"主动取消不覆盖已记录的暂缓");}
+    clock.Utc=clock.Utc.AddDays(30);
+    Check(await ProbeDeferred(),"系统时间快进不能跳过退避");
+    clock.Utc=clock.Utc.AddDays(-60);
+    clock.Ticks+=cooldown.Ticks-1;
+    Check(await ProbeDeferred()&&LocalProgrammeQuality.Issue(snapshot)==reason,"系统时间回退后，单调计时到期前仍暂缓");
+    clock.Ticks++;
+    Check(LocalProgrammeQuality.Issue(snapshot)==null&&LocalProgrammeQuality.Issue(file)==null&&!await ProbeDeferred(),
+        "盘点入口到期解除暂缓，无需改动文件或重启，探测仍需工具");
+    await Busy();
+    clock.Ticks+=cooldown.Ticks;
+    Check(LocalProgrammeQuality.Issue(file)==null&&!await ProbeDeferred(),"路径入口独立清除过期故障");
+    await Busy();
+    clock.Ticks+=cooldown.Ticks;
+    Check(!LocalProgrammeQuality.TryGet(file,out _,out _),"过期绝不等于已核实画幅");
+    clock.Ticks-=cooldown.Ticks;
+    Check(!await ProbeDeferred(),"画幅查询移除过期记录，计时器回退不能使之复活");
+    await Busy();
+    clock.Ticks+=cooldown.Ticks;
+    Check(!await ProbeDeferred(),"未经过排片刷新时，探测入口也能按期重试");
+    await Busy();
+    clock.Ticks--;
+    Check(!await ProbeDeferred(),"单调计时器异常回退时重新核验，不无限等待");
+    await Busy();
+    File.WriteAllBytes(file,[1,2,3,4]);
+    File.SetLastWriteTimeUtc(file,stamp);
+    Check(!await ProbeDeferred()&&LocalProgrammeQuality.Issue(snapshot)==null,"更换原片立即失效旧失败记录");
+    Restore();
+    await Busy();
+    Seed();
+    await Busy(refresh:true);
+    clock.Ticks+=cooldown.Ticks*10;
+    Check(HasHint()&&LocalProgrammeQuality.KnownLow(file)&&LocalProgrammeQuality.Issue(file)==LocalProgrammeQuality.Issue(snapshot),
+        "已确认低清覆盖临时失败，后续强制探测遇占用或时钟推进都不清除低清结论");
     Console.WriteLine($"共通过 {count} 项");
 }finally{root.Delete(true);}
+
+sealed class ProbeClock:TimeProvider {
+    internal DateTimeOffset Utc=DateTimeOffset.UnixEpoch.AddYears(50);
+    internal long Ticks;
+    public override DateTimeOffset GetUtcNow()=>Utc;
+    public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+    public override long GetTimestamp()=>Ticks;
+}

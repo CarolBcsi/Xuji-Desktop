@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using Xuji.Core;
 
+if(args is ["--progress-only",var progressRoot]){PartProgressReadChecks.Run(progressRoot);return;}
 bool parallel=args is [_,_,"--parallel-series" or "--parallel-series-conflict"];
 if((parallel?args[..2]:args) is not [var encoder,var sandbox]||!Path.GetFullPath(sandbox).StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException("需要本机 FFmpeg 和 E 盘隔离目录。");
@@ -103,6 +104,9 @@ origins[1]=origins[0];
 var receipt=await command.SubmitAsync(RuntimePaths.Database,progress,ct);
 Check(mock.Writes==1&&mock.Tickets==2&&mock.Merges==2&&receipt.Aid==201&&receipt.Stage=="已受理"&&
     db.NativePosts(99).Single()==receipt&&receipt.Sha256==digest,"两个 P 分别上传并合并，一次提交只保存一份首 P 回执");
+Check(db.ReadPartProgress(receipt) is {Total:2,MergedCount:2,PendingCount:0,Checkpoint:"none"}&&
+    db.ReadPartProgress(receipt with{Aid=202})==null&&db.ReadPartProgress(receipt with{Bvid="BV0000000202"})==null,
+    "已受理合辑使用完整媒体清单，拒绝其他 AID、BV 的回执");
 Check(mock.Titles.SequenceEqual(["第2话","第3话"])&&mock.Files.SequenceEqual(["store1","store2"]),
     "确认后冻结清单，实际字节、远端编号和分 P 标题顺序一致");
 Check(progress.Bytes.Count>=2&&progress.Bytes.SequenceEqual(progress.Bytes.OrderBy(x=>x))&&
@@ -191,6 +195,8 @@ async Task Scenario(int uid,string scenario){
     catch(InvalidDataException)when(scenario=="ambiguous"){
         Check(sink.Writes==1&&db.NativePosts(uid).Single().Stage=="提交待核"&&db.PartCoverage(uid).Contains((72L,3)),
             "平台回执不完整保留所有 P 的占位");
+        Check(db.ReadPartProgress(db.NativePosts(uid).Single()) is {Total:2,MergedCount:2,Checkpoint:"none"}&&sink.Writes==1,
+            "提交待核仍可查看本机合并记录，不能领取断点或补发");
     }
     catch(PreSubmitInterruption failure)when(scenario=="storage-500"){
         var saved=db.NativePosts(uid).Single();

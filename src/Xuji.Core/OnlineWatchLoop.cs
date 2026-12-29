@@ -6,6 +6,39 @@ public sealed record OnlineWatchStatus(string Show,int Subject,int Season,DateTi
 // intent, install a scheduled task or infer permission to obtain any media.
 public static class OnlineWatchLoop {
     public static Task RunAsync(string database,IProgress<string>? progress,CancellationToken token,bool integrated=false)=>
+        RunCoreAsync(database,progress,token,integrated,null);
+    internal static Task RunIntegratedAsync(string database,IProgress<string>? progress,CancellationToken token,long generation)=>
+        RunCoreAsync(database,progress,token,true,generation);
+
+    // Retry only a read of the original control and mode. No work delegate,
+    // HTTP operation or write can be replayed here. Keep the caller's context
+    // for the desktop's progress control and its existing Store connection.
+    internal static async Task<bool> CheckPreparationAsync(long expected,Func<(string Intent,long Generation)> control,
+        Func<WorkMode> mode,Action waiting,TimeSpan interval,CancellationToken token){
+        while(true){
+            token.ThrowIfCancellationRequested();
+            try{return control()==("simulation",expected)&&mode()==WorkMode.Prepare;}
+            catch(Exception error)when(!token.IsCancellationRequested&&LocalReadContention.IsTemporary(error)){
+                waiting();
+                await Task.Delay(interval,token);
+            }
+        }
+    }
+    internal const string WatchBusy="本机队列暂被占用，20 秒后重新核对查集任务。";
+    static async Task<Store> OpenWatchStore(string path,bool hasGeneration,IProgress<string>? progress,CancellationToken token){
+        while(true){
+            token.ThrowIfCancellationRequested();
+            // Do not initialise a replacement library if the original vanished
+            // during the wait. The caller still owns its original watch lock.
+            if(!File.Exists(path))throw new InvalidOperationException("请先建立番库。");
+            try{return new Store(path);}
+            catch(Exception error)when(hasGeneration&&!token.IsCancellationRequested&&LocalReadContention.IsTemporary(error)){
+                progress?.Report(WatchBusy);
+                await Task.Delay(TimeSpan.FromSeconds(20),token).ConfigureAwait(false);
+            }
+        }
+    }
+    static Task RunCoreAsync(string database,IProgress<string>? progress,CancellationToken token,bool integrated,long? generation)=>
         Task.Run(async ()=>{
             token.ThrowIfCancellationRequested();
             string path=Path.GetFullPath(database);
@@ -18,12 +51,23 @@ public static class OnlineWatchLoop {
             // Ownership lives on the file handle, not its contents, so process death
             // releases it. Never remove an old marker or open two schedulers.
             using(claim)
-            using(var store=new Store(path)){
+            using(var store=await OpenWatchStore(path,generation.HasValue,progress,token).ConfigureAwait(false)){
                 using var scope=CancellationTokenSource.CreateLinkedTokenSource(token);
-                var control=store.Control();
-                var companion=integrated&&RuntimePaths.TestDirectory==null&&control.Intent=="simulation"&&store.Dispatch().Mode==WorkMode.Prepare
+                (string Intent,long Generation) control;
+                bool preparing;
+                if(generation is {} original){
+                    if(!await CheckPreparationAsync(original,store.Control,()=>store.Dispatch().Mode,
+                        ()=>progress?.Report(WatchBusy),TimeSpan.FromSeconds(20),token).ConfigureAwait(false))return;
+                    control=("simulation",original);
+                    preparing=true;
+                }else{
+                    control=store.Control();
+                    preparing=control.Intent=="simulation"&&store.Dispatch().Mode==WorkMode.Prepare;
+                }
+                token.ThrowIfCancellationRequested();
+                var companion=integrated&&RuntimePaths.TestDirectory==null&&preparing
                     ?Task.Run(()=>Store.RunCatalogCompanion(path,control.Generation,scope.Token)):Task.CompletedTask;
-                try{await store.WatchPublicUpdates(progress,token,integrated).ConfigureAwait(false);}
+                try{await store.WatchPublicUpdates(progress,token,integrated,control,preparing).ConfigureAwait(false);}
                 finally{scope.Cancel();await companion.ConfigureAwait(false);}
             }
         },token);
@@ -226,9 +270,8 @@ public sealed partial class Store {
             .Select(h=>h.Source).ToHashSet();
     }
 
-    internal async Task WatchPublicUpdates(IProgress<string>? progress,CancellationToken token,bool integrated=false){
-        var control=Control();
-        bool preparing=control.Intent=="simulation"&&Dispatch().Mode==WorkMode.Prepare;
+    internal async Task WatchPublicUpdates(IProgress<string>? progress,CancellationToken token,bool integrated,
+        (string Intent,long Generation) control,bool preparing){
         if(!preparing)ShelfStopped();
         InitOnlineWatch();InitShelf();
         var network=new WatchNetworkRecovery();
@@ -236,7 +279,11 @@ public sealed partial class Store {
         var checkedTotals=new HashSet<(string,int,int)>();
         while(true){
             token.ThrowIfCancellationRequested();
-            if(Control()!=control){progress?.Report("主队列代次变化，自动查集已停止。");return;}
+            bool currentControl=integrated&&preparing?
+                await OnlineWatchLoop.CheckPreparationAsync(control.Generation,Control,()=>Dispatch().Mode,
+                    ()=>progress?.Report(OnlineWatchLoop.WatchBusy),TimeSpan.FromSeconds(20),token).ConfigureAwait(false):
+                Control()==control;
+            if(!currentControl){progress?.Report("主队列代次变化，自动查集已停止。");return;}
             var connection=WatchNetworkState.Read();
             var change=network.Observe(connection,Environment.TickCount64);
             var resumed=change is WatchNetworkChange.Restored or WatchNetworkChange.Direct;

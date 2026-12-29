@@ -56,7 +56,7 @@ public sealed partial class CreatorWorkspace {
         if(groups.Values.Any(c=>c==null)){
             batchPost.Report("有作品未能确定分区，请先在「排片与投稿」逐集核对分区。");return;
         }
-        var preference=queue.SelectedPreferences.Cover;
+        var preference=CaptureCoverPlan();
         var accepted=new ConcurrentQueue<NativePost>();
         var path=RuntimePaths.Database;
         bool success=false;
@@ -96,7 +96,7 @@ public sealed partial class CreatorWorkspace {
 
     internal static async Task PostBatchAsync(BatchPostRequest request,string path,NativeCreator active,
         NativeIdentity owner,CreatorDirectory directory,Dictionary<string,NativeCategory?> groups,
-        PostingCoverMode preference,ConcurrentQueue<NativePost> accepted,IProgress<(string,double?)> progress,CancellationToken ct){
+        CoverPlan preference,ConcurrentQueue<NativePost> accepted,IProgress<(string,double?)> progress,CancellationToken ct){
         using var lease=new Store(path);
         var generation=lease.Control();
         var encoder=lease.ConfiguredEncoder()??throw new InvalidDataException("未配置 FFmpeg。");
@@ -160,7 +160,7 @@ public sealed partial class CreatorWorkspace {
             var seconds=row.Parts!=null&&row.PartOrigins?.Length==1?row.Parts[0].Duration:
                 await db.CoverProgrammeAsync(encoder,row.File,hash,token,(row.PartOrigins?[0]??row).Fresh?.Local?.Raw.Path);
             var images=await VideoCoverFrames.SampleAsync(encoder,row.File,token,seconds);
-            var jpeg=PostingPreferences.SelectFrame(images,preference).Jpeg;
+            var jpeg=PostingPreferences.SelectFrame(images,preference.For(row.Collection)).Jpeg;
             Guard();
             var meter=new Progress<NativeProgress>(x=>progress.Report((
                 $"{label} · {x.Step} · 已受理 {accepted.Count}/{rows.Length}",x.Total>0?(double)x.Bytes/x.Total:null)));

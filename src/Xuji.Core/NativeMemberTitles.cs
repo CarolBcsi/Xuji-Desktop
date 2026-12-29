@@ -28,6 +28,8 @@ internal static class NativeMemberTitles {
         Sources.TryGetValue(group,out var source)&&source.Uid==uid&&source.Labels.TryGetValue(video.Aid,out var label)&&
         label.Id==id&&label.Cid==cid&&label.Display==expected&&(label.ArchiveTitle==null||label.ArchiveTitle==video.Title)&&
         (label.ArchiveBvid==null||label.ArchiveBvid==video.Bvid)&&(label.MemberBvid==null||label.MemberBvid==video.Bvid);
+    internal static Label? MemberLabel(NativeMembers group,long uid,long aid)=>
+        Sources.TryGetValue(group,out var source)&&source.Uid==uid?source.Labels.GetValueOrDefault(aid):null;
     internal static void Bind(CreatorDirectory directory,long uid,Dictionary<long,NativeMembers> members,
         Dictionary<long,DirectoryVideo?> videos,CreatorDirectory? previous,NativeDirectoryPrefetch? read){
         if(uid<=0)return;
@@ -52,6 +54,8 @@ internal static class NativeMemberTitles {
         }
         if(entries.Count>0)Reports.Add(directory,new(uid,entries));
     }
+    internal static bool BoundToDifferentAccount(CreatorDirectory directory,long uid)=>
+        Reports.TryGetValue(directory,out var report)&&report.Uid!=uid;
     internal static Label? Evidence(CreatorDirectory directory,DirectorySeason group,DirectoryVideo? video,long? uid)=>
         video!=null&&Reports.TryGetValue(directory,out var report)&&(uid==null||report.Uid==uid)&&
         report.Entries.TryGetValue(video.Aid,out var entry)&&ReferenceEquals(entry.Group,group)&&

@@ -34,7 +34,7 @@ public sealed partial class CreatorWorkspace {
             if(page==1){
                 if(data==null)library.SetVideos(displayDetails.Select(x=>
                     new DirectoryVideo(x.Aid,x.Bvid,x.Title,x.State,x.Status+" "+x.Reason)).ToArray());
-                else library.SetDirectory(data);
+                else library.SetAccountDirectory(data,displayUid);
             }else{
                 using var db=new Store(RuntimePaths.Database);
                 switch(page){

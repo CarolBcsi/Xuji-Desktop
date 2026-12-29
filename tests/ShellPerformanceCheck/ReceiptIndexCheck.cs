@@ -85,6 +85,69 @@ partial class Program {
         var other=videos[1] with{Title=video.Title};
         var revisionIndex=new CreatorWorkspace.ReceiptReviewIndex(gone);
         var missingIndex=new NativeReceiptIndex(gone);
+        var held=first with{Action=NativeReview.SexualHold,Reason="色情 · 私有审核原文"};
+        foreach(var bad in new[]{held with{Uid=post.Uid+1},held with{Collection=1+post.Collection},held with{Episode=post.Episode+1},
+            held with{Aid=post.Aid+1},held with{Bvid=other.Bvid},held with{Title="旧标题"}}){
+            var projected=WithReview(gone,bad).GetProperty("review");
+            Check(projected.GetProperty("state").GetString()=="none"&&projected.GetProperty("attempt").ValueKind==JsonValueKind.Null&&
+                !projected.GetProperty("canSubmitRevision").GetBoolean(),"MCP 审核字段不套用另一账号、合集、集号或稿件的保护");
+        }
+        var forbidden=first with{Reason="原稿禁止投稿 · 私有审核原文"};
+        var rights=first with{Reason="权利人投诉 · 私有审核原文"};
+        foreach(var (review,kind,step) in new[]{(held,"单集停投","停投"),(forbidden,"投稿受限","投稿限制"),
+            (rights,"权利限制","授权"),(first with{Reason=NativeReview.OriginalCopyrightRestriction},"权利限制","授权")}){
+            foreach(var info in new MissingReceiptDiagnostic?[]{null,protectedInfo}){
+                var display=CreatorWorkspace.MissingReviewProtection(post,missingIndex,review,info)!;
+                var projected=WithReview(gone,review,info);
+                Check(display!=null&&display.Online==(info==null?"目录未见":"已删除")+" · "+kind&&
+                    CreatorWorkspace.IsMissingReviewProtection(display.Online)&&
+                    CreatorWorkspace.HomeReceiptKey(display)=="protected"&&
+                    CreatorWorkspace.MatchesReceiptFilter(display,"protected")&&!CreatorWorkspace.MatchesReceiptFilter(display,"missing")&&
+                    CreatorWorkspace.MatchesReceiptFilter(display,"review")&&!CreatorWorkspace.MatchesReceiptFilter(display,"processing")&&
+                    CreatorLabels.ReceiptStep(display).Contains(step)&&CreatorLabels.ReceiptNext(display).Contains("暂不重发")&&
+                    !display.Message.Contains("私有审核原文")&&!display.Message.Contains("补投")&&
+                    (info==null||display.Message.Contains(info.Message))&&
+                    projected.GetProperty("onlineState").GetString()=="lookup_pending"&&
+                    projected.GetProperty("platformState").ValueKind==JsonValueKind.Null&&
+                    projected.GetProperty("workbenchGroup").GetString()=="protected"&&
+                    !projected.GetProperty("review").GetProperty("removalConfirmed").GetBoolean()&&
+                    !projected.GetProperty("review").GetProperty("canSubmitRevision").GetBoolean(),
+                    "独立审核保护保留目录证据，不开放补投 · "+kind+" · "+(info==null?"目录未见":"已删除"));
+            }
+        }
+        foreach(var row in new[]{held with{Uid=2},held with{Collection=999},held with{Episode=9},
+            held with{Aid=2},held with{Bvid=other.Bvid},held with{Title="旧标题"},first,retired,first with{Reason="锁定"}})
+            Check(CreatorWorkspace.MissingReviewProtection(post,missingIndex,row)==null&&
+                WithReview(gone,row).GetProperty("workbenchGroup").GetString()!="protected",
+                "不把身份不一致、普通锁定或历史退回判为单集保护");
+        foreach(var invalid in new[]{post with{Uid=0},post with{Collection=0},post with{Episode=0},post with{Aid=0},
+            post with{Bvid="BV"},post with{Bvid="BV0000?00001"},post with{Title=" "}})
+            Check(CreatorWorkspace.MissingReviewProtection(invalid,missingIndex,held with{Uid=invalid.Uid,Collection=invalid.Collection,
+                Episode=invalid.Episode,Aid=invalid.Aid,Bvid=invalid.Bvid,Title=invalid.Title})==null,
+                "本机回执和审核记录同时缺少有效身份时不归类");
+        Check(CreatorWorkspace.MissingReviewProtection(post,new NativeReceiptIndex(single),held)==null&&
+            CreatorWorkspace.MissingReviewProtection(post,new NativeReceiptIndex(single with{Videos=[]}),held)==null&&
+            CreatorWorkspace.MissingReviewProtection(post,new NativeReceiptIndex(gone with{Videos=[video with{Aid=2}]}),held)==null&&
+            CreatorWorkspace.MissingReviewProtection(post,new NativeReceiptIndex(gone with{Videos=[video with{Title="新标题"}]}),held)==null&&
+            CreatorWorkspace.MissingReviewProtection(post,NativeReceiptIndex.ForJournal(gone,false),held)==null&&
+            WithReview(single,held).GetProperty("workbenchGroup").GetString()=="published",
+            "原稿重现、目录保留旧成员、身份冲突或目录过期时不套用消失稿件保护");
+        var conflict=gone with{Videos=[other]};
+        Check(new CreatorWorkspace.ReceiptReviewIndex(conflict).AbsentHold(post,new NativeReceiptIndex(conflict),held,protectedInfo)
+                is {Online:"目录未见 · 单集停投"}&&
+            revisionIndex.AbsentHold(post,missingIndex,held,protectedInfo,new(video.Bvid,video.Title,0,now))==null&&
+            revisionIndex.AbsentHold(post with{Updated=gone.Captured},missingIndex,held)==null&&
+            WithReview(gone with{Captured=now.AddHours(-1)},held).GetProperty("workbenchGroup").ValueKind==JsonValueKind.Null,
+            "同名稿保留停投但不能确认删除，新回读、较旧目录和过期目录均不下结论");
+        var multiple=CreatorWorkspace.MissingReviewProtection(post,missingIndex,held with{Reason=rights.Reason});
+        Check(multiple is {Online:"目录未见 · 单集停投"}&&multiple.Message.Contains("权利")&&
+            multiple.Message.Contains("暂不重发"),"单集停投与独立权利限制同时存在时两项原因都可见");
+        foreach(var info in new[]{protectedInfo with{Episode=9},protectedInfo with{Checked=post.Updated.AddSeconds(-1)},
+            protectedInfo with{Result="Uncertain"},protectedInfo with{Code="OwnerMismatch"},protectedInfo with{Code="AccountMismatch"},
+            protectedInfo with{Code="DeletionConflict"},protectedInfo with{Evidence=protectedInfo.Evidence! with{Status="Conflicting"}},
+            protectedInfo with{Evidence=protectedInfo.Evidence! with{ApiCode=-403}}})
+            Check(CreatorWorkspace.MissingReviewProtection(post,missingIndex,held,info) is {Online:"目录未见 · 单集停投"},
+                "旧核对、归属冲突或不确定诊断不得把目录未见升级为删除");
         foreach(var row in new[]{retired,retired with{Action=NativeReview.Second,Attempt=1},
             retired with{Action=NativeReview.Repair,Passed=true}}){
             var projected=WithReview(gone,row);

@@ -100,12 +100,14 @@ public sealed partial class CreatorWorkspace {
             WorkflowStartRequested&&!armed?"starting":autoState is "held" or "cancelled"?"held":
             !armed?"unarmed":uploadScopePaused||observed?.UploadPaused==true?"uploadPaused":
             quota!=null?"quotaWait":frequency!=null?"frequencyWait":
-            preupload!=null?"preuploadWait":observed is not {Valid:true}?"limitCheck":"open";
+            preupload!=null?"preuploadWait":retryRankingAt!=null?"localReadWait":
+            observed is not {Valid:true}?"limitCheck":"open";
         var gate=new CreatorWorkflowGateSnapshot(gateState,gateState!="open",armed,loggedIn,paused,
             gateState switch{
                 "closed"=>"工作台已关闭。","loginRequired"=>"当前未登录。","paused"=>"自动操作已暂停。",
                 "unarmed"=>"未开启自动投稿授权。","uploadPaused"=>UploadOnlyPause,"quotaWait"=>QuotaLabel(quota!.Value),
                 "preuploadWait"=>PreuploadLabel(preupload!.Value),
+                "localReadWait"=>automaticHint.Text,
                 "limitCheck"=>"暂时无法核实本机投稿期限，等待重新读取。",
                 "verificationWait"=>VerificationLabel,"starting"=>"已保留启动请求，正在核对启动条件。",
                 "frequencyWait"=>FrequencyHoldLabel(frequency!.Value),"held"=>automaticHint.Text,_=>""

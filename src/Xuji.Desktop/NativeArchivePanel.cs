@@ -8,13 +8,14 @@ using Xuji.Core;
 
 namespace Xuji.Desktop;
 
-public sealed class NativeArchivePanel:UserControl {
+public sealed partial class NativeArchivePanel:UserControl {
     internal event Action<NativeArchiveItem[]>? DeleteRequested;
     internal Func<long,int,long?,CancellationToken,Task<ProcessingReport>>? ReadProcessing{get;set;}
     readonly DockPanel listing;
     readonly Button processing=new(){Content="处理进度",Name="InspectCreatorProcessing",Margin=new(5,0,0,0),
         Padding=new(9,4,9,4),ToolTip="选择一条稿件，查看各分 P、清晰度转码及审核状态"};
     void CloseProcessing(){
+        if(Content is CaptionOverview){Content=listing;return;}
         if(Content is not CreatorProcessingPanel pane)return;
         pane.Cancel();
         Content=listing;
@@ -129,6 +130,8 @@ public sealed class NativeArchivePanel:UserControl {
             videos.ToolTip="按住 Ctrl 多选，按住 Shift 连选。更改筛选后重新选择。";
             tools.Children.Add(old);tools.Children.Add(all);tools.Children.Add(clear);
             tools.Children.Add(processing);
+            tools.Children.Add(captions);
+            captions.Click+=(_,_)=>OpenCaptions();
             processing.Click+=async(_,_)=>await ShowProcessing();
             System.Windows.Automation.AutomationProperties.SetName(all,"全选筛选结果");
             System.Windows.Automation.AutomationProperties.SetName(clear,"清空选择");
@@ -169,6 +172,7 @@ public sealed class NativeArchivePanel:UserControl {
         tabs.Items.Add(new TabItem{Header="合集与成员",Content=pair});
         root.Children.Add(tabs);Content=root;
         PreviewKeyDown+=(_,e)=>{
+            if(Content is CaptionOverview)return;
             if(Content is CreatorProcessingPanel){
                 if(e.Key==Key.Escape){CloseProcessing();e.Handled=true;}
                 return;
@@ -221,7 +225,13 @@ public sealed class NativeArchivePanel:UserControl {
         groupFilter.SelectionChanged+=(_,_)=>Filter();
         SetDirectory(null);
     }
+    internal void SetAccountDirectory(CreatorDirectory directory,long uid){
+        // An exact report can outlive an account switch. Never expose an old
+        // account's labels, selected row or actions to the next one.
+        SetDirectory(uid<=0||NativeMemberTitles.BoundToDifferentAccount(directory,uid)?null:directory);
+    }
     public void SetDirectory(CreatorDirectory? directory){
+        captionDirectory=directory;
         if(directory==null)Show(new([],[]),"尚未同步。这里只显示账号可见的稿件、状态及平台返回的原因。");
         else Show(NativeArchive.Directory(directory),$"目录快照 · {directory.Captured.ToLocalTime():yyyy-MM-dd HH:mm}   稿件 {directory.Videos.Length} 条  ·  合集 {directory.Seasons.Length} 个   审核状态以同步时为准",true);
     }
@@ -229,6 +239,9 @@ public sealed class NativeArchivePanel:UserControl {
     public void SetOpenVideos(CreatorOpenVideo[] rows)=>Show(NativeArchive.Open(rows),"开放平台 · 只显示账号可见稿件，未返回合集关系；编号缺失仍保留该行。");
     void Show(NativeArchive next,string caption,bool full=false){
         if(Content is CreatorProcessingPanel pane&&(!full||!next.Videos.Any(x=>x.Aid==pane.Aid&&x.Bvid==pane.Bvid)))CloseProcessing();
+        if(Content is CaptionOverview)Content=listing;
+        if(!full)captionDirectory=null;
+        captions.IsEnabled=full&&next.Groups.Length>0;
         live=full;
         source.Text=caption;data=next;
         reviewIds=data.Videos.Where(x=>x.Aid>0&&NeedsReview(x.State,x.Reason)).Select(x=>x.Aid!.Value).ToHashSet();

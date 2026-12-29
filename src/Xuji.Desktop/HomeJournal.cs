@@ -20,6 +20,44 @@ public sealed partial class CreatorWorkspace {
     };
     internal static NativeReceiptView RemovedRevisionView(NativeReceiptView view,NativeReview review)=>
         view with{Online=RemovedRevisionLabel,Message=RemovedRevisionMessage(review)};
+    internal const string MissingEpisodeHold="目录未见 · 单集停投",DeletedEpisodeHold="已删除 · 单集停投",
+        MissingRightsHold="目录未见 · 权利限制",DeletedRightsHold="已删除 · 权利限制",
+        MissingPublicationHold="目录未见 · 投稿受限",DeletedPublicationHold="已删除 · 投稿受限";
+    internal static bool IsMissingReviewProtection(string online)=>online is
+        MissingEpisodeHold or DeletedEpisodeHold or MissingRightsHold or DeletedRightsHold or
+        MissingPublicationHold or DeletedPublicationHold;
+    static bool SameReceiptReview(NativePost post,NativeReview review)=>
+        post.Uid>0&&post.Collection>0&&post.Episode>0&&post.Aid>0&&
+        post.Bvid is {Length:12}&&post.Bvid.StartsWith("BV",StringComparison.Ordinal)&&
+        post.Bvid.All(char.IsAsciiLetterOrDigit)&&!string.IsNullOrWhiteSpace(post.Title)&&
+        (review.Uid,review.Collection,review.Episode,review.Aid,review.Bvid,review.Title)==
+        (post.Uid,post.Collection,post.Episode,post.Aid,post.Bvid,post.Title);
+    // Caller supplies the current, complete account directory. Local review
+    // protection is independent of removal evidence and grants no permission.
+    internal static NativeReceiptView? MissingReviewProtection(NativePost post,NativeReceiptIndex index,
+        NativeReview? review,MissingReceiptDiagnostic? missing=null){
+        if(review==null||!SameReceiptReview(post,review)||!index.NoTrace(post))return null;
+        bool stopped=review.Action==NativeReview.SexualHold;
+        bool restricted=NativeReview.SubmissionForbidden(review.Reason);
+        if(!stopped&&!restricted)return null;
+        var view=index.View(post);
+        if(view.Online!="等待回查")return null;
+        bool rights=restricted&&(NativeReview.RightsComplaint(review.Reason)||review.Reason.Contains("版权")||
+            review.Reason.Contains("侵权")||review.Reason.Contains("未经授权")||review.Reason.Contains("未获授权"));
+        // Only a current, verified protection record can add deletion evidence.
+        if(missing is {Result:"Protected",Code:not ("OwnerMismatch" or "AccountMismatch" or "DeletionConflict")}&&
+           missing.Evidence is not {Deleted:true} or {ApiCode:0,ArchiveState:-100,Status:"Deleted" or "OwnerDeleted"})
+            view=ApplyAbsence(view,post,index,missing);
+        bool deleted=view.Online is "已删除 · 版权待核" or "已删除 · 受限待核";
+        string online=stopped?(deleted?DeletedEpisodeHold:MissingEpisodeHold):
+            rights?(deleted?DeletedRightsHold:MissingRightsHold):(deleted?DeletedPublicationHold:MissingPublicationHold);
+        string message=stopped?"涉色情单集停投。":"";
+        if(restricted)message+=rights?"原稿有权利或授权限制。":
+            review.Reason.Contains("禁止投稿")?"原稿审核记录明确禁止投稿。":"原稿有投稿限制。";
+        message+=stopped?"请在「停投与恢复」核对，暂不重发。":"请在「审核与修订」核对，暂不重发。";
+        if(view.Message.Length>0)message+=" "+view.Message;
+        return view with{Online=online,Message=message};
+    }
     internal static string HomeReceiptKey(NativeReceiptView row)=>row.Online switch{
         "已公开 · 已入集"=>"published",
         "未确认受理"=>"pending",
@@ -29,6 +67,7 @@ public sealed partial class CreatorWorkspace {
         RemovedRevisionLabel=>"revision",
         "锁定" or "退回" or "仅自见"=>"restricted",
         "原稿受限待核" or "已删除 · 版权待核" or "已删除 · 受限待核"=>"protected",
+        _ when IsMissingReviewProtection(row.Online)=>"protected",
         "审核中"=>"audit",
         "处理中" or "转码中"=>"transcoding",
         _ when row.Online.StartsWith("公开限流",StringComparison.Ordinal)=>"restricted",
@@ -75,7 +114,7 @@ public sealed partial class HomePanel {
         ("pending","提交结果不明确，等待核实，不能重复投稿。","#935713"),
         ("interrupted","中断发生在提交前，恢复前需核实当前任务及平台限制。","#935713"),
         ("restricted","包括退回、锁定、仅自己可见和公开限流。","#A33C4A"),
-        ("protected","原稿存在限制或版权记录，即使目录中已找不到也要保留保护。","#A33C4A"),
+        ("protected","单集停投、投稿限制或权利记录仍需核对。目录未见或原稿已删除时也保留保护。","#A33C4A"),
         ("revision","已核实原稿移除，保留原审核记录。接续修订仍须核对投稿设置和素材。","#414ABF"),
         ("missing","本次目录没有匹配稿件，不能仅凭缺失判为已删除。","#935713"),
         ("verify","核对身份、入集状态或已移除的原稿。","#935713")

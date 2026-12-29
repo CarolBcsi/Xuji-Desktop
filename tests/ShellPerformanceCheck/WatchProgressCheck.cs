@@ -104,6 +104,8 @@ partial class Program {
         var filter=Field<ComboBox>(live,"filter");
         var all=Field<Button>(live,"allShows");
         var routes=Field<Button>(live,"sourceDetails");
+        var priority=Field<Button>(live,"priority");
+        var priorityNote=Field<TextBlock>(live,"priorityNote");
         void WaitForRows(){
             var timer=Stopwatch.StartNew();
             while(grid.Items.Count==0&&timer.Elapsed<TimeSpan.FromSeconds(10)){Thread.Sleep(10);Drain();}
@@ -113,6 +115,11 @@ partial class Program {
         Check(live.IsVisible&&all.IsVisible&&shows.Items.Count==1&&grid.Items.Count==6&&
             grid.SelectedItem is LiveEpisodeLine{Episode:2}&&routes.IsEnabled,
             "点击直达本番并定位第一处缺口，可继续查看选源");
+        var priorityTime=Stopwatch.StartNew();
+        while(Field<CancellationTokenSource?>(live,"priorityRead")!=null&&priorityTime.Elapsed<TimeSpan.FromSeconds(8)){
+            Thread.Sleep(10);Drain();
+        }
+        Check(!priority.IsEnabled&&priorityNote.Text.Contains("开启追踪和下载"),"仅追踪时提示开启下载，不改变权限");
         CheckWidths(live,routes,"watch-episodes");
         void Inspect(int episode,Action openDialog,bool capture=false,bool changed=false){
             var target=false;var loaded=false;
@@ -163,7 +170,13 @@ partial class Program {
         Inspect(2,()=>Click(routes),changed:true);
         filter.SelectedIndex=6;
         Check(grid.Items.Count==1&&grid.SelectedItem is LiveEpisodeLine{Episode:2},"筛选未见原片排除重名、已有成片和待播");
-        filter.SelectedIndex=0;grid.SelectedIndex=4;
+        filter.SelectedIndex=0;grid.SelectedIndex=0;
+        Check(!priority.IsEnabled&&priorityNote.Text.Contains("已有原片"),"已有原片不提升本地出片任务");
+        grid.SelectedIndex=2;
+        Check(!priority.IsEnabled&&priorityNote.Text.Contains("待核对"),"文件重名待核时不可优先下载");
+        grid.SelectedIndex=3;
+        Check(!priority.IsEnabled&&priorityNote.Text.Contains("已有出片"),"已有出片时不重复下载");
+        grid.SelectedIndex=4;
         Check(!routes.IsEnabled,"未播且无有效来源的集数禁用选源");
         Click(all);
         Check(shows.Items.Count>=2&&!all.IsVisible&&grid.SelectedIndex==4,"返回全部作品保留本番及所选集数");

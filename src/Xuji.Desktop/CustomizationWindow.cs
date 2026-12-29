@@ -18,6 +18,9 @@ public partial class MainWindow {
     }
     internal void CustomTool(string key){
         switch(key){
+            case "collectionCovers":
+                NavigatePage("B站投稿与扫码登录");
+                EnsureCreator().OpenCollectionCovers();break;
             case "ordering":case "preferences":
                 NavigatePage("B站投稿与扫码登录");
                 EnsureCreator().ShowQueueTool(key=="ordering");break;
@@ -150,7 +153,7 @@ internal sealed class CustomizationWindow:Window {
         AutomationProperties.SetName(cover,"封面选帧");
         ShowActive();
         Group("排片顺序与封面",active,
-            Line(savedList,manual,Link("preferences","查看当前排片偏好")),
+            Line(savedList,manual,Link("preferences","查看当前排片偏好"),Link("collectionCovers","按合集选封面")),
             Line(order,direction,cover,apply),
             Line(CreatorVisual.Text("方案名  "),customName,save,delete),
             CreatorVisual.Text("可以先存多套方案。设为默认会同步主窗和投稿偏好。已移出、正在上传和待核稿件不会被重新加入。"),

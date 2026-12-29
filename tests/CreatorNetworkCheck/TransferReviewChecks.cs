@@ -166,6 +166,7 @@ static partial class Program {
         var directory=await creator.Sync(null,ct);
         var baseline=(api.ArchiveLists,api.GroupLists);
         var grant=NativeAutoSlot.Arm(db,99,null,true,DateTimeOffset.UtcNow,true);
+        QueueTransferObservationChecks(grant);
         var owner=creator.Account!;
         var host=(MainWindow)RuntimeHelpers.GetUninitializedObject(typeof(MainWindow));
         var board=new SourceWorkspace();
@@ -234,6 +235,14 @@ static partial class Program {
                 Check(await busy.Reconcile(second,unconfirmed,read,ct)==null&&api.Adds==0,
                     "同集即使定点读到公开也不得加入或修改合集");
             using(var retry=creator.BeginTransferMembership(owner,baseline2,nextGrant,upload)){
+                var manual=new ManualSeasonEdit(99,72,name,2,accepted.Bvid,8,false,DateTimeOffset.UtcNow.ToString("O"));
+                lost.ReserveManualEdit(manual);
+                api.LoseAdd=false;
+                try{
+                    var blocked=await retry.Reconcile(second,unconfirmed,read,ct);
+                    Check(blocked!=null&&api.Adds==0&&api.Sorts==0&&lost.NativePosts(99).Single()==unconfirmed&&
+                        lost.ManualSeasonEdits(99).Contains(manual),"同合集手动加入待核，定点回执不重复写入或代替确认");
+                }finally{lost.CompleteManualEdit(manual,true);api.LoseAdd=true;}
                 try{await retry.Reconcile(second,unconfirmed,read,ct);throw new Exception("Missing lost acknowledgement");}
                 catch(HttpRequestException){}
                 var pending=lost.NativePosts(99).Single();

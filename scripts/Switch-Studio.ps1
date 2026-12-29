@@ -80,16 +80,31 @@ function Assert-Current {
     }
     if($ExpectStopped -and $workers.Count){throw 'Worker observed despite the stopped-workflow check.'}
     if($Mode -eq 'Verify' -and !$ExpectStopped -and $workers.Count -ne 1){throw 'No Worker observed yet. Check the full workflow state.'}
-    $live=Read-Native $exe 'get_desktop_info'
-    if(!$live.current -or !$live.accepted -or $live.identity.processId -ne $desks[0].Id -or
-        $live.identity.appVersion -cne $Version -or $live.identity.buildKind -ne 'installed' -or
-        $live.identity.pipeProtocolVersion -ne 'creator-pipe-v1' -or
-        ($Mode -eq 'Verify' -and !$ExpectStopped -and !$live.snapshot.work.worker.running)){
-        throw 'The live Studio pipe does not confirm the expected process or Worker.'
-    }
+    $deadline=[datetime]::UtcNow.AddMinutes(3)
+    $instance=$null
+    do{
+        $live=Read-Native $exe 'get_desktop_info'
+        if(!$live.current -or !$live.accepted -or $live.identity.processId -ne $desks[0].Id -or
+            !$live.identity.instanceId -or ($instance -and $instance -cne $live.identity.instanceId) -or
+            $live.identity.appVersion -cne $Version -or $live.identity.buildKind -ne 'installed' -or
+            $live.identity.pipeProtocolVersion -ne 'creator-pipe-v1' -or
+            ($Mode -eq 'Verify' -and !$ExpectStopped -and !$live.snapshot.work.worker.running)){
+            throw 'The live Studio pipe does not confirm the expected process or Worker.'
+        }
+        if([IO.File]::ReadAllText($pointer).Trim() -cne $Version){throw 'Stale MCP release pointer.'}
+        if(!$instance){
+            $instance=$live.identity.instanceId
+            Update-StudioLinks
+        }
+        # Restoring a signed-in workspace triggers a read of the directory.
+        # Wait for that specific instance without restarting or arming it.
+        $work=$live.snapshot.work
+        if(!$ExpectStopped -or $live.snapshot.control.intent -cne 'stopped' -or $work.worker.running -ne $false -or
+            $work.creator.armed -ne $false -or $work.creator.startRequested -ne $false -or
+            !($work.creator.busy -or $work.creator.active) -or [datetime]::UtcNow -ge $deadline){break}
+        Start-Sleep -Milliseconds 2000
+    }while($true)
     Assert-ExpectedStopped $live
-    if([IO.File]::ReadAllText($pointer).Trim() -cne $Version){throw 'Stale MCP release pointer.'}
-    Update-StudioLinks
     $rows
 }
 

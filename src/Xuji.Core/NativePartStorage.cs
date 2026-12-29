@@ -95,6 +95,7 @@ public sealed partial class Store {
             parts.Select((p,i)=>p with{UploadedCid=cids[i]}).ToArray(),"");
     }
     internal void ReleaseParts(NativePost pending){
+        ForgetInterruptedPartOrigin(pending);
         if(MigrationTable("native_series_part_claim"))
             Exec("DELETE FROM native_series_part_claim WHERE uid=$0 AND season=$1 AND ep=$2 AND digest=$3",
                 pending.Uid,pending.Collection,pending.Episode,pending.Sha256);

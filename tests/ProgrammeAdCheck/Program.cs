@@ -35,6 +35,12 @@ internal static partial class Program
     }
     static async Task Main(string[] args)
     {
+        if (args is ["--rules-only"])
+        {
+            CueChecks();
+            Console.WriteLine($"TOTAL {total} checks passed");
+            return;
+        }
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         Require(ProgrammeAd.RestartOnCpu(480,9,6500,4850,8),"长片前段持续等显卡解码才切换 CPU");
         Require(!ProgrammeAd.RestartOnCpu(480,9,6500,980,8)&&!ProgrammeAd.RestartOnCpu(480,20,6500,4100,8),

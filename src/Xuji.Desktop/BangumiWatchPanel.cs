@@ -851,10 +851,14 @@ public sealed partial class BangumiWatchPanel:UserControl {
             if(integrated){
                 if(cycle!=null){downloads.Text="请先停止独立查集，再启动自动接续。";return;}
                 joined=true;
-                _=Cycle(true);
+                _=Cycle(state.Generation);
             }else BeginWatching();
             readiness.Refresh(true);
-            while(!cts.IsCancellationRequested&&db.Control()==state&&db.Dispatch().Mode==WorkMode.Prepare){
+            while(!cts.IsCancellationRequested){
+                if(integrated){
+                    if(!await OnlineWatchLoop.CheckPreparationAsync(state.Generation,db.Control,()=>db.Dispatch().Mode,
+                        ()=>downloads.Text=Store.WatchQueueBusy,TimeSpan.FromSeconds(30),cts.Token))break;
+                }else if(db.Control()!=state||db.Dispatch().Mode!=WorkMode.Prepare)break;
                 downloads.Text="核对当前名单、首选来源和可信缺集…";
                 bool received=false,reporting=true;
                 var progress=new Progress<string>(message=>{
@@ -864,14 +868,20 @@ public sealed partial class BangumiWatchPanel:UserControl {
                     downloadWorking=true;
                     downloads.Text=await Task.Run(async ()=>{
                         if(!WatchNetworkState.Available())return "网络已断开，自动接收将在连接恢复后继续。";
-                        using var connection=new Store(RuntimePaths.Database);
-                        if(connection.Control()!=state)return "代次已失效。";
+                        Store connection;
+                        try{connection=new Store(RuntimePaths.Database);}
+                        catch(Exception error)when(integrated&&!cts.IsCancellationRequested&&LocalReadContention.IsTemporary(error)){
+                            return Store.WatchQueueBusy;
+                        }
+                        using var owned=connection;
                         if(integrated){
-                            string result=await connection.WatchDownloadAsync(tail,
-                                (request,t)=>WebViewPlayResolver.ResolveAsync(request,60,t),cts.Token,progress);
+                            string result=await connection.WatchDownloadCore(tail,
+                                (request,t)=>WebViewPlayResolver.ResolveAsync(request,60,t),cts.Token,
+                                progress:progress,expectedGeneration:state.Generation);
                             received=connection.WatchReceivedThisPass;
                             return result;
                         }
+                        if(connection.Control()!=state)return "代次已失效。";
                         return await connection.AutoFeedTickAsync(tail,cts.Token);
                     },cts.Token);
                 }catch(Exception ex)when(!cts.IsCancellationRequested&&WatchNetworkRecovery.Temporary(ex)){
@@ -899,7 +909,8 @@ public sealed partial class BangumiWatchPanel:UserControl {
         Run(db=>Refresh(db));
     }
     public void BeginWatching(){if(cycle==null)_=Cycle();}
-    async Task Cycle(bool integrated=false){
+    async Task Cycle(long? generation=null){
+        bool integrated=generation.HasValue;
         if(cycle!=null){cycle.Cancel();run.IsEnabled=false;return;}
         using var cts=new CancellationTokenSource();
         cycle=cts;run.Content="停止自动查集";
@@ -911,7 +922,9 @@ public sealed partial class BangumiWatchPanel:UserControl {
                 status.Text=message;
                 if(message.Contains("下次"))RefreshProgress();
             });
-            await OnlineWatchLoop.RunAsync(RuntimePaths.Database,progress,cts.Token,integrated);
+            if(generation is {} expected)
+                await OnlineWatchLoop.RunIntegratedAsync(RuntimePaths.Database,progress,cts.Token,expected);
+            else await OnlineWatchLoop.RunAsync(RuntimePaths.Database,progress,cts.Token);
             status.Text="查集循环已结束，检查主队列的运行模式。";
         }catch(OperationCanceledException){status.Text="自动查集已停止，保留下次检查时间。";}
         catch(Exception e){status.Text=DescribeFailure("自动查集",e,integrated);}

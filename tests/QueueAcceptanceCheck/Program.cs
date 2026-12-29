@@ -187,6 +187,9 @@ static partial class Program {
         Set(panel,"uid",user);
         Set(panel,"directory",directory);
         Set(panel,"workflowPosts",db.NativePosts(user));
+        // Match Reload: a stale picker alone is never sufficient to show a
+        // revision. Re-read the actual fixture review against this directory.
+        Invoke(panel,"ObserveReceiptDetails",db,user,db.NativeReviews(user).ToDictionary(r=>r.Aid),null);
         var raw=new LocalQueueEntry(new("second",1,"two.mp4",100,DateTime.UtcNow),2001,1,702,"第二部","out2.mp4","第1话","新增","简中");
         typeof(AutoQueuePanel).GetProperty(nameof(AutoQueuePanel.NativePlan),Flags)!.SetValue(panel,
             new NativeQueuePlan(new(DateTimeOffset.UtcNow,index,new([],[])),[raw,raw with{Collection=703,Name="第三部"}],5,1,1,[]){

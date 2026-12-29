@@ -94,10 +94,11 @@ public sealed partial class CreatorWorkspace {
         if(part!=null&&(receipt==null||part<receipt))receipt=part;
         return receipt;
     }
-    DateTimeOffset? NextReadAt=>NextReadDeadline(nextAfterReceipt,retryDirectoryAt,nextRemovalBatch,nextRemovalSnapshot,nextPartSnapshot);
+    DateTimeOffset? NextReadAt=>NextReadDeadline(nextAfterReceipt,ReadBarrier,nextRemovalBatch,nextRemovalSnapshot,nextPartSnapshot);
     void ScheduleDirectoryRetry(DateTimeOffset due){
         if(!localScan.IsEnabled)return;
-        if(renderReady&&retryDirectoryAt==null&&due>DateTimeOffset.UtcNow.AddSeconds(1))
+        if(retryRankingAt!=null&&NextReadAt is {} barrier&&barrier>due)due=barrier;
+        if(renderReady&&ReadBarrier==null&&due>DateTimeOffset.UtcNow.AddSeconds(1))
             due=DateTimeOffset.UtcNow.AddSeconds(1);
         localScan.Stop();
         var delay=due-DateTimeOffset.UtcNow;
@@ -129,7 +130,7 @@ public sealed partial class CreatorWorkspace {
         localScan.Tick+=async(_,_)=>{
             localScan.Interval=TimeSpan.FromMinutes(2);
             if(slot==null){localScan.Stop();return;}
-            if(renderReady&&running==null&&!controlling&&!(retryDirectoryAt>DateTimeOffset.UtcNow)){
+            if(renderReady&&running==null&&!controlling&&ReadBarrier==null){
                 renderReady=false;
                 await CheckLocal(true);
                 return;
@@ -200,6 +201,7 @@ public sealed partial class CreatorWorkspace {
         }
         slot?.Cancel();slot=null;queue.Scope=null;localScan.Stop();autoState=state;
         localScan.Interval=TimeSpan.FromMinutes(2);
+        ClearRankingRetry();
         nextAfterReceipt=null;retryDirectoryAt=null;directoryFailures=transferFailures=deferredTransferEpisode=0;
         nextRemovalBatch=nextRemovalSnapshot=nextPartSnapshot=null;
         postingFrequencyUntil=preuploadUntil=null;
@@ -261,15 +263,27 @@ public sealed partial class CreatorWorkspace {
         if(closed||running!=null||controlling||client?.Account==null)return;
         if(VerificationPending){KeepVerificationWait();return;}
         if(publish&&slot==null)return;
+        if(publish&&AwaitRankingRead())return;
         // Only an interrupted read-only sync can request recovery. Never infer a
         // retry from a missing directory after a write or from a restored login.
         bool resync=publish&&slot is {Continuous:true}&&retryDirectoryAt!=null&&autoState=="waiting";
         if(client.Directory==null&&!resync)return;
         bool postingHeld=false;
-        if(publish&&slot is {Continuous:true}&&client.Account is {} holdOwner){
+        if(publish&&slot is {Continuous:true} holdPermit&&client.Account is {} holdOwner){
             var now=DateTimeOffset.UtcNow;
-            using var holdDb=new Store(RuntimePaths.Database);
-            postingHeld=holdDb.PostingHoldActive(holdOwner.Uid,now);
+            try{
+                using var holdDb=new Store(RuntimePaths.Database);
+                if(retryRankingAt!=null&&!holdPermit.SameWorkflow(holdDb,holdOwner.Uid,now)){
+                    Disarm("held","准备任务或名单授权已变化，已取消排片复查。");Controls();return;
+                }
+                postingHeld=holdDb.PostingHoldActive(holdOwner.Uid,now);
+            }catch(Exception error)when(error is IOException or Microsoft.Data.Sqlite.SqliteException or
+                                       InvalidDataException or UnauthorizedAccessException){
+                if(LocalReadContention.IsTemporary(error)&&DeferRankingRead(holdPermit,holdOwner,"本机投稿状态正被占用"))return;
+                Disarm("held","无法核实本机投稿限制，已停止领取。请检查本机记录。");
+                Controls();
+                return;
+            }
             // A preparation pass may see a new durable limit before the
             // submission branch runs. Discard only the monitoring snapshot.
             if(observedPostingLimits is {} view&&
@@ -295,8 +309,12 @@ public sealed partial class CreatorWorkspace {
         if(resync&&NextReadAt is {} nextRead&&DateTimeOffset.UtcNow<nextRead)return;
         controlling=true;lastCheck=DateTimeOffset.UtcNow;
         autoState=publish?"checking":"preparing";
+        var original=publish?slot:null;
+        var before=client.Account;
+        bool entered=false;
         try{
             await Run(async ct=>{
+                entered=true;
                 var expected=slot;
                 var active=client!;
                 if(active.Account is not {} owner){
@@ -361,6 +379,7 @@ public sealed partial class CreatorWorkspace {
                 if(publish)await TryAutoSubmit(ct);
                 else{autoState="prepared";status.Text="已重新核对本机排片，没有提交。";}
             });
+            if(!entered&&original!=null&&before!=null)DeferRankingRead(original,before,"另一工作台正在核对账号");
         }finally{
             controlling=false;
             if(autoState is "preparing" or "checking")Disarm("held","核对未完成，未继续自动操作。");
@@ -374,6 +393,25 @@ public sealed partial class CreatorWorkspace {
         PreparedSeriesParts? preparedParts=null;
         step=new("核对自动投稿名单与优先级");
         try{
+            if(permit.Continuous&&queue.RankingFailed&&queue.RankingReadIssue.Length>0&&
+               DeferRankingRead(permit,account,queue.RankingReadIssue))return;
+            if(retryRankingAt!=null){
+                if(AwaitRankingRead())return;
+                if(queue.RankingFailed||!ReferenceEquals(queue.Scope,permit)||!queue.WorkflowSnapshot.AccountSynchronized){
+                    Disarm("held","本次排片复查未能核实完整计划，暂不领取。");return;
+                }
+                ClearRankingRetry();
+            }
+            bool postingHeld=false;
+            if(permit.Continuous){
+                try{
+                    using var holds=new Store(RuntimePaths.Database);
+                    postingHeld=holds.PostingHoldActive(account.Uid,DateTimeOffset.UtcNow);
+                }catch(Exception error)when(LocalReadContention.IsTemporary(error)&&!ct.IsCancellationRequested){
+                    if(DeferRankingRead(permit,account,"本机投稿状态正被占用"))return;
+                    throw;
+                }
+            }
             // Collection membership repair is an independent remote side task.
             // It must not hold the upload scheduler at `checking`: a completed
             // local render is eligible for transfer while a different collection
@@ -382,11 +420,6 @@ public sealed partial class CreatorWorkspace {
             if(permit.Continuous&&client.Directory is {} membershipData){
                 _ = ReconcileMembershipInBackground(client,account,permit,membershipData,ct);
                 _ = CheckHistoricalArchive(client,account,permit,membershipData,ct);
-            }
-            bool postingHeld=false;
-            if(permit.Continuous){
-                using var holds=new Store(RuntimePaths.Database);
-                postingHeld=holds.PostingHoldActive(account.Uid,DateTimeOffset.UtcNow);
             }
             if(!permit.Continuous&&permit.IncludesLocal&&queue.NextLocal is {} local&&
                 !ParallelReviewRunning&&

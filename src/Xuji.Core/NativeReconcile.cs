@@ -23,20 +23,32 @@ public sealed partial class NativeCreator {
     // The season API adds a single archive. A first CID identifies that
     // archive only after all pages, including the last, have been verified.
     internal static long? PublicReceiptCid(NativePost post,string? manifest,JsonElement view,bool member=false){
+        bool Owned(string key)=>Field(view,key).ValueKind is JsonValueKind.Undefined or JsonValueKind.Null||
+            N(view,key)==0||member&&N(view,key)==post.Collection;
+        // Older single-archive replies omit state/videos. An explicit value
+        // must agree with the current public view, even for those receipts.
         if(post.Aid<=0||post.Uid<=0||N(view,"aid")!=post.Aid||S(view,"bvid")!=post.Bvid||S(view,"title")!=post.Title||
            N(Field(view,"owner"),"mid")!=post.Uid||ArchiveUnderReview(view)||
+           Field(view,"mid").ValueKind!=JsonValueKind.Undefined&&N(view,"mid")!=post.Uid||
            Field(view,"pages") is not {ValueKind:JsonValueKind.Array} pages||pages.GetArrayLength()==0||
-           Field(view,"season_id").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)&&
-               N(view,"season_id")!=0&&(!member||N(view,"season_id")!=post.Collection))return null;
-        if(manifest==null)return pages.GetArrayLength()==1&&N(view,"cid") is >0 and var single&&
-            N(pages[0],"cid")==single?single:null;
-        if(manifest.Length==0||N(view,"state")!=0||
-           Field(view,"videos").ValueKind!=JsonValueKind.Undefined&&N(view,"videos")!=pages.GetArrayLength())return null;
+           (manifest!=null||Field(view,"state").ValueKind!=JsonValueKind.Undefined)&&N(view,"state")!=0||
+           Field(view,"videos").ValueKind!=JsonValueKind.Undefined&&N(view,"videos")!=pages.GetArrayLength()||
+           !Owned("season_id")||!Owned("seasonId"))return null;
+        long? SingleCid(){
+            var page=pages[0];
+            return pages.GetArrayLength()==1&&N(view,"cid") is >0 and <=9007199254740991 and var cid&&N(page,"cid")==cid&&
+                (Field(page,"page").ValueKind==JsonValueKind.Undefined||N(page,"page")==1)&&
+                (Field(page,"aid").ValueKind==JsonValueKind.Undefined||N(page,"aid")==post.Aid)&&
+                (Field(page,"mid").ValueKind==JsonValueKind.Undefined||N(page,"mid")==post.Uid)&&
+                (Field(page,"bvid").ValueKind==JsonValueKind.Undefined||S(page,"bvid")==post.Bvid)?cid:null;
+        }
+        if(manifest==null)return SingleCid();
+        if(manifest.Length==0)return null;
         EpisodePart[]? parts;
         try{parts=JsonSerializer.Deserialize<EpisodePart[]>(manifest);}
         catch(JsonException){return null;}
         if(parts is not [{ } first,..]||parts.Length!=pages.GetArrayLength()||first.Sha256!=post.Sha256)return null;
-        if(parts.Length==1)return N(view,"cid") is >0 and var one&&N(pages[0],"cid")==one?one:null;
+        if(parts.Length==1)return SingleCid();
         var identifiers=new HashSet<long>();
         var labels=new HashSet<string>(StringComparer.Ordinal);
         var hashes=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -103,6 +115,62 @@ public sealed partial class NativeCreator {
         }
     }
 
+    // A section edit sends member IDs for the entire section. Comparing only
+    // the set of AIDs would overwrite a concurrent reorder or a replacement.
+    // Older season summaries can omit the member ID/CID. Any values provided
+    // by either summary must agree with the independent section read.
+    static OrderMember[]? ReceiptRows(JsonElement detail,NativePost post,long section,DirectorySeason season,
+        NativeMembers cached,NativeMembers fresh,IReadOnlyDictionary<long,DirectoryVideo> videos,long[] expected,long? publicCid){
+        var info=Field(detail,"section");
+        static bool Match(JsonElement node,string key,long value)=>
+            Field(node,key).ValueKind==JsonValueKind.Undefined||N(node,key)==value;
+        if(!Match(detail,"mid",post.Uid)||!Match(info,"mid",post.Uid)||!Match(info,"state",0)||
+            !Match(info,"seasonId",season.Id)||!Match(info,"season_id",season.Id))return null;
+        if(expected.Length==0){
+            NativeOrder.RequireEmpty(detail);
+            return [];
+        }
+        // Keep explicitly returned/locked siblings in their existing slots.
+        // An unchanged custom display label is never copied to the new member.
+        var retained=expected.Where(a=>a!=post.Aid&&videos[a].State is -4 or -2).ToHashSet();
+        bool Custom(DirectoryVideo video,long id,string label)=>
+            NativeMemberTitles.MemberLabel(cached,post.Uid,video.Aid)?.Display==label&&
+            NativeMemberTitles.MemberLabel(fresh,post.Uid,video.Aid)?.Display==label;
+        OrderMember[] rows;
+        try{
+            rows=ExistingSection(detail,section,post.Uid,season,videos,expected,retained:retained,
+                allowCaptionLabels:true,untouchedLabel:Custom).Rows;
+        }catch(InvalidDataException error)when(!NativeOrder.IsConflict(error)){return null;}
+        var entries=Field(detail,"episodes");
+        if(entries.ValueKind==JsonValueKind.Object)entries=Field(entries,"episodes");
+        for(int i=0;i<rows.Length;i++){
+            var row=rows[i];
+            var entry=entries[i];
+            var archive=Field(entry,"archive");
+            var video=videos[row.Aid];
+            if(row.Aid!=post.Aid&&row.Episode==post.Episode||
+                archive.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object))return null;
+            long? cid=row.Aid==post.Aid?publicCid:null;
+            bool SameCid(long? value){
+                if(value is not (>0 and <=9007199254740991))return false;
+                cid??=value;
+                return cid==value;
+            }
+            bool Agrees(NativeMembers members){
+                var label=NativeMemberTitles.MemberLabel(members,post.Uid,row.Aid);
+                return label==null||label.Section==section&&(label.Id==0||label.Id==row.Id)&&
+                    (label.Cid==0||SameCid(label.Cid))&&(row.Title.Length==0||label.Display==row.Title)&&
+                    (label.ArchiveTitle==null||label.ArchiveTitle==video.Title)&&
+                    (label.ArchiveBvid==null||label.ArchiveBvid==video.Bvid)&&
+                    (label.MemberBvid==null||label.MemberBvid==video.Bvid);
+            }
+            if(!Agrees(cached)||!Agrees(fresh)||
+                Field(entry,"cid").ValueKind!=JsonValueKind.Undefined&&!SameCid(N(entry,"cid"))||
+                Field(archive,"cid").ValueKind!=JsonValueKind.Undefined&&!SameCid(N(archive,"cid")))return null;
+        }
+        return rows;
+    }
+
     // Only accepted receipts created by this program can cause membership changes.
     // On uncertain results, re-read instead of repeating a write.
     public Task<string> Reconcile(string database,NativePost saved,CancellationToken ct)=>Reconcile(database,saved,ct,null);
@@ -117,7 +185,21 @@ public sealed partial class NativeCreator {
         var batch=focused?.Directory??original;
         if(focused!=null&&!focused.Valid(this,original,saved,ct))
             return "定点回执已变化，等待独立回查。";
+        // A transfer retains its original directory. Only a *newer* targeted
+        // read may build on a confirmed change until a new directory is adopted.
+        bool CurrentMembers(){
+            var latest=CurrentReadback;
+            return latest==null||!latest.Collections.Contains(saved.Collection)||
+                focused!=null&&focused.Read.Started>latest.At;
+        }
+        if(!CurrentMembers()||!NativeRepairPlan.Complete(batch))
+            return "合集已有更新或目录不完整，等待重新核对。";
         using var db=new Store(database);
+        // A lost manual-add acknowledgement owns this section until released.
+        // Sorting a sibling would also rewrite the pending member's section.
+        const string manualPending="本合集有手动加入待核，保留投稿回执，暂不自动入集或排序。";
+        bool ManualAddPending()=>db.ManualSeasonEdits(saved.Uid).Any(e=>e.Collection==saved.Collection&&e.Aid>0);
+        if(ManualAddPending())return manualPending;
         if(NativeMembershipWork.Pending(database,saved.Uid).Any(w=>w.Item.Collection==saved.Collection))
             return "账号入集查漏正在独立核实本合集，保留投稿回执，稍后续办。";
         if(db.ManualSeasonExclusions(saved.Uid).Contains((saved.Collection,saved.Aid)))return "已手动移出或正在核实，跳过自动入集。";
@@ -130,26 +212,28 @@ public sealed partial class NativeCreator {
         if(record.State!=0)return $"稿件状态 {record.State} · {record.Reason}，未公开，不操作合集。";
         var bound=batch.Seasons.SingleOrDefault(x=>x.Id==saved.Collection);
         var group=focused?.Group??members.GetValueOrDefault(saved.Collection);
-        if(bound==null||group?.OnlySection is not long section||
-            bound.Title!=group.Title||
-            group.Members==null||batch.Seasons.Any(x=>!x.Complete||x.State<0&&x.Id==saved.Collection||
-            x.Id!=saved.Collection&&x.Members.Contains(saved.Aid)))return "合集或小节信息不足，不自动修改。";
+        if(bound is not {State:0}||group?.OnlySection is not long section||section<=0||
+            group.Id!=bound.Id||group.Title!=bound.Title||group.Count!=bound.Count||
+            group.Members==null||!bound.Members.SequenceEqual(group.Members)||
+            batch.Seasons.Any(x=>x.Id!=saved.Collection&&x.Members.Contains(saved.Aid)))
+            return "合集或小节信息不足，不自动修改。";
         string? manifest=db.PartMembershipManifest(saved);
         ShowRow CurrentOwner()=>Permission(db,saved.Collection.ToString(),saved.Episode,membership:grant,receipt:saved);
         var owner=CurrentOwner();
         var names=new NativeAlias.Names(owner.Site,NativeAlias.For(db,saved.Collection.ToString(),batch));
-        if(!names.Usable||!names.Exact(group.Title))return "合集标题或绑定已变化，暂停入集与排序。";
+        if(!names.Usable||!names.Exact(group.Title)||batch.Seasons.Count(s=>names.Exact(s.Title))!=1)
+            return "合集标题或绑定已变化，暂停入集与排序。";
         NativeLinkedMember? linked=null;
         if(db.NativeReviews(saved.Uid).Any(r=>r.Aid==saved.Aid&&r.Replaces?.Kind==NativeTrafficEdit.Linked)){
             if(focused!=null)return "关联替换需要等当前传输完成后再核验。";
             if(grant is not {Continuous:true})return "限流修订需本次全流程授权，未改变合集。";
-            if(!bound.Members.SequenceEqual(group.Members))return "合集快照与分节成员不一致，暂停替换。";
             linked=NativeLinkedMember.Match(db,saved,batch,owner,names,this);
             if(linked==null)return "限流修订的原稿、公开状态、同集关系或保留选择待核，未改变合集。";
         }
         void Guard(){
             ct.ThrowIfCancellationRequested();
-            if(Account?.Uid!=saved.Uid||!ReferenceEquals(Directory,original)||
+            if(ManualAddPending())throw new InvalidDataException(manualPending);
+            if(Account?.Uid!=saved.Uid||!ReferenceEquals(Directory,original)||!CurrentMembers()||
                 focused!=null&&!focused.Valid(this,original,saved,ct)||CurrentOwner()!=owner||
                 grant!=null&&(!grant.CoversEpisode(saved.Collection,saved.Episode)||!grant.SameWorkflow(db,saved.Uid,DateTimeOffset.UtcNow))||
                 linked!=null&&!linked.Authorized(db,owner,batch)||
@@ -158,8 +242,15 @@ public sealed partial class NativeCreator {
         }
         Guard();
         await Identity(ct);
-        var fresh=await ReadMembers(saved.Collection,ct);
-        if(fresh.Title!=group.Title||fresh.OnlySection!=section||fresh.Members==null||!fresh.Members.SequenceEqual(group.Members))
+        async Task<NativeMembers?> ReceiptMembers(){
+            var body=await Get(Member+"/x2/creative/web/season?id="+saved.Collection,ct);
+            var season=Field(body,"season");
+            if(Field(season,"state").ValueKind!=JsonValueKind.Undefined&&N(season,"state")!=0)return null;
+            return await NativeMembers.ReadAsync(saved.Collection,saved.Uid,body,Section,ct);
+        }
+        var fresh=await ReceiptMembers();
+        if(fresh==null||fresh.Id!=group.Id||fresh.Title!=group.Title||fresh.OnlySection!=section||fresh.Count!=group.Count||
+            fresh.Members==null||!fresh.Members.SequenceEqual(group.Members))
             return "成员或名称变化，等下次同步后核实。";
         if(linked!=null){
             var result=await ReconcileLinkedMember(database,db,linked,batch,bound,section,observed,Guard,ct);
@@ -168,12 +259,12 @@ public sealed partial class NativeCreator {
             Guard();
         }
         var current=saved;
-        if(manifest!=null&&group.Members.Contains(saved.Aid)){
-            var existingView=await Get(Api+"view?aid="+saved.Aid,ct);
-            if(PublicReceiptCid(saved,manifest,existingView,true)==null)
-                return "已入集分 P 的编号、顺序或时长未核实，暂不调整顺序。";
-        }
-        if(!group.Members.Contains(saved.Aid)){
+        var member=group.Members.Contains(saved.Aid);
+        if(member&&current.Stage is "等待排序" or "排序待核"&&
+            observed.Any(p=>p.Stage is "已受理" or "入集待核"&&group.Members.Contains(p.Aid)))
+            return "等待本合集已入集回执独立核实。";
+        var videos=batch.Videos.ToDictionary(v=>v.Aid);
+        if(!member){
             if(saved.Stage!="已受理")return "前一次入集未确认，不重复写入。";
             var view=await Get(Api+"view?aid="+saved.Aid,ct);
             if(PublicReceiptCid(saved,manifest,view) is not long cid)
@@ -181,8 +272,8 @@ public sealed partial class NativeCreator {
                     "分 P 数量、顺序、编号、标题、时长或合集归属未核实，暂不入集。";
             var existing=await Section(section,ct);
             ValidateSection(existing,section,saved.Collection);
-            if(group.Members.Length>0)NativeOrder.Plan(existing,section,group.Members);
-            else NativeOrder.RequireEmpty(existing);
+            if(ReceiptRows(existing,saved,section,bound,group,fresh,videos,group.Members,null)==null)
+                return "小节归属、成员编号或顺序有变化，等待核实后入集。";
             // Exclude only the exact accepted AID; other copies, renamed seasons or new ambiguity block this write.
             var prior=db.HistoricalPredecessors(saved.Uid,batch,receipt:saved);
             var lookup=batch with{Videos=batch.Videos.Where(v=>v.Aid!=saved.Aid&&!prior.Contains(v.Aid)).ToArray()};
@@ -195,14 +286,21 @@ public sealed partial class NativeCreator {
             await Post("/x2/creative/web/season/section/episodes/add",_=>new{
                 sectionId=section,episodes=new[]{new{aid=saved.Aid,cid,title=saved.Title,charging_pay=0,member_first=0,limited_free=false}}
             },ct);
-            var verify=await ReadMembers(saved.Collection,ct);
-            if(verify.OnlySection!=section||verify.Title!=group.Title||verify.Members==null||
-               !verify.Members.ToHashSet().SetEquals(group.Members.Append(saved.Aid)))return "已请求入集，等待回读。";
+            var verify=await ReceiptMembers();
+            if(verify==null||verify.OnlySection!=section||verify.Title!=group.Title||verify.Members==null||
+               verify.Members.Length!=group.Members.Length+1||!verify.Members.Contains(saved.Aid)||
+               !verify.Members.Where(a=>a!=saved.Aid).SequenceEqual(group.Members))return "已请求入集，等待回读。";
             Guard();
             db.AdvancePost(current,"等待排序");
             focused?.Confirm(verify.Members,saved.Aid);
             ObserveReceiptMembers(original,saved.Uid,saved.Collection,verify.Members,focused==null?null:record);
             return "已核实入集，下次独立回读后核对顺序。";
+        }
+        long? memberCid=null;
+        if(linked==null||manifest!=null){
+            var existingView=await Get(Api+"view?aid="+saved.Aid,ct);
+            memberCid=PublicReceiptCid(saved,manifest,existingView,true);
+            if(memberCid==null)return "已入集稿件的公开状态、身份、分 P 或归属待核，暂不调整顺序。";
         }
         if(current.Stage is "已受理" or "入集待核"){
             // A delayed acknowledgement is verified now, not at submission time.
@@ -214,11 +312,11 @@ public sealed partial class NativeCreator {
         // Membership is independently re-read above and the section below must
         // describe that exact set. Elapsed time adds no evidence and allowing a
         // newer sibling to reset it would indefinitely starve numeric sorting.
-        if(observed.Any(p=>p.Stage is "已受理" or "入集待核"&&group.Members.Contains(p.Aid)))
-            return "等待本合集已入集回执独立核实。";
         var detail=await Section(section,ct);
         string title=ValidateSection(detail,section,saved.Collection);
         var order=NativeOrder.Plan(detail,section,group.Members,saved.Aid,saved.Episode,out var readback);
+        var before=linked==null?ReceiptRows(detail,saved,section,bound,group,fresh,videos,group.Members,memberCid):null;
+        if(linked==null&&before==null)return "分节顺序、成员或稿件信息已变化，暂不调整顺序。";
         if(linked!=null&&!LinkedOrderVerified(db,linked,batch,bound,section,detail,order.Length==0))
             return "核序前成员编号与移出回执不符，保留原顺序。";
         if(order.Length>0){
@@ -236,6 +334,8 @@ public sealed partial class NativeCreator {
             var after=await Section(section,ct);
             if(ValidateSection(after,section,saved.Collection)!=title||
                NativeOrder.Plan(after,section,group.Members,saved.Aid,saved.Episode,out readback,order).Length!=0||
+               before!=null&&(ReceiptRows(after,saved,section,bound,group,fresh,videos,readback,memberCid) is not {} actual||
+                    !actual.SequenceEqual(before.OrderBy(row=>row.Episode)))||
                linked!=null&&!LinkedOrderVerified(db,linked,batch,bound,section,after,true))
                 return "排序回读不一致，暂停复核。";
         }
