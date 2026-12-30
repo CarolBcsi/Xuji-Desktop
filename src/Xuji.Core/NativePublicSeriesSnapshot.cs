@@ -172,6 +172,23 @@ public sealed partial class NativeCreator {
         var list=Field(obj,key);
         return list.ValueKind==JsonValueKind.Object?Field(list,key):list;
     }
+    // Only these two known spellings are accepted. The entire response has
+    // already passed PublicUniqueFields, including case-insensitive duplicates.
+    // Do not turn a nonstandard field into the authoritative member list.
+    static bool UnknownMemberField(JsonElement row)=>AmbiguousField(row,"episodes")&&
+        Field(row,"Episodes").ValueKind==JsonValueKind.Undefined;
+    static (string Name,JsonElement Value)[] SupplementaryMembers(JsonElement section){
+        var header=Field(section,"section");
+        (string Name,JsonElement Value)[] fields=[
+            ("外层 Episodes",Field(section,"Episodes")),
+            ("内层 episodes",Field(header,"episodes")),
+            ("内层 Episodes",Field(header,"Episodes"))];
+        return fields.Where(x=>x.Value.ValueKind!=JsonValueKind.Undefined).ToArray();
+    }
+    static string LayoutOf((string Name,JsonElement Value) field)=>field.Name+(field.Value.ValueKind switch{
+        JsonValueKind.Number=>" 数值",JsonValueKind.Null=>" 空值",
+        JsonValueKind.Array=>$" 清单 {field.Value.GetArrayLength()} 条",_=>" "+field.Value.ValueKind
+    })+" · ";
     static bool CurrentMemberEvidence(CreatorDirectory directory){
         var age=DateTimeOffset.UtcNow-directory.Captured;
         return age>=TimeSpan.Zero&&age<=TimeSpan.FromMinutes(30);
@@ -188,17 +205,17 @@ public sealed partial class NativeCreator {
         }
         var direct=sections[0];
         var listed=Field(direct,"section");
-        if(AmbiguousField(direct,"section")||AmbiguousField(direct,"episodes")||
-           AmbiguousField(listed,"episodes")){
-            stage?.Invoke("小节或成员清单字段重复或大小写冲突");
+        if(AmbiguousField(direct,"section")||UnknownMemberField(direct)||UnknownMemberField(listed)){
+            stage?.Invoke(AmbiguousField(direct,"section")?"小节字段名冲突":"成员清单字段名冲突");
             return default;
         }
         // Some section headers also have an episodes field. A count is
         // never member evidence. A declared list must agree in full with
         // both the original directory and an independently fetched section.
-        var inner=Field(listed,"episodes");
-        bool extra=inner.ValueKind!=JsonValueKind.Undefined;
-        if(extra&&inner.ValueKind!=JsonValueKind.Null){
+        var summaries=SupplementaryMembers(direct);
+        bool extra=summaries.Length>0;
+        foreach(var (_,inner) in summaries){
+            if(inner.ValueKind==JsonValueKind.Null)continue;
             if(inner.ValueKind==JsonValueKind.Number){
                 if(!inner.TryGetInt32(out var total)||total!=group.Members.Length){
                     stage?.Invoke("小节内层计数与目录不符");return default;
@@ -226,10 +243,13 @@ public sealed partial class NativeCreator {
         JsonElement detail=default;
         if(needsSection||extra){
             var header=Field(raw,"season");
-            stage?.Invoke("合集摘要归属、状态与数量");
-            if(N(header,"id")!=group.Id||S(header,"title")!=group.Title||N(header,"mid")!=uid||
-               N(header,"state")!=0||(N(header,"epCount")??N(header,"ep_count")??N(header,"episode_count"))!=group.Members.Length||
-               N(listed,"id") is not (>0 and <=9007199254740991 and var sid)||
+            if(N(header,"id")!=group.Id||S(header,"title")!=group.Title)return default;
+            stage?.Invoke("合集摘要本人编号或状态");
+            if(N(header,"mid")!=uid||N(header,"state")!=0)return default;
+            stage?.Invoke("合集摘要成员总数");
+            if((N(header,"epCount")??N(header,"ep_count")??N(header,"episode_count"))!=group.Members.Length)return default;
+            stage?.Invoke("小节编号或所属账号");
+            if(N(listed,"id") is not (>0 and <=9007199254740991 and var sid)||
                Field(listed,"mid").ValueKind!=JsonValueKind.Undefined&&N(listed,"mid")!=uid)return default;
             stage?.Invoke("账号目录时效与成员数量");
             if(!CurrentMemberEvidence(directory)||group.Members.Length==0)return default;
@@ -348,11 +368,7 @@ public sealed partial class NativeCreator {
         if(Current()!=target||!PublicUniqueFields(raw)||target.Setting.Collection!=target.Collection)return null;
         string layout="";
         if(PublicList(raw,"sections") is {ValueKind:JsonValueKind.Array} sections&&sections.GetArrayLength()==1){
-            var header=Field(sections[0],"section");
-            layout=Field(header,"episodes").ValueKind switch{
-                JsonValueKind.Number=>"小节附计数 · ",JsonValueKind.Null=>"小节附空值 · ",
-                JsonValueKind.Array=>"小节附清单 · ",JsonValueKind.Undefined=>"",_=>"小节附其他字段 · "
-            };
+            layout=string.Concat(SupplementaryMembers(sections[0]).Select(LayoutOf));
             if(layout!=""&&stage is {} progress)stage=s=>progress(layout+s);
         }
         var (live,readSection)=await ReadPublicMembers(raw,directory,group,uid,ct,stage);
@@ -378,7 +394,8 @@ public sealed partial class NativeCreator {
             stage?.Invoke("小节接口未独立列全成员");return null;
         }
         var listed=Field(direct,"section");
-        var inner=Field(listed,"episodes");
+        var supplementary=SupplementaryMembers(direct).Where(x=>x.Value.ValueKind==JsonValueKind.Array)
+            .Select(x=>x.Value).ToArray();
         if(listed.ValueKind==JsonValueKind.Undefined)listed=direct;
         stage?.Invoke("两个接口的小节归属与标题");
         if(Field(listed,"title").ValueKind!=JsonValueKind.Undefined&&S(listed,"title")!=S(Field(detail,"section"),"title")||
@@ -395,9 +412,11 @@ public sealed partial class NativeCreator {
                 return null;
             }
             cids[i]=cid;
-            if(inner.ValueKind==JsonValueKind.Array&&(!PublicMemberLinks(inner[i],uid,group.Id,section,expected[i],cid)||
-               !DeclaredMember(inner[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i])))){
-                stage?.Invoke("小节内层成员身份、展示名或 CID 不符");return null;
+            foreach(var inner in supplementary){
+                if(!PublicMemberLinks(inner[i],uid,group.Id,section,expected[i],cid)||
+                   !DeclaredMember(inner[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i]))){
+                    stage?.Invoke("附加清单成员身份、展示名或 CID 不符");return null;
+                }
             }
             if(!omitted&&(!PublicMemberLinks(entries[i],uid,group.Id,section,expected[i],cid)||
                     bound&&!DeclaredMember(entries[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i])))||

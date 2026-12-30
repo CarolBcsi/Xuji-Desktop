@@ -41,6 +41,19 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                         if(Mode=="summary-empty")entry["episodes"]=new JsonArray();
                         if(Mode=="summary-null")entry["episodes"]=null;
                         if(Mode=="summary-case")entry["Episodes"]=new JsonArray();
+                        if(Mode=="summary-capital-none")entry["Episodes"]=null;
+                        if(Mode=="summary-capital-count")entry["Episodes"]=items.Length;
+                        if(Mode=="summary-capital-inner")entry["section"]!["Episodes"]=items.Length;
+                        if(Mode=="summary-capital-duplicate"){
+                            entry["episodes"]=JsonSerializer.SerializeToNode(items);
+                            entry["Episodes"]=JsonSerializer.SerializeToNode(items);
+                        }
+                        if(Mode=="summary-capital-wrong-count")entry["Episodes"]=3;
+                        if(Mode=="summary-other-case")entry["ePiSoDeS"]=JsonSerializer.SerializeToNode(items);
+                        if(Mode=="summary-capital-list"||Mode=="summary-capital-bad-list"){
+                            entry["Episodes"]=JsonSerializer.SerializeToNode(items);
+                            if(Mode=="summary-capital-bad-list")entry["Episodes"]![1]!["cid"]=44;
+                        }
                         if(Mode=="summary-nested")entry["section"]!["episodes"]=new JsonArray();
                         if(Mode=="summary-count")entry["section"]!["episodes"]=2;
                         if(Mode=="summary-bad-count")entry["section"]!["episodes"]=3;
@@ -196,14 +209,16 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
             "合集只列唯一小节，账号目录和两次独立小节检查所有成员和 CID，原稿位置保持");
         http.Mode="summary-no-parent";
         check(await Cached(summaryRead)!=null,"合集已列齐成员但未给出小节父编号，须由账号目录、列表及小节共同确认");
-        foreach(var mode in new[]{"summary-count","summary-inner-null","summary-list","summary-list-count"}){
+        foreach(var mode in new[]{"summary-count","summary-inner-null","summary-list","summary-list-count",
+            "summary-capital-none","summary-capital-count","summary-capital-inner","summary-capital-list"}){
             http.Mode=mode;
             int reads=http.requests;
             var correlated=await Cached(summaryRead);
             check(correlated is {MemberLayout.Length:>0}&&http.requests==reads+4&&JsonSerializer.Serialize(correlated)=="{}",
                 "小节内层信息需要账号目录与独立小节逐项互证 "+mode+" · "+step);
         }
-        foreach(var mode in new[]{"summary-bad-count","summary-string-count","summary-list-wrong","summary-list-short",
+        foreach(var mode in new[]{"summary-capital-duplicate","summary-capital-bad-list","summary-capital-wrong-count",
+            "summary-other-case","summary-bad-count","summary-string-count","summary-list-wrong","summary-list-short",
             "summary-list-owner","summary-broken-detail","summary-cid","summary-id","summary-order","summary-owner","summary-title","summary-no-parent-conflict",
             "summary-empty","summary-null","summary-case","summary-nested","summary-parent-null","summary-orphan",
             "fallback","fallback-zero"}){
