@@ -205,10 +205,17 @@ public sealed partial class NativeCreator {
             entryCid=PublicReceiptCid(post,db.PartMembershipManifest(post),view,newIn);
             if(entryCid!=parts[0].UploadedCid||N(view,"cid") is long head&&head!=entryCid)
                 return "分 P 新稿的完整分段、公开状态或合集归属未核实。";
-        }else if(!Unchanged(original)||!Unchanged(replacement)||!original.Affected||original.Pending||
-           original.Parts!=1||original.Cid is not >0||!NativeTrafficEdit.Allowed(videos[old.Aid])||
-           !replacement.Normal||replacement.Parts!=1||replacement.Cid is not >0)
-            return "原稿限流或新稿开放浏览状态未通过单稿核实，未更改合集。";
+        }else{
+            if(original.Normal)return "原稿已恢复开放浏览，保留两稿，等待目录同步。";
+            if(original.Pending||!original.Affected||!NativeTrafficEdit.Allowed(videos[old.Aid]))
+                return "原稿当前限流状态待核，保留两稿。";
+            if(!Unchanged(original))
+                return "原稿限流说明与目录不一致，保留两稿，等待单稿核实。";
+            if(!replacement.Normal)return "新稿尚未确认开放浏览，保留原成员。";
+            if(!Unchanged(replacement))return "新稿的审核说明与目录不一致，保留原成员。";
+            if(original.Parts!=1||original.Cid is not >0||replacement.Parts!=1||replacement.Cid is not >0)
+                return "原稿或新稿的视频编号与分段待核，保留原成员。";
+        }
         var before=await SectionNow(season.Members);
         if(attempt!=null){
             var expected=attempt.Before.Where(x=>x.Aid!=old.Aid).ToArray();

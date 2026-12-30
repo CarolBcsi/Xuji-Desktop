@@ -85,6 +85,7 @@ public sealed partial class CreatorWorkspace {
         handoff.Clear();
         focusedLabel="";
         reviewNotBefore.Clear();
+        membershipReads.Clear();
         changedCollections.Clear();
     }
     void Handoff(string message){
@@ -120,7 +121,7 @@ public sealed partial class CreatorWorkspace {
                 (p.Stage is "已受理" or "等待排序" or "入集待核" or "排序待核"||Traffic(p)))
             .Where(p=>uploading==null||uploading.Collection!=p.Collection.ToString()||uploading.Episode!=p.Episode)
             .Where(p=>!excluded.Contains((p.Collection,p.Aid))&&recheckAfter.GetValueOrDefault((user.Uid,p.Aid))<=now&&
-                reviewNotBefore.GetValueOrDefault(p.Aid)<=now)
+                reviewNotBefore.GetValueOrDefault(p.Aid)<=now&&!membershipReads.Waiting(p,directory,now))
             // A receipt outside the complete index is a candidate for addition
             // only if we accepted it after that index was captured.
             .Where(p=>videos.TryGetValue(p.Aid,out var v)?Traffic(p)||v.State is not (-2 or -4 or -50 or -100)||

@@ -12,7 +12,41 @@ using Xuji.Desktop;
 static partial class Program {
     // Synthetic full-sized directory. There are 19 public unassigned videos,
     // but only one authorized, unambiguous auto-add. Never touch a live profile.
+    static void CheckMembershipTiming(){
+        var start=DateTimeOffset.UtcNow;
+        var p=new NativePost(91,70,4,"第4话【港口】",new string('A',64),70,"BV004","已受理",start.AddDays(-1));
+        var target=new DirectoryVideo(p.Aid,p.Bvid,p.Title,0,"开放浏览");
+        var old=target with{Aid=68,Bvid="BV008",Reason="稿件流量受影响"};
+        var season=new DirectorySeason(p.Collection,"港口",0,1,[old.Aid],true);
+        var data=new CreatorDirectory(start,[target,old],[season],1);
+        var delay=new MembershipReadSchedule();
+        var note="两稿说明不同";
+        for(int i=0;i<2;i++)
+            Check(delay.Unchanged(p,data,note,start)==TimeSpan.Zero,"前两轮正常回查");
+        Check(delay.Unchanged(p,data,note,start)==TimeSpan.FromMinutes(2)&&
+            delay.Waiting(p,data,start.AddSeconds(95))&&!delay.Waiting(p,data,start.AddMinutes(2)),"相同旧回执反复待核只延后该稿");
+        Check(!delay.Waiting(p with{Uid=92},data,start)&&!delay.Waiting(p with{Aid=71},data,start)&&
+            delay.Waiting(p,data,start),"账号和稿件独立");
+        Check(delay.Unchanged(p,data,note,start.AddMinutes(2))==TimeSpan.FromMinutes(5)&&
+            delay.Unchanged(p,data,note,start.AddMinutes(8))==TimeSpan.FromMinutes(5),"单稿等待最长五分钟");
+        Check(delay.Unchanged(p,data,"已变化",start)==TimeSpan.Zero,"原因变化按常规间隔处理");
+        void Reset(string label,CreatorDirectory changed,NativePost? other=null){
+            for(int i=0;i<3;i++)delay.Unchanged(p,data,note,start);
+            Check(delay.Waiting(p,data,start)&&!delay.Waiting(other??p,changed,start)&&!delay.Waiting(p,data,start),label);
+        }
+        Reset("原稿状态变化立即解除等待",data with{Videos=[target,old with{Reason="开放浏览"}]});
+        Reset("用户移出成员立即解除等待",data with{Seasons=[season with{Members=[],Count=0}]});
+        Reset("本人删稿不沿用旧等待",data with{Videos=[old]});
+        Reset("新完整目录不继承旧等待",data with{Captured=start.AddMinutes(1)});
+        Reset("收到入集回执不推迟独立核序",data,p with{Stage="入集待核"});
+        Reset("同稿新回执不继承旧延时",data,p with{Updated=start});
+        for(int i=0;i<5;i++)
+            Check(delay.Unchanged(p with{Updated=start},data,note,start)==TimeSpan.Zero&&
+                delay.Unchanged(p with{Stage="等待排序"},data,note,start)==TimeSpan.Zero,"新稿和在途核序不受旧稿延时影响");
+    }
+
     static async Task MembershipAuditChecks(){
+        CheckMembershipTiming();
         using var db=new Store(RuntimePaths.Database);
         using var remote=new DirectoryFixture{Offline=true};
         using var creator=new NativeCreator(remote,remote);

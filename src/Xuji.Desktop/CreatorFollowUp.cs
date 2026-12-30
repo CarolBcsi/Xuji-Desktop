@@ -6,6 +6,7 @@ namespace Xuji.Desktop;
 public sealed partial class CreatorWorkspace {
     readonly Dictionary<(long Owner,long Aid),DateTimeOffset> recheckAfter=new();
     readonly Dictionary<(long Owner,long Aid),DateTimeOffset> lastFollowAttempt=new();
+    readonly MembershipReadSchedule membershipReads=new();
     Dictionary<long,MissingSeasonPlan> approvedRestores=new();
     HashSet<long>? initiallyPresent;
 
@@ -36,6 +37,7 @@ public sealed partial class CreatorWorkspace {
         approvedRestores.Clear();
         recheckAfter.Clear();
         lastFollowAttempt.Clear();
+        membershipReads.Clear();
     }
 
     async Task<bool> RecoverOne(NativeCreator active,NativeIdentity user,CreatorDirectory data,NativeAutoSlot permit,CancellationToken ct){
@@ -108,23 +110,27 @@ public sealed partial class CreatorWorkspace {
             .Where(x=>CanFollow(x.Aid,x.Collection,x.Episode)&&!excluded.Contains((x.Collection,x.Aid))&&
                 data.Seasons.Any(g=>g.Id==x.Collection&&g.State>=0&&g.Complete)&&
                 data.Videos.Any(v=>v.Aid==x.Aid&&v.Bvid==x.Bvid&&v.Title==x.Title&&v.State==0))
-            .Where(x=>recheckAfter.GetValueOrDefault((user.Uid,x.Aid))<=now)
+            .Where(x=>recheckAfter.GetValueOrDefault((user.Uid,x.Aid))<=now&&!membershipReads.Waiting(x,data,now))
             .OrderBy(x=>lastFollowAttempt.GetValueOrDefault((user.Uid,x.Aid)))
             .ThenBy(x=>x.Updated).ThenBy(x=>x.Aid).FirstOrDefault();
         if(saved==null)return false;
         lastFollowAttempt[(user.Uid,saved.Aid)]=now;
+        string message;
         try{
-            result.Text=await Task.Run(()=>active.Reconcile(RuntimePaths.Database,saved,ct,grant),ct);
+            message=await Task.Run(()=>active.Reconcile(RuntimePaths.Database,saved,ct,grant),ct);
+            result.Text=message;
         }catch(ArchiveRefreshRequiredException)when(grant!=null&&!ct.IsCancellationRequested){
             fullReadRequired=true;
             if(!background)Handoff("原稿或合集有变动，保留入集回执，先重新核对目录。");
             return true;
         }catch(InvalidDataException ex)when(NativeOrder.IsConflict(ex)){
-            result.Text=$"{saved.Title} · 所在合集有重复集号或身份冲突，详见「合集核序」。";
+            message="所在合集有重复集号或身份冲突，详见「合集核序」。";
+            result.Text=$"{saved.Title} · {message}";
         }catch(Exception ex)when(!ct.IsCancellationRequested&&DeferredMembershipRead(ex)){
             // A single malformed or temporarily rejected response must not
             // cancel unrelated uploads. Defer only this receipt and continue
             // with the next queue turn.
+            membershipReads.Forget(saved);
             recheckAfter[(user.Uid,saved.Aid)]=DateTimeOffset.UtcNow.AddSeconds(60);
             // Reconcile fences writes with 入集待核 / 排序待核. Refresh the
             // changed collection before another turn, never replay its POST.
@@ -140,6 +146,7 @@ public sealed partial class CreatorWorkspace {
         ct.ThrowIfCancellationRequested();
         var current=db.NativePosts(user.Uid).SingleOrDefault(r=>r.Aid==saved.Aid);
         if(current!=saved){
+            membershipReads.Forget(saved);
             membershipChangedAt=DateTimeOffset.UtcNow;
             RefreshMembershipViews(active,user);
         }
@@ -161,6 +168,9 @@ public sealed partial class CreatorWorkspace {
         }
         if(current==saved){
             recheckAfter[(user.Uid,saved.Aid)]=now.AddSeconds(30);
+            var delay=membershipReads.Unchanged(saved,data,message,DateTimeOffset.UtcNow);
+            result.Text=$"{saved.Title} · {message}"+(delay>TimeSpan.Zero?
+                $" {delay.TotalMinutes:0} 分钟后复查本稿，其他任务继续。":"");
             return false;
         }
         // Never rank against a directory predating a membership write.

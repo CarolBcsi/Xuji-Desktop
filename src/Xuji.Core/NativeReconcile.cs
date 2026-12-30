@@ -5,6 +5,30 @@ public sealed partial class Store {
     internal NativePost[] CollectionReceipts(NativePost row)=>NativePosts(row.Uid)
         .Where(p=>p.Collection==row.Collection).OrderBy(p=>p.Episode).ToArray();
 
+    // Reuse the evidence that identified a historical edit, solely for
+    // reading back that exact member. Never infer a general title alias.
+    internal long? HistoricalMemberCid(NativePost post,NativeReview? review,ShowRow owner,CreatorDirectory data,
+        DirectorySeason season,NativeAlias.Names names,DirectoryVideo video){
+        if(post.Stage is not ("已受理" or "等待排序")||!names.Usable||names.Exact(season.Title)||
+           review is not {Action:NativeReview.Public,Passed:true,PendingEdit:null,Restricted:false,Replaces:null}||
+           !EditIdentity(review,post)||!NativeTrafficEdit.Normal(video)||video.Aid!=post.Aid||
+           video.Title!=post.Title||video.Bvid!=post.Bvid||post.Collection!=season.Id||
+           !season.Members.Contains(post.Aid)||owner.Season!=season.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)||
+           data.Seasons.Any(g=>g.Id!=season.Id&&(names.Exact(g.Title)||names.Hint(g.Title)>=.82))||
+           HistoricalEdits(post.Uid,true,post.Aid).SingleOrDefault() is not
+               {Target:{Ready:true} target,ConfirmedAt:{} confirmed} history||
+           confirmed>data.Captured||target.ShowId!=owner.Id||target.OriginalCollection!=season.Id||
+           target.Collection!=season.Id||target.Episode!=post.Episode||target.Original.Bvid!=post.Bvid||
+           history.SubmittedTitle!=post.Title||history.Digest!=post.Sha256||
+           history.Receipt.PartCids!=null||history.Receipt.BeforePartCids!=null)return null;
+        var subjects=BoundSubjects();
+        if(subjects.GetValueOrDefault(owner.Id)!=target.Subject||subjects.Values.Count(s=>s==target.Subject)!=1||
+           BangumiEntries().SingleOrDefault(b=>b.Id==target.Subject) is not {} entry||
+           !names.Exact(entry.Chinese)&&!names.Exact(entry.Name)||WatchSeasonForReturn(owner,entry)!=target.Season||
+           !new NativeLibraryQueue.ScheduleIndex(data,[]).MatchesHistory(this,owner,season,names,video,post.Episode))return null;
+        return history.Receipt.Cid;
+    }
+
     // A section edit rewrites every member. Reserve the whole observed set in
     // one transaction so two different episode workers cannot both send it.
     internal NativePost? ReserveCollectionOrder(NativePost row,NativePost[] observed)=>Atomic<NativePost?>(()=>{
@@ -237,10 +261,15 @@ public sealed partial class NativeCreator {
         ShowRow CurrentOwner()=>Permission(db,saved.Collection.ToString(),saved.Episode,membership:grant,receipt:saved);
         var owner=CurrentOwner();
         var names=new NativeAlias.Names(owner.Site,NativeAlias.For(db,saved.Collection.ToString(),batch));
-        if(!names.Usable||!names.Exact(group.Title)||batch.Seasons.Count(s=>names.Exact(s.Title))!=1)
-            return "合集标题或绑定已变化，暂停入集与排序。";
-        NativeLinkedMember? linked=null;
         var review=db.NativeReviews(saved.Uid).SingleOrDefault(r=>r.Aid==saved.Aid);
+        long? historicCid=null;
+        if(!names.Usable||!names.Exact(group.Title)||batch.Seasons.Count(s=>names.Exact(s.Title))!=1){
+            if(focused!=null||grant is not {Continuous:true}||manifest!=null||
+               db.HistoricalMemberCid(saved,review,owner,batch,bound,names,record) is not {} verified)
+                return "合集标题或绑定已变化，暂停入集与排序。";
+            historicCid=verified;
+        }
+        NativeLinkedMember? linked=null;
         if(review?.Replaces?.Kind==NativeTrafficEdit.Linked){
             if(focused!=null)return "关联替换需要等当前传输完成后再核验。";
             if(grant is not {Continuous:true})return "限流修订需本次全流程授权，未改变合集。";
@@ -261,6 +290,8 @@ public sealed partial class NativeCreator {
                 focused!=null&&!focused.Valid(this,original,saved,ct)||CurrentOwner()!=owner||
                 grant!=null&&(!grant.CoversEpisode(saved.Collection,saved.Episode)||!grant.SameWorkflow(db,saved.Uid,DateTimeOffset.UtcNow))||
                 linked!=null&&!linked.Authorized(db,owner,batch)||
+                historicCid!=null&&(!db.NativeReviews(saved.Uid).Contains(review!)||
+                    db.HistoricalMemberCid(saved,review,owner,batch,bound,names,record)!=historicCid)||
                 db.PartMembershipManifest(saved)!=manifest||db.ManualSeasonExclusions(saved.Uid).Contains((saved.Collection,saved.Aid)))
                 throw new InvalidDataException("账号或授权变化，停止入集。");
         }
@@ -311,6 +342,7 @@ public sealed partial class NativeCreator {
             return "等待本合集已入集回执独立核实。";
         var videos=batch.Videos.ToDictionary(v=>v.Aid);
         if(!member){
+            if(historicCid!=null)return "历史成员不在原合集，保留原稿。";
             if(saved.Stage!="已受理")return "前一次入集未确认，不重复写入。";
             var view=await Get(Api+"view?aid="+saved.Aid,ct);
             if(PublicReceiptCid(saved,manifest,view) is not long cid)
@@ -344,6 +376,7 @@ public sealed partial class NativeCreator {
         if(linked==null||manifest!=null){
             var existingView=await Get(Api+"view?aid="+saved.Aid,ct);
             memberCid=PublicReceiptCid(saved,manifest,existingView,true);
+            if(historicCid!=null&&memberCid!=historicCid)return "历史成员的视频编号待核，保留原回执。";
             if(memberCid==null)return "已入集稿件的公开状态、身份、分 P 或归属待核，暂不调整顺序。";
         }
         if(current.Stage is "已受理" or "入集待核"){
@@ -363,6 +396,7 @@ public sealed partial class NativeCreator {
         if(linked!=null&&!LinkedOrderVerified(db,linked,batch,bound,section,detail,order.Length==0))
             return "核序前成员编号与移出回执不符，保留原顺序。";
         if(order.Length>0){
+            if(historicCid!=null)return "历史成员已入集，合集名称不同，仅核对顺序，不自动重排。";
             if(observed.Any(p=>p.Stage=="排序待核")||
                Path.Exists(Path.GetFullPath(database)+$".order-{saved.Uid}-{saved.Collection}.pending"))
                 return "本合集上次排序结果未确认，不重复操作。";

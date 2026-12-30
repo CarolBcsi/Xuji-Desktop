@@ -137,13 +137,15 @@ async Task Run(bool lose){
         var ordinary=await creator.Reconcile(RuntimePaths.Database,Post(),default);
         Test(ordinary.Contains("授权")&&service.Writes==0,"未授予本次连续流程权限时禁止替换");
         service.ChangeDetail=true;
-        Test((await Reconcile()).Contains("单稿核实")&&service.Writes==0,"单稿回查时新稿状态已变化，不发加入请求");
+        Test((await Reconcile()).Contains("新稿尚未确认开放浏览")&&service.Writes==0,"单稿回查时新稿状态已变化，不发加入请求");
         service.ChangeDetail=false;
         service.ChangeOriginalReason=true;
-        await NoChange("原稿单稿详情的限流理由变化，不能依据旧目录继续");
+        Test((await Reconcile()).Contains("原稿限流说明")&&service.Writes==0&&Post().Stage=="已受理",
+            "原稿单稿详情的限流理由变化，不能依据旧目录继续");
         service.ChangeOriginalReason=false;
         service.OpenOriginal=true;
-        await NoChange("目录仍限流但原稿详情显示开放浏览，保留受理回执且不更改合集");
+        Test((await Reconcile()).Contains("原稿已恢复开放浏览")&&service.Writes==0&&Post().Stage=="已受理",
+            "目录仍限流但原稿详情显示开放浏览，保留受理回执且不更改合集");
         service.OpenOriginal=false;
         service.AddedCopy=true;
         await NoChange("快照外新增同集稿件，停止入集并保留受理回执",typeof(ArchiveRefreshRequiredException));
@@ -326,6 +328,7 @@ async Task ReturnedSplit(string mode){
         service.Adds==1&&service.Removes==(mode is "未删" or "丢回执"?1:0),"新稿按集号到位，无额外移除 · "+mode+" · "+reason);
     grant.Cancel();
 }
+await HistoricalMemberChecks.Run(root,Test);
 foreach(var mode in new[]{"已删","仅移出","未删","中途删","丢回执"})await ReturnedSplit(mode);
 await Run(false);
 await Run(true);
