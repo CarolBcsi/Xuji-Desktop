@@ -88,7 +88,8 @@ File.WriteAllText(file,json);
 Check(EpisodePack.Parse(json).Lines.Single().Name=="量子","旧快照解析过滤");
 await Reject(()=>pack.Select(hit,"高清",0),"旧快照对象直接重选被拒");
 string Plan(string line){
-    var path=Path.Combine(input,Guid.NewGuid()+".json");
+    // Fixtures must never match the E*.json receipt pattern on Windows.
+    var path=Path.Combine(input,"plan-"+Guid.NewGuid()+".json");
     new SweepManifest(1,entry.Id,1,[new(mx,"search.html","pack.json",line,0)]).SaveNew(path);
     return path;
 }

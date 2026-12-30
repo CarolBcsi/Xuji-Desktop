@@ -42,6 +42,18 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                         if(Mode=="summary-null")entry["episodes"]=null;
                         if(Mode=="summary-case")entry["Episodes"]=new JsonArray();
                         if(Mode=="summary-nested")entry["section"]!["episodes"]=new JsonArray();
+                        if(Mode=="summary-count")entry["section"]!["episodes"]=2;
+                        if(Mode=="summary-bad-count")entry["section"]!["episodes"]=3;
+                        if(Mode=="summary-string-count")entry["section"]!["episodes"]="2";
+                        if(Mode=="summary-inner-null")entry["section"]!["episodes"]=null;
+                        if(Mode.StartsWith("summary-list",StringComparison.Ordinal)){
+                            entry["episodes"]=JsonSerializer.SerializeToNode(items);
+                            entry["section"]!["episodes"]=JsonSerializer.SerializeToNode(items);
+                            if(Mode=="summary-list-wrong")entry["section"]!["episodes"]![1]!["cid"]=201;
+                            if(Mode=="summary-list-count")entry["section"]!["episodes"]=items.Length;
+                            if(Mode=="summary-list-short")entry["section"]!["episodes"]!.AsArray().RemoveAt(0);
+                            if(Mode=="summary-list-owner")entry["section"]!["episodes"]![0]!["mid"]=101;
+                        }
                         if(Mode=="summary-parent-null")entry["section"]!["seasonId"]=null;
                         if(Mode=="summary-orphan")entry["section"]!["season_id"]=74;
                         return new{season=new{id=73,title=group.Title,mid=Mode=="summary-owner"?100:99,epCount=2,state=0},sections=new[]{entry}};
@@ -56,6 +68,7 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                     if(Mode=="summary-id")rows[1]!["id"]=311;
                     if(Mode=="summary-title")rows[0]!["title"]="第2话 自定义名";
                     if(Mode=="missing-section-cid")rows[1]!.AsObject().Remove("cid");
+                    if(Mode=="summary-broken-detail")rows.RemoveAt(1);
                     if(Mode=="nested-conflict")rows[1]!["archive"]!["cid"]=12346;
                     return new{section,episodes=rows};
                 case "/x/vupre/web/archive/view?bvid=BV0000000003":
@@ -183,7 +196,15 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
             "合集只列唯一小节，账号目录和两次独立小节检查所有成员和 CID，原稿位置保持");
         http.Mode="summary-no-parent";
         check(await Cached(summaryRead)!=null,"合集已列齐成员但未给出小节父编号，须由账号目录、列表及小节共同确认");
-        foreach(var mode in new[]{"summary-cid","summary-id","summary-order","summary-owner","summary-title","summary-no-parent-conflict",
+        foreach(var mode in new[]{"summary-count","summary-inner-null","summary-list","summary-list-count"}){
+            http.Mode=mode;
+            int reads=http.requests;
+            var correlated=await Cached(summaryRead);
+            check(correlated is {MemberLayout.Length:>0}&&http.requests==reads+4&&JsonSerializer.Serialize(correlated)=="{}",
+                "小节内层信息需要账号目录与独立小节逐项互证 "+mode+" · "+step);
+        }
+        foreach(var mode in new[]{"summary-bad-count","summary-string-count","summary-list-wrong","summary-list-short",
+            "summary-list-owner","summary-broken-detail","summary-cid","summary-id","summary-order","summary-owner","summary-title","summary-no-parent-conflict",
             "summary-empty","summary-null","summary-case","summary-nested","summary-parent-null","summary-orphan",
             "fallback","fallback-zero"}){
             http.Mode=mode;

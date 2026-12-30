@@ -82,7 +82,7 @@ public sealed partial class NativeCreator {
                 if(!current()||!ReferenceEquals(Directory,directory)||!allowed(policy.Collection,target.Episode))return;
                 if(read!=null)db.OfferPublicSeriesSource(directory,read);
                 db.NoteSeriesMember(policy.Collection,target.Episode,
-                    read==null?step+"待核，保留公开原稿":"已核对公开单 P 的原稿权限、声明及合集顺序，未修改稿件");
+                    read==null?step+"待核，保留公开原稿":read.MemberLayout+"已核对公开单 P 的原稿权限、声明及合集顺序，未修改稿件");
             }catch(Exception ex)when(!ct.IsCancellationRequested&&ex is not OutOfMemoryException){
                 if(VerificationRequired(ex))throw;
                 if(RequiresPause(ex)||NeedsLogin(ex))nextSeriesCandidate=now.AddMinutes(30);

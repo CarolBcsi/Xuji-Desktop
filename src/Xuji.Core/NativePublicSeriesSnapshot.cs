@@ -33,6 +33,7 @@ public sealed partial class NativeCreator {
         internal required JsonElement OwnerData {get;init;}
         internal required string SessionDigest {get;init;}
         internal bool Rechecked {get;init;}
+        internal string MemberLayout {get;init;}="";
     }
 
     static bool PublicUniqueFields(JsonElement value){
@@ -188,9 +189,24 @@ public sealed partial class NativeCreator {
         var direct=sections[0];
         var listed=Field(direct,"section");
         if(AmbiguousField(direct,"section")||AmbiguousField(direct,"episodes")||
-           AmbiguousField(listed,"episodes")||Field(listed,"episodes").ValueKind!=JsonValueKind.Undefined){
-            stage?.Invoke("合集小节或成员清单字段冲突");
+           AmbiguousField(listed,"episodes")){
+            stage?.Invoke("小节或成员清单字段重复或大小写冲突");
             return default;
+        }
+        // Some section headers also have an episodes field. A count is
+        // never member evidence. A declared list must agree in full with
+        // both the original directory and an independently fetched section.
+        var inner=Field(listed,"episodes");
+        bool extra=inner.ValueKind!=JsonValueKind.Undefined;
+        if(extra&&inner.ValueKind!=JsonValueKind.Null){
+            if(inner.ValueKind==JsonValueKind.Number){
+                if(!inner.TryGetInt32(out var total)||total!=group.Members.Length){
+                    stage?.Invoke("小节内层计数与目录不符");return default;
+                }
+            }else if(inner.ValueKind!=JsonValueKind.Array||inner.GetArrayLength()!=group.Members.Length){
+                stage?.Invoke(inner.ValueKind==JsonValueKind.Array?"小节内层清单数量与目录不符":
+                    "小节内层成员字段格式 "+inner.ValueKind);return default;
+            }
         }
         if(listed.ValueKind==JsonValueKind.Undefined)listed=direct;
         var entries=PublicList(direct,"episodes");
@@ -208,7 +224,7 @@ public sealed partial class NativeCreator {
         bool needsSection=omitted||Field(listed,"seasonId").ValueKind==JsonValueKind.Undefined&&
             Field(listed,"season_id").ValueKind==JsonValueKind.Undefined;
         JsonElement detail=default;
-        if(needsSection){
+        if(needsSection||extra){
             var header=Field(raw,"season");
             stage?.Invoke("合集摘要归属、状态与数量");
             if(N(header,"id")!=group.Id||S(header,"title")!=group.Title||N(header,"mid")!=uid||
@@ -235,6 +251,12 @@ public sealed partial class NativeCreator {
             if(needsSection!=(detail.ValueKind!=JsonValueKind.Undefined)){
                 stage?.Invoke("合集小节与目录归属");
                 return default;
+            }
+            if(extra&&!needsSection){
+                if(live.OnlySection is not long sid||sid!=N(listed,"id"))return default;
+                stage?.Invoke("小节内层信息独立复查");
+                detail=await Section(sid,ct);
+                if(!PublicUniqueFields(detail))return default;
             }
             return (live,detail);
         }catch(InvalidDataException ex)when(!NeedsLogin(ex)&&!RequiresPause(ex)&&ResponseCode(ex)==null){
@@ -324,6 +346,15 @@ public sealed partial class NativeCreator {
         stage?.Invoke("合集接口身份与完整性");
         var raw=await Get(Member+"/x2/creative/web/season?id="+target.Collection,ct);
         if(Current()!=target||!PublicUniqueFields(raw)||target.Setting.Collection!=target.Collection)return null;
+        string layout="";
+        if(PublicList(raw,"sections") is {ValueKind:JsonValueKind.Array} sections&&sections.GetArrayLength()==1){
+            var header=Field(sections[0],"section");
+            layout=Field(header,"episodes").ValueKind switch{
+                JsonValueKind.Number=>"小节附计数 · ",JsonValueKind.Null=>"小节附空值 · ",
+                JsonValueKind.Array=>"小节附清单 · ",JsonValueKind.Undefined=>"",_=>"小节附其他字段 · "
+            };
+            if(layout!=""&&stage is {} progress)stage=s=>progress(layout+s);
+        }
         var (live,readSection)=await ReadPublicMembers(raw,directory,group,uid,ct,stage);
         bool bound=readSection.ValueKind!=JsonValueKind.Undefined;
         if(Current()!=target)return null;
@@ -343,8 +374,11 @@ public sealed partial class NativeCreator {
         if(Current()!=target||!expected.SequenceEqual(group.Members)||!PublicUniqueFields(detail))return null;
         var videos=directory.Videos.ToDictionary(x=>x.Aid);
         var episodes=PublicList(detail,"episodes");
-        if(episodes.ValueKind!=JsonValueKind.Array||episodes.GetArrayLength()!=expected.Length)return null;
+        if(episodes.ValueKind!=JsonValueKind.Array||episodes.GetArrayLength()!=expected.Length){
+            stage?.Invoke("小节接口未独立列全成员");return null;
+        }
         var listed=Field(direct,"section");
+        var inner=Field(listed,"episodes");
         if(listed.ValueKind==JsonValueKind.Undefined)listed=direct;
         stage?.Invoke("两个接口的小节归属与标题");
         if(Field(listed,"title").ValueKind!=JsonValueKind.Undefined&&S(listed,"title")!=S(Field(detail,"section"),"title")||
@@ -361,6 +395,10 @@ public sealed partial class NativeCreator {
                 return null;
             }
             cids[i]=cid;
+            if(inner.ValueKind==JsonValueKind.Array&&(!PublicMemberLinks(inner[i],uid,group.Id,section,expected[i],cid)||
+               !DeclaredMember(inner[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i])))){
+                stage?.Invoke("小节内层成员身份、展示名或 CID 不符");return null;
+            }
             if(!omitted&&(!PublicMemberLinks(entries[i],uid,group.Id,section,expected[i],cid)||
                     bound&&!DeclaredMember(entries[i],item,expected[i],cid,videos.GetValueOrDefault(expected[i])))||
                !PublicMemberLinks(item,uid,group.Id,section,expected[i],cid)||
@@ -391,7 +429,7 @@ public sealed partial class NativeCreator {
             Owner=owner,Directory=directory,Observed=DateTimeOffset.UtcNow,
             Original=target.Original,Setting=target.Setting,Season=target.Season,Episode=target.Episode,
             Position=target.Position,GroupTitle=target.GroupTitle,SectionId=section,SectionTitle=order.Section,
-            Rows=Array.AsReadOnly(order.Rows),MemberCids=Array.AsReadOnly(cids),
+            Rows=Array.AsReadOnly(order.Rows),MemberCids=Array.AsReadOnly(cids),MemberLayout=layout,
             BeforeCid=read.Cid!.Value,OriginalSeconds=read.Duration!.Value,
             WebOrigin=read.WebOrigin!,OwnerData=data.Clone(),SessionDigest=session,Rechecked=prior!=null
         };
