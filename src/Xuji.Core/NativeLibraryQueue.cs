@@ -325,11 +325,38 @@ internal static class NativeLibraryQueue {
         Store db,long uid,ShowRow[] owners,CreatorDirectory? directory){
         var holds=new Dictionary<(string,int),NativeQueueHold>();
         var evidence=db.HistoricalProhibitions(uid);
-        if(evidence.Count==0)return holds;
+        var returns=db.RepairBindings(uid);
+        if(evidence.Count==0&&returns.Length==0)return holds;
         var bindings=db.NativeSubjectsFor(uid);
         var groups=owners.ToLookup(s=>s.Season);
         var entries=db.BangumiEntries().ToDictionary(e=>e.Id);
         var present=directory?.Videos.Select(v=>v.Aid).ToHashSet();
+        if(returns.Length>0){
+            // The original receipt stays keyed to the old collection. Never allow
+            // a freshly bound folder to erase a restriction or a pending write.
+            var old=returns.Select(x=>x.Plan.OldId).ToHashSet();
+            var posts=db.NativePosts(uid).Where(p=>p.Episode>0&&old.Contains(p.Collection)&&
+                present?.Contains(p.Aid)!=true).ToLookup(p=>p.Collection);
+            var reviews=(posts.Count==0?[]:db.NativeReviews(uid)).ToLookup(r=>(r.Collection,r.Episode,r.Aid,r.Bvid,r.Title));
+            foreach(var owner in owners){
+                if(posts.Count==0)break;
+                int subject=bindings.GetValueOrDefault(owner.Id);
+                if(subject<=0||!long.TryParse(owner.Season,out var current)||groups[owner.Season].Count()!=1)continue;
+                foreach(var prior in NativeRepairPlan.ProtectionSources(returns,owner.Id,subject,current).Skip(1))
+                foreach(var post in posts[prior]){
+                    var review=reviews[(prior,post.Episode,post.Aid,post.Bvid,post.Title)].FirstOrDefault();
+                    bool stopped=review?.Action==NativeReview.SexualHold;
+                    bool restricted=NativeReview.SubmissionForbidden(review?.Reason);
+                    bool rights=review?.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(review?.Reason);
+                    string stage=stopped?"本集停投":rights?"权利限制":restricted?"投稿受限":"原稿待核";
+                    string reason=stopped?"原稿需要单集处理":restricted?"原稿存在投稿限制":
+                        review?.PendingEdit!=null||post.Stage is "传输中" or "提交待核"?"原稿提交结果待核":"原稿仍有本机回执";
+                    string identity=post.Aid>0?$"原合集 av{post.Aid} · ":"";
+                    holds.TryAdd((owner.Season,post.Episode),new(owner.Season,owner.Id,owner.Site,post.Episode,
+                        stage,$"{identity}{reason}，核对前不重复投稿。",""));
+                }
+            }
+        }
         var ordinals=new Dictionary<string,int>();
         foreach(var restriction in evidence.OrderByDescending(r=>r.Proof.Observed)){
             var (collection,ep,aid,showId,subject,season,proof)=restriction;

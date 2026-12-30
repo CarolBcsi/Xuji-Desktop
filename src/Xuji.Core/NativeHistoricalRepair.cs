@@ -7,6 +7,9 @@ namespace Xuji.Core;
 // A public directory snapshot is sufficient to inspect a manual archive.
 // It does not prove that the account owns an editable source or that an edit succeeded.
 internal sealed record HistoricalRepairEvidence(string Identity,string Code,long Cid,DateTimeOffset Observed){
+    // Only populated on the in-memory restriction projected onto a replacement
+    // collection. Identity and edit evidence remain bound to the original ID.
+    internal long SourceCollection {get;init;}
     internal NativeWebOrigin? WebOrigin{get;init;}
     internal HistoricalReturnProof? ReturnProof{get;init;}
     internal static string Key(NativeRepairItem item)=>Convert.ToHexString(SHA256.HashData(
@@ -143,6 +146,23 @@ public sealed partial class Store {
     internal List<(long Collection,int Episode,long Aid,string ShowId,int Subject,int Season,HistoricalRepairEvidence Proof)>
         HistoricalProhibitions(long uid){
         if(uid<=0)return [];
+        var results=OriginalProhibitions(uid);
+        if(results.Count==0)return results;
+        var links=RepairBindings(uid);
+        if(links.Length==0)return results;
+        var original=results.ToLookup(x=>(x.ShowId,x.Subject,x.Collection));
+        var subjects=BoundSubjects();
+        foreach(var show in Shows()){
+            if(!long.TryParse(show.Season,out var id)||id<=0||!subjects.TryGetValue(show.Id,out var subject))continue;
+            foreach(var prior in NativeRepairPlan.ProtectionSources(links,show.Id,subject,id).Skip(1))
+                foreach(var row in original[(show.Id,subject,prior)])
+                    results.Add((id,row.Episode,row.Aid,show.Id,subject,row.Season,row.Proof with{SourceCollection=prior}));
+        }
+        return results;
+    }
+
+    List<(long Collection,int Episode,long Aid,string ShowId,int Subject,int Season,HistoricalRepairEvidence Proof)>
+        OriginalProhibitions(long uid){
         var results=LegacyHistoricalProhibitions(uid);
         if(!MigrationTable("native_history_prohibitions"))return results;
         using var cmd=Cmd("""

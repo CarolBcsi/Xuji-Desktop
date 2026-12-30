@@ -241,7 +241,31 @@ db.SaveReturn(Uid,null,pending,true);
 Check(db.ReadRepair("test",1,3) is {Ready:false},"重绑事务提交后旧索引立即停止领取");
 var updated=current with{Captured=DateTimeOffset.UtcNow,Seasons=[group with{Id=72}]};
 Check(!Plan(updated).Ready,"已重绑但恢复未完成时暂停");
+var afterRemoval=vanished with{Captured=DateTimeOffset.UtcNow,Seasons=[vanished.Seasons[0] with{Id=72}]};
+void CheckReboundHold(string phase){
+    var held=NativeLibraryQueue.Build(db,afterRemoval,Uid,default);
+    Check(held.Holds.Any(h=>h is {Collection:"72",Episode:3,Stage:"权利限制"}&&h.Reason.Contains("av3"))&&
+        !held.Pending.Any(p=>p.Collection==72&&p.Raw.Episode==3)&&
+        !held.Snapshot.Queue.Items.Any(i=>i.Collection=="72"&&i.Episode==3)&&
+        !NativeLibraryQueue.Build(db,afterRemoval,Uid+1,default).Holds.Any(h=>h.Stage=="权利限制"),
+        phase+"只沿用旧合集的同账号单集保护，不能因换号或删稿重复投稿");
+}
+CheckReboundHold("恢复中");
 db.SaveReturn(Uid,pending,pending with{Done=true,Confirmed=[5]});
+CheckReboundHold("恢复后");
+db.ReadHome(()=>{
+    var refused=reviews.Single(r=>r.Aid==5) with{Reason=NativeReview.OriginalCopyrightRestriction};
+    typeof(Store).GetMethod("WriteReview",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!
+        .Invoke(db,[refused]);
+    var held=NativeLibraryQueue.Build(db,afterRemoval,Uid,default);
+    Check(held.Holds.Any(h=>h is {Collection:"72",Episode:5,Stage:"权利限制"}&&h.Reason.Contains("av5"))&&
+        !held.Holds.Any(h=>h.Collection=="72"&&h.Stage=="权利限制"&&h.Episode is not (3 or 5)),
+        "本机投稿沿用原稿的单集限制，不因重建后删稿而清除，不影响其他集");
+    var back=afterRemoval with{Captured=DateTimeOffset.UtcNow,Videos=[v5 with{State=0,Reason="公开"}]};
+    Check(!NativeLibraryQueue.Build(db,back,Uid,default).Holds.Any(h=>h.Collection=="72"&&h.Episode==5&&h.Stage=="权利限制"),
+        "原稿重新公开后走正常入集核对，不保留消失状态");
+});
+Check(db.HistoricalEvidence(plan with{Collection=72})==null,"历史保护不等于新编号上的编辑或另投授权");
 Check(Plan(updated) is {Ready:true,OriginalCollection:71,Collection:72},"完成恢复可核实旧合集的历史公开证据");
 Check(db.ReadRepair("test",1,3) is not {Ready:true},"恢复完成不能直接复活旧索引");
 var renamed=updated with{Seasons=[updated.Seasons[0] with{Title=Show+" 周五更新"}]};

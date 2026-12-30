@@ -23,7 +23,12 @@ internal static class NativeMembershipAudit {
     }
     internal static NativeMembershipItem[] Plan(Store db,long uid,CreatorDirectory data)=>
         PlanForWorkflow(db,uid,data,null);
-    internal static NativeMembershipItem[] PlanForWorkflow(Store db,long uid,CreatorDirectory data,NativeAutoSlot? grant){
+    internal static NativeMembershipItem[] PlanForWorkflow(Store db,long uid,CreatorDirectory data,NativeAutoSlot? grant)=>
+        InspectForWorkflow(db,uid,data,grant,out _);
+    internal static NativeMembershipItem[] InspectForWorkflow(Store db,long uid,CreatorDirectory data,NativeAutoSlot? grant,
+        out IReadOnlySet<long> restoredReceipts){
+        var restored=new HashSet<long>();
+        restoredReceipts=restored;
         var complete=uid>0&&NativeRepairPlan.Complete(data);
         var shows=db.Shows().Where(s=>!Store.IsOfflineSample(s)).ToArray();
         var aliases=NativeAlias.Index(db,data);
@@ -33,11 +38,30 @@ internal static class NativeMembershipAudit {
         var subjects=db.BoundSubjects();
         var subjectCounts=shows.Where(s=>subjects.ContainsKey(s.Id)).GroupBy(s=>subjects[s.Id])
             .ToDictionary(g=>g.Key,g=>g.Count());
-        var pendingCollections=db.NativePosts(uid)
+        var posts=db.NativePosts(uid);
+        var byAid=posts.Where(p=>p.Aid>0).ToLookup(p=>p.Aid);
+        var pendingCollections=posts
             .Where(p=>p.Stage is "入集待核" or "排序待核" or "传输中" or "提交待核")
             .Select(p=>p.Collection).ToHashSet();
         var names=shows.ToDictionary(s=>s.Id,s=>new NativeAlias.Names(s.Site,
             s.Season==""?null:aliases.GetValueOrDefault(s.Season)??[]));
+        var links=db.RepairBindings(uid);
+        var paths=new Dictionary<string,(string Issue,HashSet<long> Ids)>();
+        if(links.Length!=0){
+            var pendingEdits=db.NativeReviews(uid).Where(r=>r.PendingEdit!=null).Select(r=>r.Collection)
+                .Concat(db.PendingHistoricalEdits(uid).Select(e=>e.Target.Collection)).ToHashSet();
+            foreach(var show in shows.Where(x=>ArchiveCapture.Id(x.Season))){
+                var id=long.Parse(show.Season);
+                int subject=subjects.GetValueOrDefault(show.Id);
+                if(!links.Any(x=>x.Plan.Show==show.Id||x.Plan.Subject==subject||x.Target==id))continue;
+                var issue=NativeRepairPlan.TraceRecovery(links,show.Id,subject,id,names[show.Id],data,out var ids);
+                if(issue.Length==0&&links.Any(x=>ids.Contains(x.Target)&&(x.Plan.Show!=show.Id||x.Plan.Subject!=subject)))
+                    issue="历史恢复记录与当前归属冲突";
+                if(issue.Length==0&&ids.Any(x=>x!=id&&(pendingCollections.Contains(x)||pendingEdits.Contains(x)||manual.Any(e=>e.Collection==x))))
+                    issue="原合集有待核操作";
+                paths[show.Id]=(issue,ids);
+            }
+        }
         var primary=shows.ToDictionary(s=>s.Id,s=>new NativeAlias.Names(s.Site,null));
         // A malformed duplicate AID is blocked by Complete before these cached
         // observations can authorize anything; do not throw while reporting it.
@@ -76,6 +100,19 @@ internal static class NativeMembershipAudit {
                    !names[owner.Id].Exact(group.Title)||seasonTitles.Count(names[owner.Id].Exact)!=1)
                     return "别名、季号或合集名称不唯一";
                 if(episode<=0||ExistingOrder.Special(video.Title)||ExistingOrder.Special(group.Title))return "集号不唯一或属于特殊篇目";
+                var prior=paths.GetValueOrDefault(owner.Id);
+                if(prior.Issue is {Length:>0})return prior.Issue;
+                if(prior.Ids!=null&&prior.Ids.Any(id=>excluded.Contains((id,video.Aid))))
+                    return "用户已手动移出或正在核实";
+                if(byAid[video.Aid].Any(p=>p.Collection!=collection)){
+                    // A title match alone cannot move a receipt between seasons.
+                    if(byAid[video.Aid].Take(2).ToArray() is not [var receipt]||prior.Ids==null||
+                       !prior.Ids.Contains(receipt.Collection)||receipt.Episode!=episode||receipt.Bvid!=video.Bvid||
+                       receipt.Title!=video.Title||receipt.Updated>=data.Captured||
+                       receipt.Stage is not ("已公开入集并核序" or "已受理" or "已手动加入"))
+                        return "回执与目标合集或集号不一致";
+                    restored.Add(video.Aid);
+                }
                 if(video.State!=0)return "稿件尚未公开";
                 if(pendingReposts.Contains(video.Aid))return "补档新稿等待独立核对视频编号";
                 if(group.State!=0)return "目标合集状态未通过";

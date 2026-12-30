@@ -152,6 +152,38 @@ internal static class NativeRepairPlan {
         return result;
     }
 
+    // A rebound can be committed before the last member has been read back.
+    // Carry exclusions during that gap too. Never use this for a positive grant.
+    internal static IEnumerable<long> ProtectionSources(ReturnState[] links,string show,int subject,long target){
+        var visited=new HashSet<long>();
+        while(target>0&&visited.Add(target)){
+            yield return target;
+            var matches=links.Where(x=>x.Target==target&&x.Plan.Show==show&&x.Plan.Subject==subject).Take(2).ToArray();
+            if(matches is not [var previous])yield break;
+            target=previous.Plan.OldId;
+        }
+    }
+
+    // Both repair and membership must follow exactly the same account-bound
+    // history. A half-finished return owns its member list until it completes.
+    internal static string TraceRecovery(ReturnState[] links,string show,int subject,long collection,
+        NativeAlias.Names names,CreatorDirectory data,out HashSet<long> chain){
+        chain=[collection];
+        var related=links.Where(x=>x.Plan.Show==show||x.Plan.Subject==subject).ToArray();
+        if(related.Any(x=>!x.Done))return "合集恢复尚未完成";
+        for(long id=collection;;){
+            var prior=related.Where(x=>x.Target==id).ToArray();
+            if(prior.Length==0)break;
+            if(prior.Length!=1)return "历史恢复记录的目标合集不唯一";
+            var link=prior[0];
+            if(link.Plan.Show!=show||link.Plan.Subject!=subject||!names.Exact(link.Plan.Title)||link.Pending!=0||
+                link.Plan.OldId<=0||!chain.Add(link.Plan.OldId)||data.Seasons.Any(g=>g.Id==link.Plan.OldId))
+                return "历史恢复记录与当前归属冲突";
+            id=link.Plan.OldId;
+        }
+        return "";
+    }
+
     static NativeRepairItem[] Evaluate(Store db,long uid,CreatorDirectory data,HashSet<Observation> history,
         CancellationToken ct,NativeAutoSlot? grant){
         var aliases=NativeAlias.Index(db);
@@ -205,19 +237,8 @@ internal static class NativeRepairPlan {
                     data.Seasons.Any(g=>g.Id!=collection&&(names.Exact(g.Title)||names.Hint(g.Title)>=.82)))
                     return "当前合集缺失、异常、同名或原稿归属冲突";
 
-                var chain=new HashSet<long>{collection};
-                var related=links.Where(x=>x.Plan.Show==show||x.Plan.Subject==subject).ToArray();
-                if(related.Any(x=>!x.Done))return "合集恢复尚未完成";
-                for(long id=collection;;){
-                    var prior=related.Where(x=>x.Target==id).ToArray();
-                    if(prior.Length==0)break;
-                    if(prior.Length!=1)return "历史恢复记录的目标合集不唯一";
-                    var link=prior[0];
-                    if(link.Plan.Show!=show||link.Plan.Subject!=subject||!names.Exact(link.Plan.Title)||link.Pending!=0||
-                        link.Plan.OldId<=0||!chain.Add(link.Plan.OldId)||data.Seasons.Any(g=>g.Id==link.Plan.OldId))
-                        return "历史恢复记录与当前归属冲突";
-                    id=link.Plan.OldId;
-                }
+                var issue=TraceRecovery(links,show,subject,collection,names,data,out var chain);
+                if(issue.Length>0)return issue;
                 if(chain.Any(id=>removed.Contains((id,v.Aid))))return "已手动移出或正在核对移出结果";
                 var priorViews=history.Where(h=>h.Aid==v.Aid||h.Bvid==v.Bvid).ToArray();
                 if(priorViews.Any(h=>h.Aid!=v.Aid||h.Bvid!=v.Bvid||h.Title!=v.Title||

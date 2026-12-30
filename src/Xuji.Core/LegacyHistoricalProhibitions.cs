@@ -59,6 +59,7 @@ public sealed partial class Store {
             var labels=NativeOrder.Labels.Matches(v.Title.Normalize(NormalizationForm.FormKC));
             return (v,ep:labels.Count==1&&NativeOrder.TryNumber(labels[0],out int episode)?episode:0);
         }).Where(x=>x.ep>0).ToArray();
+        var links=RepairBindings(uid);
         var subjects=BoundSubjects();
         var calendar=BangumiEntries().ToDictionary(e=>e.Id);
         var result=new List<(long,int,long,string,int,int,HistoricalRepairEvidence)>();
@@ -67,11 +68,12 @@ public sealed partial class Store {
                !subjects.TryGetValue(show.Id,out var subject)||!calendar.TryGetValue(subject,out var entry))continue;
             int season=WatchSeasonForReturn(show,entry);
             if(season<=0)continue;
+            foreach(var source in NativeRepairPlan.ProtectionSources(links,show.Id,subject,collection))
             foreach(var (v,ep) in candidatesByEpisode){
-                var item=new NativeRepairItem(uid,show.Id,subject,season,collection,ep,v,collection,"","","");
+                var item=new NativeRepairItem(uid,show.Id,subject,season,source,ep,v,source,"","","");
                 var proof=proofs[v.Aid];
                 if(HistoricalRepairEvidence.Key(item)==proof.Identity)
-                    result.Add((collection,ep,v.Aid,show.Id,subject,season,proof));
+                    result.Add((source,ep,v.Aid,show.Id,subject,season,proof));
             }
         }
         return result;

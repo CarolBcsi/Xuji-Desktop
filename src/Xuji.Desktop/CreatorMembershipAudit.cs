@@ -204,7 +204,7 @@ public sealed partial class CreatorWorkspace {
     static MembershipAuditCache BuildMembershipAuditFor(Store db,NativeIdentity user,CreatorDirectory data,NativeAutoSlot? grant){
         var uid=user.Uid;
         string directoryState=DirectoryState(data);
-        var plan=NativeMembershipAudit.PlanForWorkflow(db,uid,data,grant);
+        var plan=NativeMembershipAudit.InspectForWorkflow(db,uid,data,grant,out var restoredReceipts);
         var posts=db.NativePosts(uid).Where(p=>p.Uid==uid&&p.Aid>0).ToArray();
         var byIdentity=posts.ToLookup(p=>(p.Aid,p.Bvid,p.Title));
         var seen=plan.Select(p=>(p.Video.Aid,p.Video.Bvid,p.Video.Title)).ToHashSet();
@@ -271,7 +271,9 @@ public sealed partial class CreatorWorkspace {
                 if(receipts.Length==0&&historical!=null)
                     foreach(var prior in historical[video.Aid]){
                         if(prior.Collection!=target||prior.Episode!=episode||prior.Proof.Observed>DateTimeOffset.UtcNow)continue;
-                        var item=new NativeRepairItem(uid,prior.ShowId,prior.Subject,prior.Season,target,episode,video,target,"","","");
+                        if(prior.Proof.SourceCollection>0&&(prior.ShowId!=p.ShowId||prior.Subject!=p.Subject))continue;
+                        long original=prior.Proof.SourceCollection>0?prior.Proof.SourceCollection:target;
+                        var item=new NativeRepairItem(uid,prior.ShowId,prior.Subject,prior.Season,original,episode,video,original,"","","");
                         if(prior.Proof.Identity==HistoricalRepairEvidence.Key(item)){decision=prior.Proof.Code;break;}
                     }
             }
@@ -286,7 +288,10 @@ public sealed partial class CreatorWorkspace {
             if(video.State!=0)return Row("not_public",video.State switch{
                 -2=>"稿件已退回",-4=>"稿件已锁定",-50=>"稿件仅自己可见",-1 or -30=>"稿件审核中",-60=>"稿件转码中",
                 -6=>"稿件处理中",_=>"平台尚未确认公开"});
-            if(receipts.Length>1||post!=null&&(post.Collection!=target||post.Episode!=episode))
+            if(p.Blocked=="用户已手动移出或正在核实")return Row("excluded",p.Blocked);
+            if(p.Blocked is "合集恢复尚未完成" or "原合集有待核操作" or "历史恢复记录的目标合集不唯一" or "历史恢复记录与当前归属冲突")
+                return Row("review",p.Blocked);
+            if(receipts.Length>1||post!=null&&(post.Collection!=target&&!restoredReceipts.Contains(video.Aid)||post.Episode!=episode))
                 return Row("review","回执与目标合集或集号不一致");
             if(placed.Id>0&&target>0&&placed.Id!=target)return Row("review","稿件已在其他合集，不自动移动");
             if(post!=null&&Pending(post))return post.Stage=="入集待核"||placed.Id==0?
@@ -294,7 +299,7 @@ public sealed partial class CreatorWorkspace {
                 Row("needs_order",post.Stage=="排序待核"?"排序已提交，等待顺序回读":"已入集，等待核序");
             if(p.Blocked=="番名或季号未知"&&target==0)return Row("not_target","未匹配本机追踪的番剧");
             if(p.Blocked=="不在当前账号上传授权名单")return Row("not_authorized",p.Blocked);
-            if(p.Blocked is "用户已手动移出或正在核实" or "目标合集存在手动操作或已手动解散")
+            if(p.Blocked=="目标合集存在手动操作或已手动解散")
                 return Row("excluded",p.Blocked);
             // An older upload can have an observed membership without a
             // local target. Never infer a binding, grant or deletion decision

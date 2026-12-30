@@ -318,6 +318,35 @@ static partial class Program {
         Check(large.GetArrayLength()==50&&large[0].GetProperty("titleTruncated").GetBoolean()&&
             large[0].GetProperty("observedCollectionTitleTruncated").GetBoolean()&&!listener.Completion.IsCompleted,
             "五十条超长中文标题及合集名的整页安全通过 256 KiB 管道");
+        // Rebuilding a season may change its ID. Older local receipts and
+        // explicit removals still refer to the former number.
+        var original=dir.Seasons.Single(g=>g.Id==76);
+        var oldShow=db.Shows().Single(x=>x.Season=="76");
+        var originalPost=db.AdvancePost(Waiting(1,568,all[567].Bvid,76),"已公开入集并核序");
+        var recovery=new MissingSeasonPlan(oldShow.Id,105,original.Title,76,76,
+            [new(568,all[567].Bvid,all[567].Title,1)],"",[]);
+        var changing=new ReturnState(recovery,876,"","",0,false,false);
+        db.SaveReturn(99,null,changing,true);
+        var more=Video(586,4,3);
+        var rebound=dir with{Captured=DateTimeOffset.UtcNow,Videos=[..dir.Videos,more],
+            Seasons=dir.Seasons.Select(g=>g.Id==76?g with{Id=876}:g).ToArray()};
+        DirectoryFor(rebound);await Update();
+        Check(!NativeMembershipAudit.Plan(db,99,rebound).Any(p=>p.Collection==876&&(p.Ready||p.TitleReady))&&
+            (await Row(568)).GetProperty("reason").GetString()=="合集恢复尚未完成",
+            "合集恢复尚未完成，查漏不能插队写入新合集");
+        db.SaveReturn(99,changing,changing with{Done=true,Sorted=true,Confirmed=[568]});
+        DirectoryFor(rebound with{Captured=DateTimeOffset.UtcNow});await Update();
+        var kept=await Row(568);
+        var removed=await Row(569);
+        Check(State(kept)=="ordered"&&kept.GetProperty("targetCollectionId").GetInt64()==876&&
+            db.NativePosts(99).Contains(originalPost),"确认恢复后原稿归位，保留原编号回执且不误报冲突");
+        Check(State(removed)=="excluded"&&!removed.GetProperty("planReady").GetBoolean(),
+            "旧合集手动移出不会被新合集的查漏再次加入");
+        Check(State(await Row(586))=="needs_add","恢复完成后新公开的其他集仍可正常补回");
+        var conflict=rebound with{Captured=DateTimeOffset.UtcNow,Seasons=[..rebound.Seasons,original with{Count=0,Members=[]}]};
+        DirectoryFor(conflict);await Update();
+        Check(!NativeMembershipAudit.Plan(db,99,conflict).Any(p=>p.Collection==876&&p.Ready)&&State(await Row(568))=="review",
+            "历史编号重现时不自动认领旧回执或写入新合集");
         Owner(new NativeIdentity(88,"unbound"));
         var extra=new BangumiEntry(909,"晴空旅行 特別篇","晴空旅行 特别篇",7,2026);
         db.SaveBangumiCalendar([..entries,extra]);
