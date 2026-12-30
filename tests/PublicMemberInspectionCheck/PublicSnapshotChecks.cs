@@ -42,6 +42,21 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                         if(Mode=="summary-null")entry["episodes"]=null;
                         if(Mode=="summary-case")entry["Episodes"]=new JsonArray();
                         if(Mode=="summary-capital-none")entry["Episodes"]=null;
+                        if(Mode.StartsWith("summary-total-",StringComparison.Ordinal)){
+                            entry["Episodes"]=null;
+                            var header=new JsonObject{["id"]=73,["mid"]=99,["title"]=group.Title,["state"]=0};
+                            if(Mode!="summary-total-listed")entry["section"]!.AsObject().Remove("epCount");
+                            if(Mode=="summary-total-conflict")header["ep_count"]=1;
+                            if(Mode=="summary-total-zero")header["epCount"]=0;
+                            if(Mode=="summary-total-format")header["episode_count"]="2";
+                            if(Mode=="summary-total-null")header["epCount"]=null;
+                            if(Mode=="summary-total-other-case")header["EpCount"]=1;
+                            if(Mode=="summary-total-hidden"){
+                                header["epCount"]=2;
+                                header["episode_count"]=1;
+                            }
+                            return new{season=header,sections=new[]{entry}};
+                        }
                         if(Mode=="summary-capital-count")entry["Episodes"]=items.Length;
                         if(Mode=="summary-capital-inner")entry["section"]!["Episodes"]=items.Length;
                         if(Mode=="summary-capital-duplicate"){
@@ -83,6 +98,14 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                     if(Mode=="missing-section-cid")rows[1]!.AsObject().Remove("cid");
                     if(Mode=="summary-broken-detail")rows.RemoveAt(1);
                     if(Mode=="nested-conflict")rows[1]!["archive"]!["cid"]=12346;
+                    if(Mode.StartsWith("summary-total-",StringComparison.Ordinal)){
+                        var info=JsonSerializer.SerializeToNode(section)!.AsObject();
+                        if(Mode=="summary-total-none"||Mode=="summary-total-listed")info.Remove("epCount");
+                        if(Mode=="summary-total-short")rows.RemoveAt(0);
+                        if(Mode=="summary-total-bad-detail")info["epCount"]=1;
+                        if(Mode=="summary-total-bad-cid")rows[1]!["cid"]=4321;
+                        return new{section=info,episodes=rows};
+                    }
                     return new{section,episodes=rows};
                 case "/x/vupre/web/archive/view?bvid=BV0000000003":
                     if(EditedOwner!=null)return EditedOwner;
@@ -210,7 +233,8 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
         http.Mode="summary-no-parent";
         check(await Cached(summaryRead)!=null,"合集已列齐成员但未给出小节父编号，须由账号目录、列表及小节共同确认");
         foreach(var mode in new[]{"summary-count","summary-inner-null","summary-list","summary-list-count",
-            "summary-capital-none","summary-capital-count","summary-capital-inner","summary-capital-list"}){
+            "summary-capital-none","summary-capital-count","summary-capital-inner","summary-capital-list",
+            "summary-total-listed","summary-total-live","summary-total-null"}){
             http.Mode=mode;
             int reads=http.requests;
             var correlated=await Cached(summaryRead);
@@ -218,6 +242,8 @@ internal sealed class PublicSnapshotChecks(CreatorDirectory directory):HttpMessa
                 "小节内层信息需要账号目录与独立小节逐项互证 "+mode+" · "+step);
         }
         foreach(var mode in new[]{"summary-capital-duplicate","summary-capital-bad-list","summary-capital-wrong-count",
+            "summary-total-none","summary-total-short","summary-total-conflict","summary-total-zero","summary-total-bad-detail",
+            "summary-total-format","summary-total-hidden","summary-total-other-case","summary-total-bad-cid",
             "summary-other-case","summary-bad-count","summary-string-count","summary-list-wrong","summary-list-short",
             "summary-list-owner","summary-broken-detail","summary-cid","summary-id","summary-order","summary-owner","summary-title","summary-no-parent-conflict",
             "summary-empty","summary-null","summary-case","summary-nested","summary-parent-null","summary-orphan",

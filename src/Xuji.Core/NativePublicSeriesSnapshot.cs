@@ -189,6 +189,18 @@ public sealed partial class NativeCreator {
         JsonValueKind.Number=>" 数值",JsonValueKind.Null=>" 空值",
         JsonValueKind.Array=>$" 清单 {field.Value.GetArrayLength()} 条",_=>" "+field.Value.ValueKind
     })+" · ";
+    // There may be no total on the season itself. NativeMembers.ReadAsync
+    // requires a declared count on the sole section in that case. Never
+    // infer the count from the returned array, or ignore a conflicting alias.
+    static bool PublicCountConsistent(JsonElement row,int expected){
+        foreach(var key in new[]{"epCount","ep_count","episode_count"}){
+            if(AmbiguousField(row,key))return false;
+            var value=Field(row,key);
+            if(value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)continue;
+            if(value.ValueKind!=JsonValueKind.Number||!value.TryGetInt32(out int count)||count!=expected)return false;
+        }
+        return true;
+    }
     static bool CurrentMemberEvidence(CreatorDirectory directory){
         var age=DateTimeOffset.UtcNow-directory.Captured;
         return age>=TimeSpan.Zero&&age<=TimeSpan.FromMinutes(30);
@@ -246,8 +258,9 @@ public sealed partial class NativeCreator {
             if(N(header,"id")!=group.Id||S(header,"title")!=group.Title)return default;
             stage?.Invoke("合集摘要本人编号或状态");
             if(N(header,"mid")!=uid||N(header,"state")!=0)return default;
-            stage?.Invoke("合集摘要成员总数");
-            if((N(header,"epCount")??N(header,"ep_count")??N(header,"episode_count"))!=group.Members.Length)return default;
+            stage?.Invoke("合集或小节已声明总数与目录冲突");
+            if(!PublicCountConsistent(header,group.Members.Length)||!PublicCountConsistent(listed,group.Members.Length))
+                return default;
             stage?.Invoke("小节编号或所属账号");
             if(N(listed,"id") is not (>0 and <=9007199254740991 and var sid)||
                Field(listed,"mid").ValueKind!=JsonValueKind.Undefined&&N(listed,"mid")!=uid)return default;
@@ -277,6 +290,11 @@ public sealed partial class NativeCreator {
                 stage?.Invoke("小节内层信息独立复查");
                 detail=await Section(sid,ct);
                 if(!PublicUniqueFields(detail))return default;
+            }
+            if(live.Count!=group.Members.Length||
+               !PublicCountConsistent(Field(detail,"section"),group.Members.Length)){
+                stage?.Invoke(live.Count==null?"合集和小节均未给出成员总数":"小节成员总数不符");
+                return default;
             }
             return (live,detail);
         }catch(InvalidDataException ex)when(!NeedsLogin(ex)&&!RequiresPause(ex)&&ResponseCode(ex)==null){
