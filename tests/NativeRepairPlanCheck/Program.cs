@@ -4,15 +4,18 @@ using Xuji.Core;
 const string Show="日历测试番季";
 const long Uid=99;
 if(args.Length!=0)throw new ArgumentException();
-var name="XujiRepairPlan-"+Guid.NewGuid().ToString("N");
-var temp=Directory.CreateDirectory(Path.Combine(@"E:\",name));
+var parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+if(!parent.StartsWith(@"E:\",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("请设置 E 盘隔离临时目录");
+var temp=Directory.CreateTempSubdirectory("XujiRepairPlan-");
 try{
     Run(temp.FullName);
 }finally{
     RuntimePaths.TestDirectory=null;
     Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-    if(temp.Parent?.FullName==@"E:\"&&temp.Name==name&&!temp.Attributes.HasFlag(FileAttributes.ReparsePoint))
-        temp.Delete(true);
+    if(temp.Parent?.FullName==parent&&temp.Name.StartsWith("XujiRepairPlan-",StringComparison.Ordinal)&&
+       !temp.Attributes.HasFlag(FileAttributes.ReparsePoint)&&
+       !temp.EnumerateFileSystemInfos("*",new EnumerationOptions{RecurseSubdirectories=true,AttributesToSkip=0,IgnoreInaccessible=false})
+           .Any(f=>f.Attributes.HasFlag(FileAttributes.ReparsePoint)))temp.Delete(true);
 }
 
 static void Run(string root){
@@ -113,6 +116,26 @@ Check(keys.Post.Aid==3&&keys.Post.Sha256==""&&keys.Post.Updated==default&&keys.R
     "核对身份不伪造本机文件指纹、不新增本机已受理回执");
 var detail=new NativeCreator.EditInspection("NeedsAttention","copyright_restricted",-4,true,true,true,true,true,
     false,true,true,true,true,false,1003);
+{
+var lost=current with{Seasons=[],Videos=[original with{Reason="已锁定 · 稿件中发现问题。"}]};
+var probe=Plan(lost);
+Check(probe is {CanInspect:true,Ready:false,MemberProbe:true},"合集消失且原稿锁定时仍可只读核查同一账号的公开历史");
+db.IndexPublished(session,Uid,lost);
+db.IndexRepairPlan(session,Uid,lost,[probe]);
+Check(db.HistoricalInspectionTargets(Uid,lost).SequenceEqual([probe])&&
+    db.HistoricalRepairTargets(Uid,lost).Length==0&&!db.ReadRepair("test",1,3)!.Ready,
+    "合集未见只核对原稿，不能领取修订或新投");
+Check(!Plan(lost with{Videos=[original with{Bvid="BV0000001000"}]}).CanInspect&&
+    !Plan(lost with{Seasons=[group with{Id=75}]}).CanInspect&&
+    !Plan(lost with{Videos=[original,original with{Aid=8,Bvid="BV0000000008"}]}).CanInspect&&
+    !Plan(lost with{Pages=3}).CanInspect,"身份、同名合集、同集重复、目录缺页冲突均阻止推断");
+Check(!db.SaveHistoricalInspection(probe,lost,detail with{OwnerConfirmed=false})&&
+    !db.SaveHistoricalInspection(probe,lost,detail with{ReasonCode="edit_allowed",Decision="EligibleForAttempt"})&&
+    !db.ReadRepair("test",1,3)!.Ready,"核对旧合集不能从编辑标志产生新授权");
+Check(db.SaveHistoricalInspection(probe,lost,detail with{OwnerLinkMatches=true})&&db.HistoricalEvidence(probe)?.Prohibited==true&&
+    db.HistoricalRepairTargets(Uid,lost).Length==0&&db.NativePosts(Uid).SequenceEqual(before),
+    "旧合集中的版权限制可保存，无新增投稿回执");
+}
 PausedRepairChecks.Run(root,Show,Uid,current,plan,detail,Check);
 db.IndexPublished(session,Uid,current);
 db.IndexRepairPlan(session,Uid,current,[plan]);

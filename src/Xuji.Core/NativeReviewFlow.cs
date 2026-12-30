@@ -97,7 +97,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         Action is First or Second or Repair&&!(Restricted&&
         (Replaces?.Kind==NativeTrafficEdit.Linked||Edit is {Phase:not NativeTrafficEdit.Alternate})));
     public bool Restricted=>Passed&&Action is First or Second;
-    public bool CanSubmitRevision=>CanEdit&&!Restricted;
+    public bool CanSubmitRevision=>CanEdit&&!Restricted&&!SubmissionForbidden(Reason);
     internal bool LegacyFinalReceipt=>FinalSubmission&&!Passed&&Attempt==2&&Edit==null&&
         Replaces is {Kind:null}&&Output.Length>0&&Digest.Length==64&&Input?.Digest is {Length:64}&&NormalReturn(Reason);
     internal bool CanSubmitLinked=>WebOrigin==null&&Restricted&&Action==Second&&CanEdit&&Edit is {Phase:NativeTrafficEdit.Alternate} edit&&
@@ -117,7 +117,9 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         AutoSplit is {Automatic:true} choice&&choice.OriginalAid==Aid&&Store.ValidRevisionDigest(choice.OriginalDigest)&&
         choice.Matches(Uid,choice.Show,choice.Subject,choice.Season,Collection,Episode)&&
         choice.Recipe==EpisodeSplit.DefaultSeries&&Store.CorrectableEpisodeReturn(Reason);
-    public string Summary=>PendingEpisodeSplit?"待转分 P · 核对原片和编辑权限":
+    public string Summary=>PendingEdit==null&&Action!=SexualHold&&SubmissionForbidden(Reason)?
+        (RightsComplaint(Reason)?"权利投诉":Reason==OriginalCopyrightRestriction?"版权限制":"投稿受限")+" · 保留原稿":
+        PendingEpisodeSplit?"待转分 P · 核对原片和编辑权限":
         SeriesRound!=null&&Action==ReplacedAction&&Split!=null?
         $"分 P · {NativeSeriesRound.LevelName(NextAttempt)} · "+(PendingEdit!=null?"编辑待核":NewSplitSubmission?
             Output.Length>0?"新稿待核":"新稿待出片":Output.Length>0?"成片待核":"待出片"):
@@ -149,6 +151,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         "账号安全","版权限制","版权受限","版权争议","未经授权","未获授权","侵犯版权","版权待确认","侵权","取消投稿资格"];
     // A lock on an individual draft is distinct from a prohibition on publishing.
     internal const string OriginalCopyrightRestriction="原稿详情已确认版权限制";
+    internal const string OriginalPublicationRestriction="原稿详情已确认投稿受限";
     internal static bool RightsComplaint(string? reason)=>!string.IsNullOrWhiteSpace(reason)&&
         (reason.Contains("权利人")&&reason.Contains("投诉")||reason.Contains("侵权投诉")||
          reason.Contains("版权投诉")||reason.Contains("著作权投诉")||reason.Contains("权利投诉"));
@@ -218,7 +221,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         if(state is -2 or -4&&SexualReason(reason,HadPublicReceipt))return Hold(SexualHold);
         // The list can reduce a detailed owner-side complaint to a generic
         // "locked". Never treat that loss of detail as lifted restrictions.
-        if((Reason==OriginalCopyrightRestriction||RightsComplaint(Reason))&&!RightsComplaint(reason)&&(state!=0||TrafficAffected(state,reason)))return this;
+        if((Reason is OriginalCopyrightRestriction or OriginalPublicationRestriction||RightsComplaint(Reason))&&!RightsComplaint(reason)&&(state!=0||TrafficAffected(state,reason)))return this;
         // A public web edit can remain traffic-limited after its first check.
         // A later return reopens *observation*, never a new submission. Restore
         // the exact waiting tuple so the archived CID and web declaration can

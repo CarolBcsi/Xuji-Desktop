@@ -441,6 +441,7 @@ public sealed partial class CreatorWorkspace {
             if(permit.Continuous&&client.Directory is {} membershipData){
                 _ = ReconcileMembershipInBackground(client,account,permit,membershipData,ct);
                 _ = CheckHistoricalArchive(client,account,permit,membershipData,ct);
+                _ = CheckLockedArchives(client,account,permit,membershipData);
             }
             if(!permit.Continuous&&permit.IncludesLocal&&queue.NextLocal is {} local&&
                 !ParallelReviewRunning&&

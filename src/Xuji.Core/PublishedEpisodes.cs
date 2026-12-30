@@ -109,9 +109,14 @@ public sealed partial class Store {
             (includeParked||!excluded.Contains((r.Collection.ToString(),r.Episode)))&&
             !preserved.Contains(r.Original.Aid)&&!removed.Contains((r.Collection,r.Original.Aid))&&
             !IsReviewBlocked(r.ShowId,r.Season,r.Episode)&&
-            current.Videos.Contains(r.Original)&&current.Seasons.Any(g=>g.Id==r.Collection&&g.State==0&&g.Complete)&&
-            !current.Seasons.Any(g=>g.Id!=r.Collection&&g.Members.Contains(r.Original.Aid))&&
-            (!r.MemberProbe||current.Seasons.Single(g=>g.Id==r.Collection).Members.Contains(r.Original.Aid))&&
+            current.Videos.Contains(r.Original)&&
+            (r.MissingLockProbe?
+                inspect&&r.MemberProbe&&r.Original.State==-4&&r.Collection==r.OriginalCollection&&
+                !current.Seasons.Any(g=>g.Id==r.Collection||g.Members.Contains(r.Original.Aid))&&
+                !ManualSeasonEdits(uid).Any(x=>x.Collection==r.Collection&&x.Aid==0):
+                current.Seasons.Any(g=>g.Id==r.Collection&&g.State==0&&g.Complete&&
+                    (!r.MemberProbe||g.Members.Contains(r.Original.Aid)))&&
+                !current.Seasons.Any(g=>g.Id!=r.Collection&&g.Members.Contains(r.Original.Aid)))&&
             BoundRepair(r)==r)
             .Select(r=>inspect?r:PromoteRepair(r)).Where(r=>inspect||r.Ready)
             .OrderBy(r=>r.Collection).ThenByDescending(r=>r.Episode).ToArray();
@@ -126,7 +131,7 @@ public sealed partial class Store {
             s.Season==item.Collection.ToString(System.Globalization.CultureInfo.InvariantCulture))?
             item:item with{Blocked="名单或合集已变化，等待重新同步"};
     NativeRepairItem PromoteRepair(NativeRepairItem item){
-        if(!item.MemberProbe||!item.CanInspect||HistoricalEvidence(item) is not {Code:"edit_attempt",Cid:>0} proof||
+        if(item.MissingLockProbe||!item.MemberProbe||!item.CanInspect||HistoricalEvidence(item) is not {Code:"edit_attempt",Cid:>0} proof||
             proof.Due(DateTimeOffset.UtcNow))return item;
         var traffic=item.Original.State==0?ReadHistoricalTraffic(item,proof):null;
         return item.Original.State==0&&traffic==null?item:item with{MemberProbe=false,Traffic=traffic};
@@ -139,6 +144,7 @@ public sealed partial class Store {
         if(proof!=null&&!proof.Due(DateTimeOffset.UtcNow)&&(!proof.Candidate||
             proof.Code is "edit_disabled" or "edit_denied" or "locked"))
             return item with{Blocked=proof.Display.Message};
+        if(item.MissingLockProbe)return item with{Blocked="原合集未见，先核对锁定原因。保留原稿，不重投。"};
         if(!item.MemberProbe)return item;
         var live=PromoteRepair(BoundRepair(item));
         if(!live.Ready)return live.Blocked!=""?live:live with{Blocked="同合集历史原稿等待定点核对身份、编辑权限和视频编号。"};

@@ -125,7 +125,7 @@ public sealed partial class Store {
             }));
             return;
         }
-        if(code is "rights_complaint" or "copyright_restricted" or "sexual_hold"&&!row.Restricted){
+        if(code is "rights_complaint" or "copyright_restricted" or "sexual_hold" or "locked_publication_restricted"&&!row.Restricted){
             Atomic(()=>{
                 if(row.PendingEdit!=null||!NativeReviews(row.Uid).Contains(row)||
                    !NativePosts(row.Uid).Any(p=>p.Aid==row.Aid&&p.Bvid==row.Bvid&&p.Collection==row.Collection&&
@@ -148,6 +148,7 @@ public sealed partial class Store {
                 RestartAid=0,BeforeRestart=null,Split=null,SeriesChoice=false,SeriesToken=null,ManualSource=null};
         WriteReview(code=="rights_complaint"?row with{Reason="原稿详情已确认权利投诉"}:
             code=="copyright_restricted"?row with{Reason=NativeReview.OriginalCopyrightRestriction}:
+            code=="locked_publication_restricted"?row with{Reason=NativeReview.OriginalPublicationRestriction}:
             stopped);
     }
 

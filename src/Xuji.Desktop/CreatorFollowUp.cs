@@ -19,6 +19,7 @@ public sealed partial class CreatorWorkspace {
         initiallyPresent=initial.Seasons.Where(s=>s.Complete&&s.State==0).Select(s=>s.Id).ToHashSet();
     }
     void ClearRecoveryGrant(){
+        CancelLockReads();
         cleanupGrant=null;
         cleanupRetry.Clear();
         trafficReadAt=null;

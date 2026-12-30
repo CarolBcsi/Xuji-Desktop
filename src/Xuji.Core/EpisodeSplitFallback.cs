@@ -6,6 +6,9 @@ public sealed partial class Store {
     internal static bool CorrectableEpisodeReturn(string reason){
         if(!SafeSeriesReturn(reason,false)||reason.Split(" · ",2,StringSplitOptions.TrimEntries) is not [_,var detail]||
            detail.Length==0)return false;
+        return SafeCorrectionDetail(detail);
+    }
+    internal static bool SafeCorrectionDetail(string detail){
         if(new[]{"色情","裸露","露点","涉黄","低俗","淫秽","性暗示","版权","版權","侵权","著作","权利","權利",
             "投诉","申诉","授权","授權","许可","资格","禁止","不允许","不支持","不可","不能","无法","不得","勿",
             "不予","免于","无需","无需修改","不建议","不接受","拒绝","限制","锁定","删除","撤销","移除","验证","登录",

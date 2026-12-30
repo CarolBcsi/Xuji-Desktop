@@ -95,7 +95,8 @@ public sealed partial class NativeCreator {
                     seriesSource!=null&&approved.OldCids==JsonSerializer.Serialize(seriesSource));
             if(!corrected){reasonCode="reason_changed";return hold;}
         }
-        reasonCode=NativeReview.RightsComplaint(reason)?"rights_complaint":
+        reasonCode=InconclusiveRightsNotice(detail)?"reason_changed":
+            NativeReview.RightsComplaint(reason)?"rights_complaint":
             NativeReview.SexualReason(reason,review.HadPublicReceipt)&&!corrected?"sexual_hold":
             review.ManualSource!=null&&!corrected?"reason_changed":
             detail.State is -2 or -4&&(reason.Contains("版权")||reason.Contains("侵权")&&reason.Contains("权利人"))?"copyright_restricted":

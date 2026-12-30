@@ -421,6 +421,11 @@ public sealed partial class CreatorWorkspace:UserControl {
             var view=index.View(r);
             if(view.Online=="未提交，待复核"&&db.ReceiptPartRefusalUntil(r) is {} due)
                 view=view with{PreuploadReviewAt=due};
+            if(view.Online=="锁定"&&complete&&observed!=null&&r.Updated<observed.Captured&&index.Exact(r) is {State:-4}){
+                if(removalReviews==null)db.ReadHome(()=>removalReviews=LatestReviews(db.NativeReviews(user.Uid)));
+                var code=LockCode(r,removalReviews!.GetValueOrDefault(r.Aid));
+                view=view with{LockDecision=code,Message=LockHint(code)};
+            }
             if(view.Online=="等待回查"&&revisions!=null&&observed!=null&&index.NoTrace(r)){
                 var info=missing?.GetValueOrDefault(r.Aid);
                 if(r.Updated<observed.Captured){
@@ -647,6 +652,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         ct.ThrowIfCancellationRequested();
         using(var index=new Store(RuntimePaths.Database))
             index.IndexRepairPlan(this,user.Uid,data,localRepairs);
+        if(!readOnlyLogin&&MaintenanceGrant is {} maintenance)_=CheckLockedArchives(active,user,maintenance,data);
         try{
             string root=RuntimePaths.TestDirectory is {} lab?Path.Combine(lab,"CreatorReports"):
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji","CreatorReports");

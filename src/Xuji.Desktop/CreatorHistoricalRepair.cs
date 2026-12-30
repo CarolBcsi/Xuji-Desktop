@@ -180,7 +180,7 @@ public sealed partial class CreatorWorkspace {
                 var pending=scan.PendingHistoricalEdits(owner.Uid).Select(p=>p.Target.Original.Aid)
                     .Concat(scan.PendingHistoricalReposts(owner.Uid).Select(p=>p.Target.Original.Aid)).ToHashSet();
                 return scan.HistoricalForPreparation(owner.Uid,directory,grant,inspect:true).FirstOrDefault(r=>
-                    !pending.Contains(r.Original.Aid)&&!deferred.Contains(r.Original.Aid)&&allowed.Contains((r.ShowId,r.Subject,r.Collection.ToString()))&&
+                    !r.MissingLockProbe&&!pending.Contains(r.Original.Aid)&&!deferred.Contains(r.Original.Aid)&&allowed.Contains((r.ShowId,r.Subject,r.Collection.ToString()))&&
                     scan.HistoricalEvidence(r)?.Due(now)!=false);
             },ct);
             if(closed||ct.IsCancellationRequested||slot!=grant||active.Account!=owner||

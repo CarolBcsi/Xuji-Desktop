@@ -81,6 +81,7 @@ internal static class CreatorLabels {
     internal static string ReceiptStep(NativeReceiptView row)=>row.Online switch{
         "未提交，待复核" when row.PreuploadReviewAt!=null=>"406 · 核对同集",
         "未确认受理"=>"核对提交结果","未提交，待复核"=>"核查未提交原因","尚未提交"=>"查看传输进度",
+        "锁定" when row.LockDecision!=null=>CreatorWorkspace.LockStep(row.LockDecision),
         "退回" or "仅自见" or "锁定"=>"查看审核记录",
         "转码中" or "审核中" or "处理中"=>"等待平台处理",
         "已删除 · 版权待核"=>"核对版权授权",
@@ -121,6 +122,7 @@ internal static class CreatorLabels {
             "在「审核与修订」核对原稿投稿限制，暂不重发",
         CreatorWorkspace.RemovedRevisionLabel=>"在「审核与修订」查看接续进度，保留原审核记录",
         "审核中" or "处理中" or "转码中"=>"等待平台处理完成，再核对公开状态",
+        "锁定" when row.LockDecision!=null=>CreatorWorkspace.LockHint(row.LockDecision),
         "退回" or "仅自见" or "锁定"=>"在「审核与修订」查看退回原因或限制",
         _ when row.Online.StartsWith("公开限流",StringComparison.Ordinal)=>"在「审核与修订」查看修订进度",
         _ when row.Stage=="已手动移出"=>"已手动移出，保留原有选择",

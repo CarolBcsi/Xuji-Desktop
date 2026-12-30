@@ -65,6 +65,13 @@ try{
         "总数不变仍按稿件核查，锁定消失不等同已删除");
     Check(NativeArchiveHistory.Changes(before,after with{Videos=[locked,original]})==null&&
         NativeArchiveHistory.Changes(before,after with{Videos=[normal,normal]})==null,"顺序变化与重复编号不推断删除");
+    var lost=prior with{Captured=DateTimeOffset.UtcNow,Seasons=[]};
+    Check(NativeArchiveHistory.Changes(prior,lost) is {} loss&&loss.Contains("本轮未见合集 1")&&
+        !loss.Contains("已解散"),"只有合集消失也要提示，不擅自认定解散");
+    var incident=lost with{Videos=[original with{State=-4,Reason="已锁定"}]};
+    Check(NativeArchiveHistory.Changes(prior,incident) is {} change&&change.Contains("公开转锁定 1")&&
+        change.Contains("本轮未见合集 1"),"原稿锁定与合集缺失独立统计");
+    Check(NativeArchiveHistory.Changes(prior,lost with{Pages=3})==null,"缺页目录不推断合集消失");
     Check(await NativeArchiveHistory.SaveChangedAsync(reports,uid,prior,default)&&
         !await NativeArchiveHistory.SaveChangedAsync(reports,uid,Snapshot(original),default)&&
         await NativeArchiveHistory.SaveChangedAsync(reports,uid,Snapshot(normal),default)&&

@@ -192,6 +192,31 @@ static partial class Program {
             var result=await pane.HandleCommandAsync(CreatorControlProtocol.Encode(operation,json.RootElement));
             Check(result.State=="invalid","查漏拒绝无效参数 "+input[..Math.Min(56,input.Length)]);
         }
+        var affected=dir with{Captured=DateTimeOffset.UtcNow,
+            Videos=dir.Videos.Select(v=>v.Aid is 562 or 563 or 566?v with{State=-4,Reason="已锁定 · 稿件中发现问题。"}:v).ToArray(),
+            Seasons=dir.Seasons.Where(s=>s.Id!=73).ToArray()};
+        DirectoryFor(affected);
+        await Update();
+        var issues=(await Page(firstPage)).GetProperty("summary").GetProperty("incidents");
+        var group73=issues.GetProperty("groups").EnumerateArray().Single(x=>x.GetProperty("collectionId").GetInt64()==73);
+        Check(group73.GetProperty("missing").GetBoolean()&&group73.GetProperty("locked").GetInt32()==2&&
+            issues.GetProperty("trackedLocks").GetInt32()==4,"锁定与原合集缺失按作品聚合，各集只统计一次");
+        var item562=await Row(562);
+        Check(item562.GetProperty("collectionMissing").GetBoolean()&&
+            item562.GetProperty("lockDecision").GetString()=="lock_check"&&
+            !item562.GetProperty("planReady").GetBoolean(),"原合集未见保留原稿，不误判成可补入");
+        var incidentPicker=Read<ComboBox>(pane,"incidentPicker");
+        Check(incidentPicker.Items.Count>=4&&incidentPicker.Visibility==System.Windows.Visibility.Visible,
+            "查漏页提供可直接切换的异常作品筛选");
+        var targetItem=incidentPicker.Items.Cast<object>().Single(x=>x.ToString()!.Contains(shows[1]));
+        filter.SelectedIndex=0;
+        Read<TextBox>(pane,"membershipAuditQuery").Clear();
+        incidentPicker.SelectedItem=targetItem;
+        Check(grid.Items.Count==3&&db.Control().Intent=="stopped","选中异常作品只看本部关联稿件，不启用工作流");
+        var hint=Read<TextBlock>(pane,"incidentHint").Text;
+        Check(hint.Contains("第 ")&&hint.Contains(" 话")&&hint.Contains("待核")&&hint.Contains("补回公开原稿"),
+            "选择作品后直接显示具体集数、待核量和处理方式，不依赖悬停");
+        incidentPicker.SelectedIndex=0;
         Owner(new NativeIdentity(88,"other"));
         var changed=await Call(firstPage);
         Check(!changed.Ok&&changed.State=="unavailable"&&!JsonSerializer.Serialize(changed.Snapshot).Contains("BV0000"),
@@ -206,6 +231,8 @@ static partial class Program {
             State(stale.GetProperty("items")[0])=="unverified"&&
             (await Page(new{offset=0,limit=4,state="needs_add"})).GetProperty("total").GetInt32()==0,
             "陈旧目录不声称已核验，不产生待补项");
+        Check(stale.GetProperty("summary").GetProperty("incidents").ValueKind==JsonValueKind.Null&&
+            Read<ComboBox>(pane,"incidentPicker").Visibility==System.Windows.Visibility.Collapsed,"过期目录不冒充当前异常，隐藏作品入口");
         var routedStale=await Mcp(firstPage,true);
         Check(!routedStale.GetProperty("current").GetBoolean()&&!routedStale.GetProperty("snapshot").GetProperty("current").GetBoolean(),
             "desktop_control 与原生快照同时标明过期");

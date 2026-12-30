@@ -79,6 +79,19 @@ partial class Program {
         var returned=video with{State=-2,Reason="退回"};
         var rejected=single with{Captured=now.AddSeconds(-1),Videos=[returned]};
         var first=new NativeReview(post.Uid,post.Collection,post.Episode,post.Aid,post.Bvid,post.Title,0,false,NativeReview.First,returned.Reason);
+        var lockReason="已锁定 · 稿件中发现问题。";
+        var lockedDirectory=single with{Captured=now.AddSeconds(-1),Videos=[video with{State=-4,Reason=lockReason}]};
+        var lockedReview=first with{Passed=true,Action=NativeReview.Repair,Reason=lockReason};
+        var noVerdict=WithReview(lockedDirectory,lockedReview).GetProperty("review");
+        Check(noVerdict.GetProperty("state").GetString()=="lock_check"&&
+            !noVerdict.GetProperty("canSubmitRevision").GetBoolean()&&
+            !noVerdict.GetProperty("publicationRestricted").GetBoolean(),"通用锁定先核对详情，不能展示为已确认可修订");
+        var lockedRights=lockedReview with{Reason=NativeReview.OriginalCopyrightRestriction};
+        var prohibited=WithReview(lockedDirectory,lockedRights).GetProperty("review");
+        Check(prohibited.GetProperty("state").GetString()=="publication_restricted"&&
+            !prohibited.GetProperty("canSubmitRevision").GetBoolean()&&
+            prohibited.GetProperty("publicationRestricted").GetBoolean()&&lockedRights.Summary.Contains("版权限制")&&
+            !lockedRights.CanSubmitRevision,"曾公开也不能把权利限制展示为可补档");
         var retired=first with{Reason=NativeReview.ConfirmedRemoval};
         var noMember=group with{Count=0,Members=[]};
         var gone=single with{Captured=now.AddSeconds(-1),Videos=[],Seasons=[noMember]};
@@ -226,8 +239,8 @@ partial class Program {
                   !row.GetProperty("review").GetProperty("removalConfirmed").GetBoolean(),
                   "重现、缺失待核、保护或身份冲突不能显示为已核移除");
         Check(CanRevise(rejected,first)&&CanRevise(gone,retired)&&
-              CanRevise(rejected with{Videos=[returned with{State=-4,Reason="锁定"}]},first with{Reason="锁定"}),
-              "MCP 保留已核实的退回、普通锁定和确认移除后的修订判断");
+              !CanRevise(rejected with{Videos=[returned with{State=-4,Reason="锁定"}]},first with{Reason="锁定"}),
+              "保留退回和确认移除后的判断，单独的锁定标签不能证明允许修订");
         Check(!CanRevise(single,retired)&&!CanRevise(single,first)&&!CanRevise(gone,first)&&
               !CanRevise(gone,retired,protectedInfo)&&!CanRevise(gone with{Videos=[other]},retired)&&
               !CanRevise(rejected with{Videos=[returned,other]},first)&&

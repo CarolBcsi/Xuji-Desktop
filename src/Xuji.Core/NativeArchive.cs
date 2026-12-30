@@ -117,9 +117,26 @@ public sealed record NativeArchiveHistory(long Uid,DateTimeOffset Captured,Nativ
         var missing=before.Keys.Except(after.Keys).ToArray();
         int added=after.Count-before.Count+missing.Length;
         int changed=after.Values.Count(v=>before.TryGetValue(v.Aid,out var prior)&&v!=prior);
-        if(added+changed+missing.Length==0)return null;
+        string collections="";
+        if(NativeRepairPlan.StructurallyComplete(old)&&NativeRepairPlan.StructurallyComplete(data)){
+            var now=data.Seasons.ToDictionary(g=>g.Id);
+            int absent=0,outside=0,joined=0;
+            foreach(var group in old.Seasons){
+                if(!now.TryGetValue(group.Id,out var next)){absent++;continue;}
+                outside+=group.Members.Except(next.Members).Count();
+                joined+=next.Members.Except(group.Members).Count();
+            }
+            int created=now.Count-old.Seasons.Length+absent;
+            if(absent>0)collections+=$" · 本轮未见合集 {absent}，待核对";
+            if(created>0)collections+=$" · 新见合集 {created}";
+            if(outside>0)collections+=$" · 原合集内未见 {outside} 条";
+            if(joined>0)collections+=$" · 新入集 {joined} 条";
+        }
+        if(added+changed+missing.Length==0&&collections.Length==0)return null;
+        int newlyLocked=after.Values.Count(v=>v.State==-4&&before.TryGetValue(v.Aid,out var prior)&&prior.State==0&&prior.Bvid==v.Bvid);
+        if(newlyLocked>0)collections+=$" · 公开转锁定 {newlyLocked}";
         int locked=missing.Count(a=>before[a].State==-4);
-        return $"稿件 {before.Count} → {after.Count} · 新见 {added} · 信息变化 {changed} · 本轮未见 {missing.Length}（原锁定 {locked}）"+
+        return $"稿件 {before.Count} → {after.Count} · 新见 {added} · 信息变化 {changed} · 本轮未见 {missing.Length}（原锁定 {locked}）"+collections+
             (missing.Length==0?"":" · 尚未判定删除 · AID "+string.Join("、",missing.Take(8))+(missing.Length>8?" 等":""));
     }
     internal static async Task<bool> SaveChangedAsync(string root,long uid,CreatorDirectory data,CancellationToken ct,Action<string>? observe=null){

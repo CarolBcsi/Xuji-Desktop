@@ -312,6 +312,7 @@ public sealed partial class CreatorWorkspace {
             follow.IsChecked=true;
             automaticHint.Text=$"全流程运行中 · {ScopeLabel(permit)} · 正在核对账号、回执与本次合集。";
             localScan.Start();
+            _=CheckLockedArchives(client,account,permit,snapshot);
             // The first account sync can precede authorization of this flow.
             // Revisit preview work even if the next receipt refresh is far away.
             ScheduleMosaic();

@@ -29,10 +29,12 @@ public sealed partial class CreatorWorkspace {
         public string EpisodeLabel=>Episode>0?Episode.ToString():"—";
         internal string TargetTitle {get;init;}="";
         internal bool TitleCandidate {get;init;}
+        internal bool CollectionMissing {get;init;}
+        internal string? LockDecision {get;init;}
         static string Name(string text,long id)=>string.IsNullOrWhiteSpace(text)||text==id.ToString()?"未取得合集名":text;
         string ActualName=>Name(ActualTitle,Actual);
         string TargetName=>Name(TargetTitle,Collection);
-        public string Placement=>Actual<=0?Collection>0?$"目标 · {TargetName}":"未入集":
+        public string Placement=>CollectionMissing&&Actual<=0?$"原合集未见 · {TargetName}":Actual<=0?Collection>0?$"目标 · {TargetName}":"未入集":
             Collection>0&&Actual!=Collection?(ActualName==TargetName?$"{ActualName} · 同名不同合集":$"{ActualName} → {TargetName}"):
             $"{ActualName} · 第 {Position} 位";
         public string PlacementDetail=>(Actual>0?$"实际合集 · {ActualName}（{Actual}），第 {Position} 位":"未观察到入集")+
@@ -48,7 +50,7 @@ public sealed partial class CreatorWorkspace {
     }
     sealed record MembershipAuditCache(NativeIdentity Owner,CreatorDirectory Directory,string Version,string DirectoryStatus,
         DateTimeOffset At,MembershipAuditDisplay[] Rows,int PendingOutsideDirectory,int PublicUnassigned,
-        IReadOnlyDictionary<string,int> StateCounts,IReadOnlyDictionary<string,int> ReasonCounts);
+        IReadOnlyDictionary<string,int> StateCounts,IReadOnlyDictionary<string,int> ReasonCounts,IncidentSeries[] Incidents);
     static Dictionary<string,int> EmptyAuditCounts()=>CreatorControlProtocol.MembershipAuditStates()
         .Where(s=>s is not ("public_unassigned" or "all")).ToDictionary(s=>s,_=>0);
     MembershipAuditCache? membershipAuditCache;
@@ -88,7 +90,7 @@ public sealed partial class CreatorWorkspace {
         DockPanel.SetDock(membershipAuditBack,Dock.Right);
         var toolbar=new DockPanel{Margin=new(0,3,0,0),Children={membershipAuditBack,membershipAuditFilter,
             CreatorVisual.Search(membershipAuditQuery,"标题、合集、集号或 BV…")}};
-        var summary=new StackPanel{Children={toolbar,membershipAuditNote}};
+        var summary=new StackPanel{Children={IncidentControls(),toolbar,membershipAuditNote}};
         CreatorLabels.CopyDetails<MembershipAuditDisplay>(membershipAuditGrid,"复制所选稿件和合集编号",row=>
             $"{row.Title}\nav{row.Video.Aid} · {row.Bvid}\n{row.State} · {row.Detail}\n{row.PlacementDetail}");
         foreach(var (label,key,width) in new[]{("稿件",nameof(MembershipAuditDisplay.Title),260),
@@ -124,7 +126,9 @@ public sealed partial class CreatorWorkspace {
         if(membershipAuditCache is not {} cache||membershipAuditFilter.SelectedIndex<0)return;
         string filter=membershipAuditStates[membershipAuditFilter.SelectedIndex];
         var words=CreatorVisual.Terms(membershipAuditQuery.Text);
-        var rows=filter=="all"&&words.Length==0?cache.Rows:cache.Rows.Where(r=>AuditMatches(r,filter)&&words.All(r.Matches)).ToArray();
+        var collection=(incidentPicker.SelectedItem as IncidentSeries)?.CollectionId??0;
+        var rows=collection==0&&filter=="all"&&words.Length==0?cache.Rows:cache.Rows.Where(r=>
+            (collection==0||r.Collection==collection)&&AuditMatches(r,filter)&&words.All(r.Matches)).ToArray();
         if(membershipAuditGrid.ItemsSource is MembershipAuditDisplay[] previous&&previous.SequenceEqual(rows))return;
         var selected=membershipAuditGrid.SelectedItem as MembershipAuditDisplay;
         membershipAuditGrid.ItemsSource=rows;
@@ -161,6 +165,7 @@ public sealed partial class CreatorWorkspace {
     }
     void ClearMembershipAudit(){
         membershipAuditDirectory=null;membershipAuditGrant=null;membershipAuditCache=null;membershipAuditOutstanding=false;
+        ShowIncidents([]);
         membershipAuditGrid.ItemsSource=null;membershipAuditFilter.SelectedIndex=0;
         membershipAuditQuery.Clear();membershipAuditDetail.Text="";membershipAuditSection.IsExpanded=false;
         membershipAuditNote.Text="等待完整账号同步，尚未核验遗漏入集。";
@@ -231,6 +236,11 @@ public sealed partial class CreatorWorkspace {
             .Where(w=>w!=null&&w.Item.Uid==uid).Select(w=>(w!.Item.Collection,w.Item.Video.Aid)).ToHashSet();
         var targetTitles=data.Seasons.GroupBy(s=>s.Id).Where(g=>g.Count()==1)
             .ToDictionary(g=>g.Key,g=>g.First().Title);
+        var names=db.Shows().Where(s=>ArchiveCapture.Id(s.Season)).GroupBy(s=>long.Parse(s.Season))
+            .Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.First().Site);
+        bool inspect=directoryState=="current"&&data.Videos.Any(v=>v.State==-4);
+        var reviews=inspect?LatestReviews(db.NativeReviews(uid)):new Dictionary<long,NativeReview>();
+        var historical=inspect?db.HistoricalProhibitions(uid).ToLookup(x=>x.Aid):null;
         MembershipAuditDisplay Observe(NativeMembershipItem p){
             var video=p.Video;
             var placed=actual[video.Aid].FirstOrDefault();
@@ -239,12 +249,25 @@ public sealed partial class CreatorWorkspace {
             long target=p.Collection>0?p.Collection:post?.Collection??0;
             int episode=p.Episode>0?p.Episode:post?.Episode??0;
             string sorted=order.GetValueOrDefault(placed.Id,"unverified");
+            bool missing=directoryState=="current"&&target>0&&names.ContainsKey(target)&&!targetTitles.ContainsKey(target);
+            string? decision=null;
+            if(directoryState=="current"&&video.State==-4&&target>0&&names.ContainsKey(target)){
+                decision=LockCode(post,reviews.GetValueOrDefault(video.Aid));
+                if(receipts.Length==0&&historical!=null)
+                    foreach(var prior in historical[video.Aid]){
+                        if(prior.Collection!=target||prior.Episode!=episode||prior.Proof.Observed>DateTimeOffset.UtcNow)continue;
+                        var item=new NativeRepairItem(uid,prior.ShowId,prior.Subject,prior.Season,target,episode,video,target,"","","");
+                        if(prior.Proof.Identity==HistoricalRepairEvidence.Key(item)){decision=prior.Proof.Code;break;}
+                    }
+            }
             MembershipAuditDisplay Row(string code,string reason)=>new(video,episode,target,placed.Id,placed.Position,
                 placed.Title??"",sorted,code,reason,p.Blocked,post?.Stage??"",p.Ready,duplicates.Contains(video.Aid)){
-                    TargetTitle=targetTitles.GetValueOrDefault(target,""),
+                    TargetTitle=targetTitles.GetValueOrDefault(target,names.GetValueOrDefault(target,"")),
+                    CollectionMissing=missing,LockDecision=decision,
                     TitleCandidate=pendingLabels.Contains((p.Collection,p.Video.Aid))||
                         NativeMemberTitleWork.Candidate(RuntimePaths.Database,p,data)};
             if(directoryState!="current")return Row("unverified",directoryState=="stale"?"账号目录已过期":"账号目录尚不完整");
+            if(decision!=null)return Row("not_public",LockHint(decision));
             if(video.State!=0)return Row("not_public",video.State switch{
                 -2=>"稿件已退回",-4=>"稿件已锁定",-50=>"稿件仅自己可见",-1 or -30=>"稿件审核中",-60=>"稿件转码中",
                 -6=>"稿件处理中",_=>"平台尚未确认公开"});
@@ -291,7 +314,8 @@ public sealed partial class CreatorWorkspace {
             reasons[row.Reason]=reasons.GetValueOrDefault(row.Reason)+1;
             if(row.PublicUnassigned)publicUnassigned++;
         }
-        return new(user,data,DirectoryVersion(uid,data),directoryState,DateTimeOffset.UtcNow,rows,outside,publicUnassigned,counts,reasons);
+        return new(user,data,DirectoryVersion(uid,data),directoryState,DateTimeOffset.UtcNow,rows,outside,publicUnassigned,
+            counts,reasons,directoryState=="current"?GroupIncidents(rows,names):[]);
     }
     async Task LoadMembershipAudit(CreatorDirectory data,NativeIdentity user){
         var grant=membershipAuditGrant;
@@ -304,6 +328,7 @@ public sealed partial class CreatorWorkspace {
             });
             if(!Current())return;
             membershipAuditCache=cache;
+            ShowIncidents(cache.Incidents);
             var rows=cache.Rows;
             membershipAuditOutstanding=cache.PendingOutsideDirectory>0||rows.Any(r=>
                 r.TitleCandidate||r.Code is "needs_add" or "membership_check"||r.Code=="needs_order"&&(r.PlanReady||r.Receipt is "等待排序" or "排序待核"));
@@ -316,7 +341,7 @@ public sealed partial class CreatorWorkspace {
         }catch(Exception ex)when(ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or
             UnauthorizedAccessException or ArgumentException or InvalidDataException or FormatException or System.Text.Json.JsonException){
             if(Current()){
-                membershipAuditCache=null;membershipAuditGrid.ItemsSource=null;
+                membershipAuditCache=null;membershipAuditGrid.ItemsSource=null;ShowIncidents([]);
                 membershipAuditNote.Text="账号入集查漏暂未完成，将在下次同步重查。";
             }
         }finally{

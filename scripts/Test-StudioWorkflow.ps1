@@ -32,6 +32,7 @@ $pipeline=@(
     'SeasonTrialReceiptCheck'
     'NativeUnsubmittedRecoveryCheck'
     'NativeContinuousArchiveCheck'
+    'NativeRepairPlanCheck'
     'CreatorPrefetchCheck'
     'ExistingOrderCheck --part-outlines'
     'CreatorNetworkCheck --queue-grouping'

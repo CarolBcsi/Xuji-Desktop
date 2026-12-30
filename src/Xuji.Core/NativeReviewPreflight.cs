@@ -12,7 +12,10 @@ public sealed partial class NativeCreator {
         if(!current()||Account is not {} user||user.Uid!=row.Uid||!db.EligibleReview(row,directory))return false;
         var matches=directory.Videos.Where(v=>v.Aid==row.Aid||v.Bvid==row.Bvid).ToArray();
         if(matches.Length>1||matches.Length==0&&!row.NewSplitSubmission)return false;
-        if(!row.NewSplitSubmission&&(!HistoricalReturnProof.Generic(matches[0])||row.ReviewedRestart))return true;
+        // The list often reduces a rights complaint to "已锁定 · 稿件中发现问题".
+        // Check the owner before preparing a repair even if the post used to be public.
+        if(!row.NewSplitSubmission&&(row.ReviewedRestart||
+           matches[0].State!=-4&&!HistoricalReturnProof.Generic(matches[0])))return true;
         if(db.NativePosts(row.Uid).SingleOrDefault(p=>p.Aid==row.Aid) is not {} post||
            db.RemovedCopyrightProtected(post))return false;
         var now=DateTimeOffset.UtcNow;
@@ -49,7 +52,8 @@ public sealed partial class NativeCreator {
             if(RecordReturnHold(db,post,row,directory,listed,detail))return false;
             var actual=ArchiveReason(detail.Status,detail.Explanation);
             allowed=!row.NewSplitSubmission&&!EditProhibited(actual)&&
-                (EquivalentArchiveReason(detail.State,actual,listed.Reason)||Store.CorrectableEpisodeReturn(actual));
+                (detail.State==-4?LockedRevisionReason(listed,detail):
+                 EquivalentArchiveReason(detail.State,actual,listed.Reason)||Store.CorrectableEpisodeReturn(actual));
             if(!allowed)db.NoteReviewPreparation(row,"退回详情尚未确认可修订，保留原档位，定时复查");
             return allowed;
         }catch(Exception error)when(!ct.IsCancellationRequested&&!RequiresPause(error)&&!NeedsLogin(error)&&
@@ -64,11 +68,35 @@ public sealed partial class NativeCreator {
         }
     }
 
-    internal static string ReturnHoldCode(NativeReview row,NativeArchiveReadback detail){
+    // A rights label or a withdrawal alone explains neither the current lock
+    // nor an entitlement to resubmit. Keep it in the recheck lane.
+    static bool InconclusiveRightsNotice(NativeArchiveReadback detail){
+        if(detail.State!=-4||string.IsNullOrWhiteSpace(detail.Explanation))return false;
+        var value=string.Concat(detail.Explanation.Where(c=>!char.IsWhiteSpace(c))).TrimEnd('。','.');
+        return value is "版权声明" or "版权类型" or "版权类型待确认" or "无版权问题" or "无侵权" or
+            "不存在版权问题" or "没有版权问题" or "不涉及版权" or "权利人已撤回投诉" or "已撤销投诉" or
+            "侵权投诉已撤销" or "著作权投诉已撤销" or "版权投诉已撤销" or "权利投诉已撤销" or
+            "著作权投诉申诉通过" or "版权投诉申诉通过" or "侵权投诉申诉通过";
+    }
+    internal static bool LockedRevisionReason(DirectoryVideo listed,NativeArchiveReadback detail){
+        if(detail.State!=-4||listed.State!=-4||InconclusiveRightsNotice(detail)||!detail.OwnerConfirmed||detail.ReviewPending||
+           detail.Aid!=listed.Aid||detail.Bvid!=listed.Bvid||detail.Title!=listed.Title||
+           string.IsNullOrWhiteSpace(detail.Explanation)||string.IsNullOrWhiteSpace(detail.Status))return false;
+        var reason=ArchiveReason(detail.Status,detail.Explanation);
+        if(EditProhibited(reason))return false;
+        return NativeRepairPlan.HistoricalRepostReason(listed with{Reason=reason})||
+            Store.SafeCorrectionDetail(detail.Explanation)&&
+            detail.Status.TrimEnd('。','.') is "已锁定" or "锁定" or "稿件已锁定";
+    }
+    internal static string ReturnHoldCode(NativeReview row,NativeArchiveReadback detail)=>
+        ReturnHoldCode(row.HadPublicReceipt,detail);
+    internal static string ReturnHoldCode(bool hadPublicReceipt,NativeArchiveReadback detail){
+        if(InconclusiveRightsNotice(detail))return "";
         var reason=ArchiveReason(detail.Status,detail.Explanation);
         return NativeReview.RightsComplaint(reason)?"rights_complaint":
             Store.RemovedCopyrightReason(reason)||reason.Contains("版权")||reason.Contains("著作权")?"copyright_restricted":
-            NativeReview.SexualReason(reason,row.HadPublicReceipt)?"sexual_hold":"";
+            NativeReview.SexualReason(reason,hadPublicReceipt)?"sexual_hold":
+            detail.State==-4&&NativeReview.SubmissionForbidden(reason)?"locked_publication_restricted":"";
     }
 
     static bool RecordReturnHold(Store db,NativePost post,NativeReview row,CreatorDirectory directory,

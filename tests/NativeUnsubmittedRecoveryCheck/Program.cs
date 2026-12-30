@@ -37,6 +37,8 @@ static NativePost Multi(Store db,int head,bool split=false){
     return post;
 }
 try{
+    await DeletedReceiptChecks.LockReview(Path.Combine(root,"lock-review.db"),Check);
+    if(args.SequenceEqual(["--lock-review"]))return;
     await DeletedReceiptChecks.SplitRevisionRecovery(Path.Combine(root,"split-revision.db"),Check);
     if(args.SequenceEqual(["--split-revision"]))return;
     EpisodeModeChecks.Run(Path.Combine(root,"episode-modes.db"),Check);

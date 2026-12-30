@@ -81,6 +81,18 @@ public sealed partial class CreatorWorkspace
                 historical!=null?!db.HistoricalInspectionTargets(user.Uid,directory).Contains(historical):
                !db.NativePosts(user.Uid).Contains(post)||!db.NativeReviews(user.Uid).Contains(review)))
                 return Reply(false,"stale","读取期间账号或回执变化，请重新核对。");
+            // This owner read is diagnostic. Reflect a stronger decision in this
+            // response only. It must not write a review or confer a permission.
+            if(historical==null&&read is {OwnerConfirmed:true,OwnerLinkMatches:true,State:-4,PendingReview:false}&&
+               review.PendingEdit==null&&review.Action!=NativeReview.SexualHold&&
+               directory.Videos.Any(x=>x.State==-4&&x.Aid==aid&&x.Bvid==post.Bvid&&x.Title==post.Title)){
+                var reason=read.ReasonCode switch{
+                    "rights_complaint"=>"原稿详情已确认权利投诉",
+                    "copyright_restricted"=>NativeReview.OriginalCopyrightRestriction,
+                    "publication_restricted"=>NativeReview.OriginalPublicationRestriction,
+                    _=>null};
+                if(reason!=null)reviews=new Dictionary<long,NativeReview>{{aid,review with{Reason=reason}}};
+            }
             return Reply(true,"ok","已读取该稿详情和编辑条件。查询不改变稿件、登录和本地排片。",new{
                 source="creator_archive_detail",observedAt=DateTimeOffset.UtcNow,
                 receipt=historical==null?ReceiptRow(post,directory,reviews):null,inspection=read,
@@ -339,6 +351,8 @@ public sealed partial class CreatorWorkspace
             observedCollectionTitleTruncated=row.ActualTitle.Length>collectionTitleLimit,
             observedPosition=row.Position>0?(int?)row.Position:null,orderState=current?row.Order:"unverified",
             duplicateEpisode=current?(bool?)row.DuplicateEpisode:null,
+            collectionMissing=current&&row.Collection>0?(bool?)row.CollectionMissing:null,
+            lockDecision=current?row.LockDecision:null,
             membershipState=!current?"unverified":row.Actual<=0?"unassigned":row.Collection<=0?"assigned":
                 row.Actual==row.Collection?"target":"other",
             receiptStage=row.Receipt.Length==0?null:NormalizeReceiptStage(row.Receipt),
@@ -363,7 +377,7 @@ public sealed partial class CreatorWorkspace
             expected_version=current?cache.Version:null,
             summary=new{totalVideos=cache.Rows.Length,publicUnassignedCount=current?(int?)cache.PublicUnassigned:null,
                 unmatchedPendingReceipts=cache.PendingOutsideDirectory,
-                stateCounts=counts,reasonCounts=reasons},
+                stateCounts=counts,reasonCounts=reasons,incidents=current?IncidentSummary(cache.Incidents):null},
             filter=new{collection_id=collection,aid,state,query},total=results.Length,offset=start,limit,has_more=start+page.Length<results.Length,items=page
         });
     }
@@ -525,6 +539,8 @@ public sealed partial class CreatorWorkspace
         var groupKey=directoryState=="current"?HomeReceiptKey(displayed):null;
         bool publicationRestricted=NativeReview.SubmissionForbidden(review?.Reason)||
             held!=null&&missing is {Result:"Protected",Code:"Copyright",ConfirmedRights:true};
+        var lockDecision=observed is {State:-4}?LockCode(post,review):null;
+        if(lockDecision=="lock_check"&&review?.PendingEdit==null)reviewState="lock_check";
         if(groupKey=="protected"&&review?.PendingEdit==null&&review?.Action!=NativeReview.SexualHold)
             reviewState=publicationRestricted?"publication_restricted":"removal_protected";
         bool inCollection = index.IsMember(post);
@@ -548,10 +564,10 @@ public sealed partial class CreatorWorkspace
             review = new
             {
                 state = reviewState, attempt = review?.Attempt, passed = review?.Passed, restricted = review?.Restricted,
-                canSubmitRevision = removed||observed!=null&&revisions.CanRevise(post,index,review,observed,absent,latest,missing),
+                lockDecision,canSubmitRevision = removed||lockDecision==null&&observed!=null&&revisions.CanRevise(post,index,review,observed,absent,latest,missing),
                 removalConfirmed=removed,
                 seriesSplitLevel=review?.SeriesRound?.Level,
-                seriesNextLevel=groupKey!="protected"&&review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
+                seriesNextLevel=lockDecision==null&&groupKey!="protected"&&review is {SeriesRound:not null,Action:NativeReview.ReplacedAction}?review.NextAttempt:(int?)null,
                 hadPublicReceipt=review?.HadPublicReceipt, pendingEdit=review?.PendingEdit!=null,
                 editAccepted=review?.PendingEdit?.Accepted, renderAttached=review?.Output.Length>0,
                 editStage=review?.Edit?.Phase, publicationRestricted

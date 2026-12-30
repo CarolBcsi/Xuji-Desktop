@@ -93,6 +93,9 @@ internal sealed record HistoricalRepairEvidence(string Identity,string Code,long
         HistoricalRepairEvidence? prior=null){
         if(!item.CanInspect||!result.OwnerConfirmed||result.State!=item.Original.State)return null;
         var code=result.ReasonCode;
+        if(item.MissingLockProbe&&(!item.MemberProbe||item.Original.State!=-4||result.PendingReview||
+            result.OwnerLinkMatches!=true||result.Cid is not >0||!result.SinglePart||
+            code is not ("rights_complaint" or "copyright_restricted" or "publication_restricted" or "sexual_hold")))return null;
         bool sameReturn=item.MemberProbe&&result is {State:-2,ReasonMatches:false,ReasonTags:["露点"],
             ReturnProof:{} verified,Cid:>0,HasEditFlag:true,OwnerLinkMatches:true,PendingReview:false,
             Rights:{HasPriorPass:true,Copyright:3,ReplacePermission:"allowed",DirectoryMatches:not false}}&&

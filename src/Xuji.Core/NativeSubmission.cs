@@ -89,6 +89,8 @@ public sealed partial class NativeCreator {
 public sealed record NativeReceiptView(string Title,string Stage,string Online,string Collection,int Episode,long Aid,string Bvid,DateTimeOffset Updated,string Message){
     // Set only for an exact pre-submit refusal. A timestamp here is not a retry grant.
     internal DateTimeOffset? PreuploadReviewAt {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? LockDecision {get;init;}
     // Retain the immutable identity for an on-demand, local-only part read.
     // Trial rows have no local receipt. Never expose the media digest on the wire.
     [System.Text.Json.Serialization.JsonIgnore]

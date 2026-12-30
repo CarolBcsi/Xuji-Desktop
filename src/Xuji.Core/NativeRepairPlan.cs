@@ -12,6 +12,10 @@ internal sealed record NativeRepairItem(long Uid,string ShowId,int Subject,int S
     public bool LocalOnly=>true;
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     internal bool MemberProbe {get;init;}
+    // A formerly public original can still be inspected after its collection disappears.
+    // This observation can retain a prohibition, never confer edit or repost authority.
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool MissingLockProbe {get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal HistoricalTrafficProof? Traffic {get;init;}
     internal bool CanInspect=>Blocked.Length==0&&Evidence.Length>0&&Uid>0&&ShowId.Length>0&&Subject>0&&Season>0&&
@@ -24,7 +28,7 @@ internal sealed record NativeRepairItem(long Uid,string ShowId,int Subject,int S
             Original.State==0?NativeReview.First:NativeReview.Repair,Original.Reason);
         return (post,review);
     }
-    public bool Ready=>CanInspect&&!MemberProbe&&(Original.State==0?Traffic?.Matches(this)==true:Traffic==null);
+    public bool Ready=>CanInspect&&!MemberProbe&&!MissingLockProbe&&(Original.State==0?Traffic?.Matches(this)==true:Traffic==null);
 }
 
 internal static class NativeRepairPlan {
@@ -73,8 +77,9 @@ internal static class NativeRepairPlan {
 
     internal static bool CurrentTimestamp(DateTimeOffset captured,DateTimeOffset now)=>
         captured<=now&&now-captured<=TimeSpan.FromMinutes(40);
-    internal static bool Complete(CreatorDirectory data){
-        if(!CurrentTimestamp(data.Captured,DateTimeOffset.UtcNow))return false;
+    internal static bool Complete(CreatorDirectory data)=>
+        CurrentTimestamp(data.Captured,DateTimeOffset.UtcNow)&&StructurallyComplete(data);
+    internal static bool StructurallyComplete(CreatorDirectory data){
         if(data.Videos.Length>10000||data.Seasons.Length>2000||data.Videos.Any(v=>v==null)||data.Seasons.Any(g=>g==null))return false;
         static bool Valid(long id)=>id is >0 and <=9007199254740991;
         var ids=data.Videos.Select(v=>v.Aid).ToHashSet();
@@ -156,6 +161,7 @@ internal static class NativeRepairPlan {
         var subjects=db.BoundSubjects();
         var calendar=db.BangumiEntries().ToDictionary(x=>x.Id);
         var removed=db.ManualSeasonExclusions(uid);
+        var manual=db.ManualSeasonEdits(uid).Where(x=>x.Aid==0).Select(x=>x.Collection).ToHashSet();
         var receipts=db.NativePosts(uid);
         var reviews=db.NativeReviews(uid);
         var links=db.RepairBindings(uid);
@@ -177,23 +183,25 @@ internal static class NativeRepairPlan {
             long collection=owner?.Collection??0,original=0;
             string evidence="";
             string status=v.State==-4?"锁定":v.State==0?"限流":"退回";
-            bool probe=false;
+            bool probe=false,missingLock=false;
             string Check(){
                 if(ep<=0||owner==null||exact.Length>1)return "标题、季号、集号或本机名单归属不唯一";
                 var names=owner.Names;
                 var target=data.Seasons.SingleOrDefault(g=>g.Id==collection);
                 bool generic=v.State==-2&&v.Reason.TrimEnd('。') is "退回仅自见 · 稿件中发现问题" or "退回仅自见";
-                probe=generic||v.State==0||exact.Length==0||target!=null&&!names.Exact(target.Title);
+                missingLock=target==null&&membership==0&&v.State==-4&&exact.Length==1&&
+                    owners.Count(o=>o.Collection==collection)==1&&!manual.Contains(collection);
+                probe=missingLock||generic||v.State==0||exact.Length==0||target!=null&&!names.Exact(target.Title);
                 if(!allowed.Contains((show,subject,owner.Row.Season))||!calendar.TryGetValue(subject,out var entry)||
                     subjects.Count(x=>x.Value==subject)!=1||!names.Exact(entry.Name)&&!names.Exact(entry.Chinese))
                     return "Bangumi 身份、名单开关或暂停状态待核";
                 season=db.WatchSeasonForReturn(owner.Row,entry);
                 if(season<=0||!db.ReceptionRule(show,season).Includes(ep)||db.IsReviewBlocked(show,season,ep))
                     return "季号、接收范围或人工复核状态不符";
-                if(probe&&(target==null||membership!=collection||owners.Count(o=>o.Collection==collection)!=1||
+                if(probe&&!missingLock&&(target==null||membership!=collection||owners.Count(o=>o.Collection==collection)!=1||
                    !memberNames.MatchesHistory(db,owner.Row,target,names,v,ep)))
                     return "历史稿与当前唯一同集成员不符";
-                if(target==null||target.State!=0||!probe&&!names.Exact(target.Title)||membership!=0&&membership!=collection||
+                if(!missingLock&&(target==null||target.State!=0||!probe&&!names.Exact(target.Title))||membership!=0&&membership!=collection||
                     data.Seasons.Any(g=>g.Id!=collection&&(names.Exact(g.Title)||names.Hint(g.Title)>=.82)))
                     return "当前合集缺失、异常、同名或原稿归属冲突";
 
@@ -214,7 +222,7 @@ internal static class NativeRepairPlan {
                 var priorViews=history.Where(h=>h.Aid==v.Aid||h.Bvid==v.Bvid).ToArray();
                 if(priorViews.Any(h=>h.Aid!=v.Aid||h.Bvid!=v.Bvid||h.Title!=v.Title||
                     h.Collection!=0&&(!chain.Contains(h.Collection)||!names.Exact(h.Name)&&
-                        !(probe&&h.Collection==collection&&h.Name==target.Title))))
+                        !(probe&&target!=null&&h.Collection==collection&&h.Name==target.Title))))
                     return "历史目录中的原稿身份、标题或归属冲突";
                 var current=receipts.Where(p=>p.Aid==v.Aid||p.Bvid==v.Bvid).ToArray();
                 if(current.Length>1||current.Any(p=>p.Uid!=uid||p.Aid!=v.Aid||p.Bvid!=v.Bvid||p.Title!=v.Title||
@@ -238,15 +246,16 @@ internal static class NativeRepairPlan {
                 if(others.Any(x=>names.Hint(x.Name)>=.82)||byEpisode[0].Any(x=>Same(x)||names.Hint(x.Name)>=.82))
                     return "另有相近标题或集号不明的稿件";
                 if(string.IsNullOrWhiteSpace(v.Reason))return "平台未提供处理原因";
-                if(!generic&&v.State!=0&&!KnownReason(v))return "平台限制、权利问题或原因不明，须人工核对";
-                if(probe&&(current.Length!=0||!priorViews.Any(h=>h.State==0&&h.Collection==collection&&h.Name==target.Title)))
+                if(!missingLock&&!generic&&v.State!=0&&!KnownReason(v))return "平台限制、权利问题或原因不明，须人工核对";
+                if(probe&&(current.Length!=0||!priorViews.Any(h=>h.State==0&&h.Collection==collection&&
+                    (missingLock?names.Exact(h.Name):h.Name==target?.Title))))
                     return "缺少当前同合集、同原稿历史公开证据或已存在本机回执";
                 return evidence==""?"缺少同账号、同稿件、同合集曾公开的证据":"";
             }
             string blocked=Check();
             result.Add(new NativeRepairItem(uid,show,subject,season,collection,ep,v,original,evidence,
                 (evidence.Length>0?"曾公开后":"")+status+(membership==0?" · 未入集":" · 仍在集内"),blocked)
-                {MemberProbe=probe&&blocked==""});
+                {MemberProbe=probe&&blocked=="",MissingLockProbe=missingLock&&blocked==""});
         }
         return result.ToArray();
     }
