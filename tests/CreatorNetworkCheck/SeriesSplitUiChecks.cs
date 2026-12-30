@@ -132,6 +132,10 @@ static partial class Program {
                 var assigned=Read<ComboBox>(dialog,"assigned");
                 episodeScope.IsChecked=true;
                 Check(!save.IsEnabled&&!remove.IsEnabled&&episodeNumber.IsEnabled,"选择单集后需先填集号");
+                var singleRules=Read<TextBlock>(dialog,"rules");
+                Check(singleRules.IsVisible&&singleRules.Text.Contains("优先于整部方案")&&
+                    singleRules.Text.Contains("本稿通过后再退回，不加片尾另投")&&singleRules.Text.Contains("首审退回"),
+                    "指定单集也区分通过后退回和首审退回");
                 episodeNumber.Text="2";
                 Check(save.IsEnabled&&save.Content as string=="这一集分 P"&&!remove.IsEnabled,"普通投稿下可单独指定一集");
                 Login(new(100,"另一账号"));

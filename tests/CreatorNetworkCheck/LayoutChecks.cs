@@ -244,6 +244,7 @@ static partial class Program {
                         message.Text.Contains("未成功集")&&message.Text.Contains("单集设置优先")&&
                         message.Text.Contains("已公开、在审")&&message.Text.Contains("±15")&&
                         message.Text.Contains("不拼接")&&message.Text.Contains("短片尾、加长、最长")&&
+                        message.Text.Contains("本稿通过后再退回，不加片尾另投")&&message.Text.Contains("首审退回")&&
                         message.Text.Contains("曾公开的从基础档重试")&&message.Text.Contains("未公开过的本集停投")&&
                         !message.Text.Contains("只试投一次")&&htable.ActualHeight>=72,"整部分 P 明确范围、优先级与片尾");
                     htable.SelectedIndex=1;

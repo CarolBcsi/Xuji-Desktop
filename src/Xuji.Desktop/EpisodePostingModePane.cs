@@ -86,7 +86,7 @@ internal sealed partial class SeriesSplitWindow {
         editor.LoadRecipe(choice?.Recipe??row?.Setting?.Recipe??EpisodeSplit.DefaultSeries);
     }
     void PreviewSingle(SeriesSplitRow? row){
-        rules.Text="只指定本集，优先于整部方案。允许修订的退回可依次用短片尾、加长、最长。已提交、待核、停投和受限稿件保持原状。";
+        rules.Text="只指定本集，优先于整部方案。"+EpisodeSplitEditor.ReturnRule+"已提交、待核、停投和受限稿件保持原状。";
         number.IsEnabled=!busy&&singleSeason>0&&row is {Bound:true,Collection:>0};
         assigned.IsEnabled=!busy&&row is {Singles.Length:>0};
         save.Content="这一集分 P";
