@@ -212,6 +212,9 @@ sealed class EditorFixture(string scenario,DirectoryVideo original):HttpMessageH
         }
         return scenario switch{
             "auth"=>new(HttpStatusCode.Forbidden),
+            "http412"=>new(HttpStatusCode.PreconditionFailed),
+            "http429"=>new(HttpStatusCode.TooManyRequests),
+            "challenge"=>Answer(new{code=-352,message="需验证"}),
             "limit"=>Answer(new{code=99999,message="投稿频率受限"}),
             "quota"=>Answer(new{code=22222,message="今日投稿次数已满"}),
             "parameters"=>Answer(new{code=21001,message="private_secret"}),

@@ -103,7 +103,10 @@ public sealed partial class Store {
     }
 
     internal void RecordInterruptedEdit(NativeReview row,Exception error){
-        var code=NativeCreator.ResponseEndpoint(error)=="/x/vu/web/edit"?NativeCreator.ResponseCode(error):null;
+        // A challenge may carry the edit route for diagnostics. Its HTTP status
+        // or challenge code is not a definitive reply to the edit itself.
+        var code=!NativeCreator.VerificationRequired(error)&&NativeCreator.ResponseEndpoint(error)=="/x/vu/web/edit"
+            ?NativeCreator.ResponseCode(error):null;
         string kind=code!=null?"platform_response":NativeCreator.RequiresPause(error)?"platform_pause":
             error switch{
                 OperationCanceledException=>"cancelled",TimeoutException=>"timeout",

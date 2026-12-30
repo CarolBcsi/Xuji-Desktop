@@ -624,6 +624,8 @@ internal static class EditHistoryTests {
                 ("parameters","unconfirmed","platform_response",21001),("deniedAuth","unconfirmed","platform_response",-403),
                 ("timeout","unconfirmed","transport_unknown",null),("afterCancel","unconfirmed","cancelled",null),
                 ("explicitDenial","unavailable","platform_response",10000),("auth","unconfirmed","platform_pause",null),
+                ("http412","unconfirmed","platform_pause",null),("http429","unconfirmed","platform_pause",null),
+                ("challenge","unconfirmed","platform_pause",null),
                 ("limit","rejected","frequency",99999),("quota","rejected","quota",22222)
             ];
             foreach(var (scenario,outcome,observation,code) in cases){
