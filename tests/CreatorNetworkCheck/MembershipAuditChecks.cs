@@ -1,4 +1,8 @@
 using System.Text.Json;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Reflection;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -201,9 +205,11 @@ static partial class Program {
         var group73=issues.GetProperty("groups").EnumerateArray().Single(x=>x.GetProperty("collectionId").GetInt64()==73);
         Check(group73.GetProperty("missing").GetBoolean()&&group73.GetProperty("locked").GetInt32()==2&&
             issues.GetProperty("trackedLocks").GetInt32()==4,"锁定与原合集缺失按作品聚合，各集只统计一次");
+        Check(issues.GetProperty("waitingForPublic").GetInt32()==0&&group73.GetProperty("waitingForPublic").GetInt32()==0,
+            "仅目录未见不能声称工作流正在跟进原稿");
         var item562=await Row(562);
         Check(item562.GetProperty("collectionMissing").GetBoolean()&&
-            item562.GetProperty("lockDecision").GetString()=="lock_check"&&
+            item562.GetProperty("lockDecision").GetString()=="lock_check"&&item562.GetProperty("label").GetString()=="已锁定"&&
             !item562.GetProperty("planReady").GetBoolean(),"原合集未见保留原稿，不误判成可补入");
         var incidentPicker=Read<ComboBox>(pane,"incidentPicker");
         Check(incidentPicker.Items.Count>=4&&incidentPicker.Visibility==System.Windows.Visibility.Visible,
@@ -222,11 +228,59 @@ static partial class Program {
         filter.SelectedIndex=0;
         Read<TextBox>(pane,"membershipAuditQuery").Clear();
         incidentPicker.SelectedItem=targetItem;
-        Check(grid.Items.Count==3&&db.Control().Intent=="stopped","选中异常作品只看本部关联稿件，不启用工作流");
+        Check(issueRows.SequenceEqual(new long[]{562,563,564})&&db.Control().Intent=="stopped",
+            "选中异常作品后按集号排列锁定与公开稿件，不启用工作流");
+        Check((string?)grid.Items[0].GetType().GetProperty("State")!.GetValue(grid.Items[0])=="已锁定",
+            "已锁定与其他未公开状态直接区分");
         var hint=Read<TextBlock>(pane,"incidentHint").Text;
         Check(hint.Contains("第 ")&&hint.Contains(" 话")&&hint.Contains("待核")&&hint.Contains("补回公开原稿"),
             "选择作品后直接显示具体集数、待核量和处理方式，不依赖悬停");
+        var preview=Environment.GetEnvironmentVariable("XUJI_TEST_PREVIEW_DIR");
+        if(!string.IsNullOrWhiteSpace(preview)){
+            var shell=new Window{Opacity=0,ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,
+                ResizeMode=ResizeMode.NoResize,Width=1180,Height=780,Content=pane};
+            CreatorVisual.WindowStyle(shell);
+            async Task Capture(string name){
+                await shell.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                shell.UpdateLayout();
+                var image=new RenderTargetBitmap((int)Math.Ceiling(pane.ActualWidth),(int)Math.Ceiling(pane.ActualHeight),96,96,PixelFormats.Pbgra32);
+                var back=new DrawingVisual();
+                using(var pen=back.RenderOpen())pen.DrawRectangle(shell.Background??Brushes.White,null,new Rect(0,0,image.PixelWidth,image.PixelHeight));
+                image.Render(back);image.Render(pane);
+                var encoder=new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                using var stream=File.Open(Path.Combine(preview,name+".png"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                encoder.Save(stream);
+            }
+            try{
+                shell.Show();
+                await Capture("incidents-series");
+                opened.SelectedIndex=0;
+                await Capture("incidents-entry");
+                homeIssues.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,homeIssues));
+                await Capture("incidents-active");
+                shell.Width=660;shell.Height=386;
+                await Capture("incidents-small");
+                Check(grid.ActualHeight>=76&&incidentPicker.IsVisible&&grid.Columns[1].ActualWidth>=40&&
+                    grid.Columns[2].Visibility==Visibility.Collapsed&&grid.Columns[3].ActualWidth>=88&&
+                    grid.Columns[4].ActualWidth>=180&&grid.Columns[5].Visibility==Visibility.Collapsed,
+                    "窄窗口可查看稿件、集号、锁定状态和原因，不挤成省略号");
+                shell.Width=1180;shell.Height=780;
+                await Capture("incidents-wide");
+                Check(grid.Columns.All(c=>c.Visibility==Visibility.Visible&&c.ActualWidth>=40),
+                    "窄窗恢复宽窗后合集及稿件编号列重新可见");
+            }finally{shell.Content=null;shell.Close();}
+        }
         incidentPicker.SelectedIndex=0;
+        var noMembers=affected with{Captured=DateTimeOffset.UtcNow,
+            Seasons=affected.Seasons.Where(g=>g.Id!=72).ToArray(),
+            Videos=affected.Videos.Where(v=>v.Aid>=562).ToArray(),Pages=1};
+        DirectoryFor(noMembers);await Update();
+        var gone=(await Page(firstPage)).GetProperty("summary").GetProperty("incidents").GetProperty("groups")
+            .EnumerateArray().Single(x=>x.GetProperty("collectionId").GetInt64()==72);
+        Check(gone.GetProperty("missing").GetBoolean()&&gone.GetProperty("locked").GetInt32()==0&&
+            gone.GetProperty("noVisibleMembers").GetBoolean(),"用户删完可见成员后仍显示有本账号回执的缺失合集，不虚构锁定或缺集");
+        DirectoryFor(affected);await Update();
         Owner(new NativeIdentity(88,"other"));
         var changed=await Call(firstPage);
         Check(!changed.Ok&&changed.State=="unavailable"&&!JsonSerializer.Serialize(changed.Snapshot).Contains("BV0000"),

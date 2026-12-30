@@ -39,7 +39,7 @@ public sealed partial class CreatorWorkspace {
             $"{ActualName} · 第 {Position} 位";
         public string PlacementDetail=>(Actual>0?$"实际合集 · {ActualName}（{Actual}），第 {Position} 位":"未观察到入集")+
             (Collection>0?$"\n目标合集 · {TargetName}（{Collection}）":"\n无已绑定目标");
-        public string State=>MembershipLabel(Code);
+        public string State=>Code=="not_public"&&Video.State==-4?"已锁定":MembershipLabel(Code);
         public string Detail=>Blocked.Length==0||Reason==Blocked?Reason:$"{Reason}\n自动操作限制 · {Blocked}";
         internal bool PublicUnassigned=>Video.State==0&&Actual<=0;
         internal bool Matches(string word)=>Title.Contains(word,StringComparison.OrdinalIgnoreCase)||
@@ -127,9 +127,13 @@ public sealed partial class CreatorWorkspace {
         string filter=membershipAuditStates[membershipAuditFilter.SelectedIndex];
         var words=CreatorVisual.Terms(membershipAuditQuery.Text);
         var collection=(incidentPicker.SelectedItem as IncidentSeries)?.CollectionId??0;
-        var rows=collection==0&&filter=="all"&&words.Length==0?cache.Rows:cache.Rows.Where(r=>
+        var matching=cache.Rows.Where(r=>
             (collection<0?r.CollectionMissing||r.LockDecision!=null:collection==0||r.Collection==collection)&&
-            AuditMatches(r,filter)&&words.All(r.Matches)).ToArray();
+            AuditMatches(r,filter)&&words.All(r.Matches));
+        // Keep a series together, even when some episodes are still public.
+        if(collection!=0)matching=matching.OrderByDescending(r=>r.CollectionMissing).ThenBy(r=>r.Collection)
+            .ThenBy(r=>r.Episode>0?r.Episode:int.MaxValue).ThenBy(r=>r.Video.Aid);
+        var rows=collection==0&&filter=="all"&&words.Length==0?cache.Rows:matching.ToArray();
         if(membershipAuditGrid.ItemsSource is MembershipAuditDisplay[] previous&&previous.SequenceEqual(rows))return;
         var selected=membershipAuditGrid.SelectedItem as MembershipAuditDisplay;
         membershipAuditGrid.ItemsSource=rows;
@@ -241,7 +245,17 @@ public sealed partial class CreatorWorkspace {
             .Where(g=>g.Count()==1).ToDictionary(g=>g.Key,g=>g.First().Site);
         bool inspect=directoryState=="current"&&data.Videos.Any(v=>v.State==-4);
         var reviews=inspect?LatestReviews(db.NativeReviews(uid)):new Dictionary<long,NativeReview>();
-        var historical=inspect?db.HistoricalProhibitions(uid).ToLookup(x=>x.Aid):null;
+        // When the last visible member disappears, retain an account-bound
+        // notice. Never add synthetic rows or infer a deletion from absence.
+        var missingWithReceipts=new HashSet<long>();
+        bool absent=directoryState=="current"&&names.Keys.Any(id=>!targetTitles.ContainsKey(id));
+        var evidence=inspect||absent?db.HistoricalProhibitions(uid):null;
+        var historical=inspect?evidence!.ToLookup(x=>x.Aid):null;
+        if(absent){
+            var manual=db.ManualSeasonEdits(uid).Where(e=>e.Aid==0).Select(e=>e.Collection).ToHashSet();
+            foreach(var id in posts.Select(p=>p.Collection).Concat(evidence!.Select(p=>p.Collection)))
+                if(names.ContainsKey(id)&&!targetTitles.ContainsKey(id)&&!manual.Contains(id))missingWithReceipts.Add(id);
+        }
         MembershipAuditDisplay Observe(NativeMembershipItem p){
             var video=p.Video;
             var placed=actual[video.Aid].FirstOrDefault();
@@ -316,7 +330,7 @@ public sealed partial class CreatorWorkspace {
             if(row.PublicUnassigned)publicUnassigned++;
         }
         return new(user,data,DirectoryVersion(uid,data),directoryState,DateTimeOffset.UtcNow,rows,outside,publicUnassigned,
-            counts,reasons,directoryState=="current"?GroupIncidents(rows,names):[]);
+            counts,reasons,directoryState=="current"?GroupIncidents(rows,names,missingWithReceipts):[]);
     }
     async Task LoadMembershipAudit(CreatorDirectory data,NativeIdentity user){
         var grant=membershipAuditGrant;
@@ -328,6 +342,7 @@ public sealed partial class CreatorWorkspace {
                 return BuildMembershipAuditFor(db,user,data,grant);
             });
             if(!Current())return;
+            cache=cache with{Incidents=WithRecoveryWatches(cache,grant)};
             membershipAuditCache=cache;
             ShowIncidents(cache.Incidents);
             var rows=cache.Rows;

@@ -269,7 +269,7 @@ public sealed partial class CreatorWorkspace {
             var missing=await Task.Run(()=>{
                 using var read=new Store(RuntimePaths.Database);
                 return MissingSeasons.Preview(read,account.Uid,snapshot)
-                    .Where(x=>x.Ready&&approved.Contains((x.Show,x.Subject,x.CurrentId.ToString()))).ToArray();
+                    .Where(x=>(x.Ready||x.WaitingForPublic)&&approved.Contains((x.Show,x.Subject,x.CurrentId.ToString()))).ToArray();
             });
             if(!Current()||client?.Directory!=snapshot)return;
             int intake=shows.Count(s=>s.Tracking&&s.Download&&db.BangumiFor(s.Id)>0);

@@ -193,7 +193,8 @@ public sealed class RouteReviewWindow:Window {
     }
 
     void Buttons(){
-        refresh.IsEnabled=pending==null;
+        // The dialog exists before Loaded starts the initial database read.
+        refresh.IsEnabled=IsLoaded&&!closed&&pending==null;
         group.IsEnabled=episode.IsEnabled=clear.IsEnabled=rows.IsEnabled=pending==null&&report!=null;
         export.IsEnabled=rows.IsEnabled&&report is {Rows.Length:>0};
         edition.IsEnabled=subscribe.IsEnabled=rows.IsEnabled;

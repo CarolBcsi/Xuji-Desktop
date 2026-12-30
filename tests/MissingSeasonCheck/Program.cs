@@ -141,6 +141,28 @@ static class Program {
         var ready=Preview(current);
         Assert(ready.Ready&&ready.Count==2&&ready.Held.Length==1,"完整历史与现行目录，仅允许两条公开原稿 "+ready.Reason);
         if(scenario=="add"){
+            var locked=current with{Videos=current.Videos.Select(x=>x with{State=-4,Reason="已锁定"}).ToArray()};
+            var watch=Preview(locked);
+            Assert(!watch.Ready&&watch.WaitingForPublic&&watch.Members.Length==0&&
+                watch.Watched!.Select(m=>m.Episode).SequenceEqual([1,2,3])&&!watch.CanResume(watch),
+                "启动时整部锁定，只登记原成员，不能建空合集或充当可执行计划");
+            Assert(watch.CanResume(ready)&&!watch.Matches(ready)&&ready.Matches(ready),
+                "仅同账号原稿恢复公开后可进入二次平台核验，不能替代本轮精确成员确认");
+            var justOne=Preview(locked with{Videos=[V(1),..locked.Videos.Skip(1)]});
+            Assert(justOne.Ready&&justOne.Count==1&&watch.CanResume(justOne),"原成员部分解锁时只选重新公开的原稿");
+            var first=justOne.Members[0];
+            foreach(var altered in new[]{first with{Aid=91},first with{Bvid="BV0000000091"},first with{Title="改名"},
+                first with{Episode=2},first with{Legacy=true}})Assert(!watch.CanResume(justOne with{Members=[altered]}),
+                    "启动观察不能授权另一稿、另一集、改名或外加回执");
+            Assert(!watch.CanResume(justOne with{Subject=111})&&!watch.CanResume(justOne with{OldId=700})&&
+                !watch.CanResume(justOne with{CurrentId=799})&&!watch.CanResume(justOne with{Title="新番"})&&
+                !watch.CanResume(justOne with{Members=[first,first]}),"绑定或目标变化、同集重复不接续");
+            var collision=current with{Videos=[..current.Videos,V(8) with{Title=V(1).Title}]};
+            Assert(Preview(collision).Members.All(v=>v.Episode!=1),"当前目录同集有另一条公开原稿时禁止自动取舍");
+            Assert(!Preview(locked with{Pages=2}).WaitingForPublic&&
+                !Preview(locked with{Seasons=[new(123,Title,0,0,[],true)]}).WaitingForPublic&&
+                !Preview(locked with{Videos=[]}).WaitingForPublic&&!MissingSeasons.Preview(db,98,locked).Single().WaitingForPublic,
+                "缺页、同名合集、原稿未见和换号不建立观察授权");
             var file=Path.Combine(folder,LegacyReceipts.Name);
             LegacyReceipt receipt=new(4,V(4).Bvid,V(4).Title,Show,4);
             File.WriteAllText(file,JsonSerializer.Serialize(new[]{receipt}));

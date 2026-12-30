@@ -151,8 +151,14 @@ partial class Program {
         }
         Check(!priority.IsEnabled&&priorityNote.Text.Contains("开启追踪和下载"),"仅追踪时提示开启下载，不改变权限");
         CheckWidths(live,routes,"watch-episodes");
+        var beforeLoad=new RouteReviewWindow(id,1,2);
+        try{
+            Check(!((Button)beforeLoad.FindName("RouteReviewRefresh")).IsEnabled,
+                "首次载入尚未开始时不能把刷新按钮当成已读完数据");
+        }finally{beforeLoad.Close();}
         void Inspect(int episode,Action openDialog,bool capture=false,bool changed=false){
             var target=false;var loaded=false;
+            string result="窗口未就绪";
             var previousRows=grid.ItemsSource;
             var inspection=w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
                 foreach(var dialog in w.OwnedWindows.OfType<RouteReviewWindow>().ToArray()){
@@ -174,6 +180,7 @@ partial class Program {
                             store.SetPermission(id,"download",true);
                             Click(refresh);WaitForReport();
                         }
+                        result=$"已加载 {loaded}，进度变化 {dialog.ProgressChanged}，预期变化 {changed}";
                         target=Field<string>(dialog,"show")==id&&Field<int>(dialog,"season")==1&&
                             (Field<int?>(dialog,"focus")==episode||((TextBox)dialog.FindName("RouteReviewEpisode")).Text==episode.ToString())&&
                             dialog.ProgressChanged==changed;
@@ -184,7 +191,7 @@ partial class Program {
             inspection.Abort();
             WaitForRows();
             Check(target&&(!capture&&!changed||loaded)&&grid.SelectedItem is LiveEpisodeLine row&&row.Episode==episode&&routes.IsEnabled,
-                $"查看选源定位第 {episode} 集并保留选择，目标 {target}，列表 {grid.Items.Count} 集，当前第 {(grid.SelectedItem as LiveEpisodeLine)?.Episode} 集");
+                $"查看选源定位第 {episode} 集并保留选择，目标 {target}，{result}，列表 {grid.Items.Count} 集，当前第 {(grid.SelectedItem as LiveEpisodeLine)?.Episode} 集");
             Check(ReferenceEquals(previousRows,grid.ItemsSource)!=changed,
                 changed?"选源报告版本变化后重新核对进度":"查看选源后保留已有进度，不重复扫描媒体目录");
         }

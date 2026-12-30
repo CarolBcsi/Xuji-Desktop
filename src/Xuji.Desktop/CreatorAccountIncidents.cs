@@ -32,13 +32,17 @@ public sealed partial class CreatorWorkspace {
     };
     sealed record IncidentSeries(long CollectionId,string Name,bool Missing,int Locked,int PublicOutside,
         int Complaints,int Copyright,int OtherHolds,int Checking,int[] Episodes){
-        internal string Action=>!Missing?"保留原合集和现有顺序，分集核对":
+        internal bool NoVisibleMembers {get;init;}
+        internal int WaitingForPublic {get;init;}
+        internal string Action=>NoVisibleMembers?"本轮未见原合集和关联稿件，保留回执，等待核对":
+            !Missing?"保留原合集和现有顺序，分集核对":
             PublicOutside>0?"核实原合集和稿件归属，优先补回公开原稿":
+            WaitingForPublic>0?$"跟进 {WaitingForPublic} 条原稿，重新公开后核对原合集":
             "本轮未见原合集，没有可直接补回的公开稿，保留关联";
         internal string Overview{
             get{
                 var parts=new List<string>();
-                if(Episodes.Length>0)parts.Add("第 "+string.Join("、",Episodes.Take(12))+(Episodes.Length>12?" 等":"")+" 话");
+                if(Episodes.Length>0)parts.Add("锁定第 "+string.Join("、",Episodes.Take(12))+(Episodes.Length>12?" 等":"")+" 话");
                 if(Copyright>0)parts.Add($"版权限制 {Copyright}");
                 if(Complaints>0)parts.Add($"权利投诉 {Complaints}");
                 if(OtherHolds>0)parts.Add($"其他保护 {OtherHolds}");
@@ -56,9 +60,13 @@ public sealed partial class CreatorWorkspace {
             }
         }
         public override string ToString()=>CollectionId<0?"仅看异常稿件":CollectionId==0?"全部作品":
-            $"{Name}  ·  "+(Missing?"原合集未见  ·  ":"")+$"锁定 {Locked} 条";
+            NoVisibleMembers?$"{Name}  ·  关联稿件未见":$"{Name}  ·  "+(Missing?"原合集未见  ·  ":"")+$"锁定 {Locked} 条";
     }
-    static IncidentSeries[] GroupIncidents(MembershipAuditDisplay[] rows,IReadOnlyDictionary<long,string> names){
+    static IncidentSeries[] GroupIncidents(MembershipAuditDisplay[] rows,IReadOnlyDictionary<long,string> names,
+        IReadOnlySet<long> missingWithReceipts){
+        var visible=rows.Select(r=>r.Collection).ToHashSet();
+        var empty=missingWithReceipts.Where(id=>!visible.Contains(id)&&names.ContainsKey(id))
+            .Select(id=>new IncidentSeries(id,names[id],true,0,0,0,0,0,0,[]){NoVisibleMembers=true});
         return rows.Where(r=>r.Collection>0&&names.ContainsKey(r.Collection)).GroupBy(r=>r.Collection).Select(group=>{
             var locks=group.Where(r=>r.Video.State==-4).ToArray();
             var missing=group.Any(r=>r.CollectionMissing);
@@ -68,15 +76,31 @@ public sealed partial class CreatorWorkspace {
             return new IncidentSeries(group.Key,names[group.Key],missing,locks.Length,group.Count(r=>r.PublicUnassigned),
                 complaints,copyright,locks.Length-checking-complaints-copyright,checking,
                 locks.Select(r=>r.Episode).Where(ep=>ep>0).Distinct().Order().ToArray());
-        }).Where(group=>group.Missing||group.Locked>0).OrderByDescending(group=>group.Missing)
+        }).Where(group=>group.Missing||group.Locked>0).Concat(empty).OrderByDescending(group=>group.Missing)
           .ThenByDescending(group=>group.Locked).ThenBy(group=>group.CollectionId).ToArray();
+    }
+    // A missing collection alone does not mean the active run can recover it.
+    // Count only original identities still on this run's approved watch list.
+    IncidentSeries[] WithRecoveryWatches(MembershipAuditCache cache,NativeAutoSlot? grant){
+        if(grant==null||approvedRestores.Count==0)return cache.Incidents;
+        var approved=grant.Approved;
+        return cache.Incidents.Select(group=>{
+            if(!group.Missing||group.NoVisibleMembers||
+               !approvedRestores.TryGetValue(group.CollectionId,out var plan)||!plan.WaitingForPublic||
+               !approved.Contains((plan.Show,plan.Subject,plan.CurrentId.ToString())))return group;
+            var known=plan.Watched!.ToHashSet();
+            var count=cache.Rows.Count(row=>row.Collection==group.CollectionId&&row.Actual<=0&&
+                row.Video.State is -4 or -2 or -1 or -30 or -60 or -6&&
+                known.Contains(new(row.Video.Aid,row.Bvid,row.Title,row.Episode)));
+            return group with{WaitingForPublic=count};
+        }).ToArray();
     }
     static object IncidentSummary(IncidentSeries[] groups)=>new{
         affectedSeries=groups.Length,missingCollections=groups.Count(x=>x.Missing),trackedLocks=groups.Sum(x=>x.Locked),
         complaints=groups.Sum(x=>x.Complaints),copyright=groups.Sum(x=>x.Copyright),checking=groups.Sum(x=>x.Checking),
-        otherHolds=groups.Sum(x=>x.OtherHolds),truncated=groups.Length>12,
-        groups=groups.Take(12).Select(x=>new{collectionId=x.CollectionId,title=SafeLabel(x.Name,72),missing=x.Missing,
-            locked=x.Locked,publicOutside=x.PublicOutside,complaints=x.Complaints,copyright=x.Copyright,
+        waitingForPublic=groups.Sum(x=>x.WaitingForPublic),otherHolds=groups.Sum(x=>x.OtherHolds),truncated=groups.Length>12,
+        groups=groups.Take(12).Select(x=>new{collectionId=x.CollectionId,title=SafeLabel(x.Name,72),missing=x.Missing,noVisibleMembers=x.NoVisibleMembers,
+            locked=x.Locked,waitingForPublic=x.WaitingForPublic,publicOutside=x.PublicOutside,complaints=x.Complaints,copyright=x.Copyright,
             checking=x.Checking,otherHolds=x.OtherHolds,episodes=x.Episodes.Take(24),episodesTruncated=x.Episodes.Length>24})
     };
 
@@ -143,7 +167,9 @@ public sealed partial class CreatorWorkspace {
         try{
             bool show=groups.Length>0;
             incidentPicker.Visibility=incidentHint.Visibility=show?Visibility.Visible:Visibility.Collapsed;
-            incidentTotals=show?$"版权限制 {groups.Sum(g=>g.Copyright)} · 权利投诉 {groups.Sum(g=>g.Complaints)}"+
+            int absent=groups.Count(g=>g.NoVisibleMembers);
+            incidentTotals=show?(absent==0?"":$"关联稿件未见 {absent} 部 · ")+
+                $"版权限制 {groups.Sum(g=>g.Copyright)} · 权利投诉 {groups.Sum(g=>g.Complaints)}"+
                 (groups.Sum(g=>g.OtherHolds)>0?$" · 其他保护 {groups.Sum(g=>g.OtherHolds)}":"")+
                 $" · 待核 {groups.Sum(g=>g.Checking)}":"";
             incidentHome.Visibility=show?Visibility.Visible:Visibility.Collapsed;

@@ -10,8 +10,12 @@ public sealed partial class CreatorWorkspace {
     HashSet<long>? initiallyPresent;
 
     static string RecoveryNotice(MissingSeasonPlan[] rows){
-        var details=rows.Length==0?"本次没有符合条件的缺失合集。":
-            "本次可恢复的合集有 "+string.Join("、",rows.Select(r=>r.Label))+"。";
+        var ready=rows.Where(r=>r.Ready).ToArray();
+        var watching=rows.Where(r=>r.WaitingForPublic).ToArray();
+        var details=ready.Length==0?"当前没有可立即恢复的缺失合集。":
+            "本次可恢复的合集有 "+string.Join("、",ready.Select(r=>r.Label))+"。";
+        if(watching.Length>0)details+="\n等待原稿重新公开的合集有 "+string.Join("、",
+            watching.Select(r=>$"《{r.Title}》{r.Watched!.Length} 条"))+"。仅当本人原稿恢复公开并确认原合集已解散，才按原编号补回。";
         return details+"\n允许恢复上述合集及本次运行中新消失且有完整历史的合集。只补回已确认归属的公开原稿，含同番唯一匹配的投稿回执。重复集号、已手动移出或归属不明的稿件留待核对。若曾主动删除或不允许重建，请先停用该番。\n\n";
     }
     void AllowRecovery(CreatorDirectory initial,MissingSeasonPlan[] rows){
@@ -50,7 +54,7 @@ public sealed partial class CreatorWorkspace {
         },ct);
         Guard();
         var plan=plans.FirstOrDefault(r=>r.Ready&&permit.Approved.Contains((r.Show,r.Subject,r.CurrentId.ToString()))&&
-            (initiallyPresent!.Contains(r.OldId)||approvedRestores.TryGetValue(r.OldId,out var original)&&original.Matches(r)));
+            (initiallyPresent!.Contains(r.OldId)||approvedRestores.TryGetValue(r.OldId,out var original)&&original.CanResume(r)));
         if(plan==null)return false;
         status.Text=$"正在复核《{plan.Title}》及 {plan.Count} 条原稿，保持原有视频编号。";
         var selected=new HashSet<(string Show,int Subject,string Collection)>{(plan.Show,plan.Subject,plan.CurrentId.ToString())};

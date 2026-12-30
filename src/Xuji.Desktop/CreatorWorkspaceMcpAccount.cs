@@ -358,7 +358,7 @@ public sealed partial class CreatorWorkspace
             membershipState=!current?"unverified":row.Actual<=0?"unassigned":row.Collection<=0?"assigned":
                 row.Actual==row.Collection?"target":"other",
             receiptStage=row.Receipt.Length==0?null:NormalizeReceiptStage(row.Receipt),
-            state=Code(row),label=MembershipLabel(Code(row)),reason=Reason(row),
+            state=Code(row),label=current?row.State:MembershipLabel(Code(row)),reason=Reason(row),
             planReady=current&&row.PlanReady,planBlocker=current?row.Blocked:Reason(row)
         }).ToArray();
         var counts=cache.StateCounts;

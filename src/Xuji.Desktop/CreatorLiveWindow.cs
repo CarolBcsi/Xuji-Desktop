@@ -554,7 +554,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         var elapsed=DateTimeOffset.UtcNow-checkedAt;
         long target=0;
         HashSet<long>? receipts=null;
-        if(starting&&!fullReadRequired&&slot is {Continuous:true} permit&&approvedRestores.Count==0&&acceptedThisSession.Count==0&&
+        if(starting&&!fullReadRequired&&slot is {Continuous:true} permit&&!approvedRestores.Values.Any(p=>p.Ready)&&acceptedThisSession.Count==0&&
             previous!=null&&ReferenceEquals(previous,active.Directory)&&elapsed>=TimeSpan.Zero&&elapsed<=TimeSpan.FromMinutes(2)){
             var targets=StartTargets(permit,queue.Current,queue.NextLocal);
             if(targets.Count>0&&targets.All(id=>previous.Seasons.Any(s=>s.Id==id&&s.Complete&&s.State==0))){

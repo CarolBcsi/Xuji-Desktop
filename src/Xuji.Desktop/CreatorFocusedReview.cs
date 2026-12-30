@@ -96,7 +96,7 @@ public sealed partial class CreatorWorkspace {
 
     bool CanStartFromSnapshot(NativeCreator active,NativeIdentity user,NativeAutoSlot grant,CreatorDirectory current){
         var now=DateTimeOffset.UtcNow;
-        if(grant.AllowCleanup||approvedRestores.Count!=0||acceptedThisSession.Count!=0||
+        if(grant.AllowCleanup||approvedRestores.Values.Any(p=>p.Ready)||acceptedThisSession.Count!=0||
             !ReferenceEquals(recentlyChecked,current)||!ReferenceEquals(active.Directory,current)||
             checkedAt>now||now-checkedAt>TimeSpan.FromMinutes(2)||now-current.Captured>TimeSpan.FromMinutes(5)||
             !NativeRepairPlan.Complete(current)||grant.SelectedCategory is not {Animation:true} selected||

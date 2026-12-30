@@ -8,6 +8,17 @@ internal sealed record MissingSeasonPlan(string Show,int Subject,string Title,lo
     ReturnMember[] Members,string Reason,string[] Held){
     public int Count=>Members.Length;
     public int Receipts=>Members.Count(m=>m.Legacy);
+    // A watch contains only formerly public members confirmed in this account.
+    // No members are authorised for creation until a new plan passes all gates.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReturnMember[]? Watched {get;init;}
+    internal bool WaitingForPublic=>Watched is {Length:>0}&&Count==0&&Reason==MissingSeasons.NoPublic;
+    internal bool CanResume(MissingSeasonPlan row){
+        if(!WaitingForPublic)return Matches(row);
+        return row.Ready&&Show==row.Show&&Subject==row.Subject&&OldId==row.OldId&&OldId==CurrentId&&
+            CurrentId==row.CurrentId&&Title==row.Title&&row.Members.All(m=>!m.Legacy&&Watched!.Contains(m))&&
+            row.Members.DistinctBy(m=>m.Episode).Count()==row.Count&&row.Members.DistinctBy(m=>m.Aid).Count()==row.Count;
+    }
     public bool Ready=>Reason==""&&Count>0;
     public string Label=>$"{OldId} · {Title} · "+(Ready?$"历史成员 {Count-Receipts} 条，同番回执 {Receipts} 条，待核 {Held.Length} 条":Reason);
     internal bool Matches(MissingSeasonPlan row)=>Show==row.Show&&Subject==row.Subject&&OldId==row.OldId&&
@@ -22,6 +33,7 @@ internal sealed record ReturnState(MissingSeasonPlan Plan,long Target,string Cov
 }
 
 internal static class MissingSeasons {
+    internal const string NoPublic="无可确认的公开原稿";
     static string Root=>RuntimePaths.TestDirectory is {} lab?Path.Combine(lab,"CreatorReports"):
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuji","CreatorReports");
 
@@ -132,6 +144,7 @@ internal static class MissingSeasons {
             var names=new NativeAlias.Names(owner.Site,aliases.GetValueOrDefault(owner.Season)??[]);
             var held=new List<string>();
             var candidates=new List<ReturnMember>();
+            var waiting=new List<ReturnMember>();
             string Evaluate(){
                 if(manuallyDissolved.Contains(id)||manuallyDissolved.Contains(old))
                     return "本人已手动解散或正在核对，暂停自动重建。可在管理合集重新启用。";
@@ -196,19 +209,30 @@ internal static class MissingSeasons {
                 var occupied=current.Seasons.Where(g=>g.Id!=saved?.Target).SelectMany(g=>g.Members).ToHashSet();
                 var duplicates=candidates.GroupBy(m=>m.Episode).Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet();
                 var videos=current.Videos.ToDictionary(v=>v.Aid);
+                var currentEpisodes=current.Videos.Where(v=>v.State!=-100).ToLookup(v=>Number(names,v.Title));
+                var previousPublic=group?.Members.Where(m=>m.Status=="公开").Select(m=>m.Aid).ToHashSet();
                 foreach(var m in candidates.ToArray()){
                     if(duplicates.Contains(m.Episode)||occupied.Contains(m.Aid)||!videos.TryGetValue(m.Aid,out var v)||
-                       v.State!=0||v.Bvid!=m.Bvid||v.Title!=m.Title||db.IsReviewBlocked(owner.Id,season,m.Episode)||
+                       v.Bvid!=m.Bvid||v.Title!=m.Title||db.IsReviewBlocked(owner.Id,season,m.Episode)||
+                       currentEpisodes[m.Episode].Any(copy=>copy.Aid!=m.Aid)||
                        excluded.Contains((old,m.Aid))||excluded.Contains((id,m.Aid))){
                         held.Add(m.Bvid+" · 身份、状态或归属待核");
                         candidates.Remove(m);
+                        continue;
                     }
+                    if(v.State==0)continue;
+                    if(saved==null&&!m.Legacy&&previousPublic?.Contains(m.Aid)==true&&v.State is -4 or -2 or -1 or -30 or -60 or -6)
+                        waiting.Add(m);
+                    held.Add(m.Bvid+" · 原稿尚未公开");
+                    candidates.Remove(m);
                 }
                 if(saved!=null&&!candidates.SequenceEqual(saved.Plan.Members))return "授权成员已变化，暂停接力";
-                return candidates.Count>0?"":"无可确认的公开原稿";
+                return candidates.Count>0?"":NoPublic;
             }
             var reason=Evaluate();
-            rows.Add(new(owner.Id,subject,title,old,id,candidates.OrderBy(m=>m.Episode).ToArray(),reason,held.ToArray()));
+            rows.Add(new(owner.Id,subject,title,old,id,candidates.OrderBy(m=>m.Episode).ToArray(),reason,held.ToArray()){
+                Watched=reason==NoPublic&&waiting.Count!=0?waiting.OrderBy(m=>m.Episode).ToArray():null
+            });
         }
         return rows.ToArray();
     }

@@ -83,18 +83,11 @@ public sealed partial class CreatorWorkspace {
             membershipAuditBack.Content=single?"返回投稿回执":"收起入集查漏";
             journalStatus.Visibility=audit.IsExpanded?Visibility.Collapsed:Visibility.Visible;
         }
+        CreatorTableLayout.Fit<MembershipAuditDisplay>(membershipAuditGrid,
+            [(-5,0),(44,0),(196,755),(96,0),(-6,0),(135,965)]);
         void FitColumns(double width){
-            bool small=width<850;
-            void Show(DataGridColumn col,double minimum)=>col.Visibility=width>=minimum?Visibility.Visible:Visibility.Collapsed;
-            journalFilter.Width=small?116:132;
+            journalFilter.Width=width<850?116:132;
             journalQuery.MinWidth=width<520?60:130;
-            membershipAuditGrid.Columns[0].MinWidth=small?140:225;
-            membershipAuditGrid.Columns[0].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-            membershipAuditGrid.Columns[2].Width=small?148:Math.Clamp(width*.21,177,325);
-            membershipAuditGrid.Columns[3].Width=small?93:96;
-            membershipAuditGrid.Columns[4].MinWidth=small?148:205;
-            membershipAuditGrid.Columns[4].Width=new DataGridLength(1,DataGridLengthUnitType.Star);
-            Show(membershipAuditGrid.Columns[5],900);
         }
         audit.Expanded+=(_,_)=>FitAudit();
         audit.Collapsed+=(_,_)=>FitAudit();
