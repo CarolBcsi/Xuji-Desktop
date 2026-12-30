@@ -26,7 +26,8 @@ public sealed partial class Store {
         var old=PreviousForCleanup(claim.Uid).SingleOrDefault(p=>p.Aid==aid);
         if(prior is not {NewSplitSubmission:true,PartList:not null}||old==null||
            old.Uid!=claim.Uid||old.Episode!=claim.Episode||old.Collection!=claim.Collection||
-           prior.SubmittedTitle!=claim.Title||prior.Digest!=claim.Sha256||old.Sha256==claim.Sha256||
+           prior.SubmittedTitle!=claim.Title||prior.Digest!=claim.Sha256||
+           old.Sha256==claim.Sha256&&(!prior.RestartPublishedSplit||string.IsNullOrEmpty(ArchivedSplitManifest(old)))||
            proof!=SplitTransferKey(old,prior)||PriorSeriesParts(old,prior)==null||
            PartMembershipManifest(claim) is not {Length:>0 and <=16777216} json)return null;
         try{

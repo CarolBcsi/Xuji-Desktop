@@ -10,7 +10,7 @@ namespace Xuji.Desktop;
 
 // The editor only captures a recipe. The worker resolves and verifies the original video.
 internal sealed class EpisodeSplitEditor:WrapPanel {
-    internal const string SeriesRule="整部分 P 默认不加片尾。普通退回且可修订时，依次尝试短片尾、加长、最长。最长档再退，曾公开的从基础档重试，未公开过的本集停投。";
+    internal const string SeriesRule="分 P 默认不加片尾。允许重投时，本稿通过后再退回，重新分 P 不加片尾。首审退回按短片尾、加长、最长逐档处理。最长档再退，曾公开的回基础档，从未公开的本集停投。";
     internal const string TrialRule="本次停投恢复的单集分 P 只试投一次，不自动加长片尾。";
     const int NoTail=3,CustomTail=4;
     readonly ComboBox mode=new(){ItemsSource=new[]{"按原流程恢复","拆成多 P"},SelectedIndex=0,Width=117};

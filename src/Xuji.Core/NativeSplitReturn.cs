@@ -86,6 +86,13 @@ public sealed partial class Store {
     internal void RevokeChangedDecision(NativePost post,NativeReview row,NativeArchiveReadback detail){
         if(!row.NewSplitSubmission||!detail.OwnerConfirmed||detail.Uid!=post.Uid||
            detail.Aid!=post.Aid||detail.Bvid!=post.Bvid||!MigrationTable("native_split_return_proof"))return;
+        // An owner deletion can precede its directory update. It invalidates
+        // this read, not a previously confirmed correction on the same AID.
+        // This never grants release. The fresh directory, deletion evidence,
+        // identity and independent final read are still required.
+        if(detail.State==-100&&detail.Title==post.Title&&!detail.ReviewPending&&
+           (detail.Parts==0||detail.Parts>1&&detail.PartCids==row.SeriesRound!.Cids)&&
+           NativeCreator.RemovalLabel(detail.Status)&&NativeCreator.RemovalLabel(detail.Explanation))return;
         Atomic(()=>{
             if(!NativePosts(post.Uid).Contains(post)||!NativeReviews(post.Uid).Contains(row))return false;
             ForgetSplitDecision(row);

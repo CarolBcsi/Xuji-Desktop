@@ -110,8 +110,9 @@ internal static class SplitSubmissionChecks {
             check(peer is {Adds:1,Edits:0,Reads:>=2}&&storage.Merges==item.Parts!.Length&&
                 receipt is {Aid:999,Stage:"已受理"}&&db.NativePosts(old.Uid).Single()==receipt&&
                 db.PreviousForCleanup(old.Uid).Single()==old&&db.NativeReviews(old.Uid).Single(x=>x.Aid==999)
-                    is {SeriesRound:{Level:1,Cids:"[1,2]"},Replaces:{OriginalAid:22,EditUnavailable:false}},
-                "原稿可编辑仍只发一次 add，零 edit、零删除，保留全部原 CID，新稿第一档");
+                    is {SeriesRound:{Level:var level,Cids:"[1,2]"},SplitPublished:false,Replaces:{OriginalAid:22,EditUnavailable:false}}&&
+                level==(row.RestartPublishedSplit?0:1)&&db.PriorSeriesParts(old,row)?.Select(p=>p.UploadedCid).SequenceEqual([600001L,600002L])==true,
+                "原稿可编辑仍只发一次 add，零 edit、零删除，保留全部原 CID，核对新稿档位 "+row.NextAttempt);
             grant.Complete(db,receipt);
             check(grant.Accepted==1&&grant.SplitApproval(row)==null,"连续流程只接受一次新稿，原稿的一次许可随即失效");
         }

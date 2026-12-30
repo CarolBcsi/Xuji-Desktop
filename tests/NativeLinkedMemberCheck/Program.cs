@@ -210,6 +210,123 @@ async Task Run(bool lose){
     await Reconcile();
     Test(service.Adds==1&&service.Removes==1&&service.Orders==1,"已完成后不重写");
 }
+async Task ReturnedSplit(string mode){
+    RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(root,"分P-"+mode)).FullName;
+    using var db=new Store(RuntimePaths.Database);
+    db.UpsertLibraryShow("harbor",Show,Show,[],Collection.ToString());
+    db.SaveBangumiCalendar([new(101,Show,Show,3,2026)]);
+    db.BindBangumi("harbor",101);
+    foreach(var key in new[]{"tracking","download","upload"})db.SetPermission("harbor",key,true);
+    db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
+    var service=new Fixture{Split=true,HideNew=true};
+    using var creator=new NativeCreator(service,service);
+    await creator.RestoreRemembered(new OfflineProfile(),default);
+    var initial=await creator.Sync(null,default);
+    db.SetSeriesSplit(Uid,"harbor",101,Collection,initial,EpisodeSplit.DefaultSeries);
+    var policy=db.SeriesSplitSettings(Uid).Single();
+    db.StartDrill();
+    var grant=NativeAutoSlot.Arm(db,Uid,null,true,DateTimeOffset.UtcNow,true);
+    EpisodePart[] Files(long aid)=>PartIds(aid).Select((cid,i)=>new EpisodePart(i+1,$"第 {i+1} 部分",
+        Path.Combine(root,$"P{i+1:D3}.mp4"),(aid*10+i).ToString("X64"),120*i,120){UploadedCid=cid,EncodedSeconds=120}).ToArray();
+    void Save(NativePost post,EpisodePart[] list)=>typeof(Store).GetMethod("WritePartManifest",
+        System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+        .Invoke(db,[post,new[]{2},list,""]);
+    var original=Files(Old);
+    NativePost Claim(string sha)=>new(Uid,Collection,2,Name(Old),sha,0,"","传输中",DateTimeOffset.UtcNow);
+    var temp=Claim(original[0].Sha256);
+    db.ClaimPost(temp);
+    var accepted=db.AdvancePost(temp,"已受理",Old,Bv(Old));
+    db.AdvancePost(accepted,"已公开入集并核序");
+    Time(Old,80);
+    NativePost Post()=>db.NativePosts(Uid).Single();
+    NativeReview Row()=>db.NativeReviews(Uid).Single(r=>r.Aid==Post().Aid);
+    var old=Post();
+    Save(old,original);
+    var basis=new NativeSeriesRound(policy.Token,"harbor",101,1,Path.Combine(root,"原片.mp4"),new string('F',64),
+        policy.Recipe,0,old.Sha256,JsonSerializer.Serialize(PartIds(Old)));
+    Review(Row() with{SeriesRound=basis,Passed=true,Action=NativeReview.Public,Reason=Open});
+    db.ObserveReviews(Uid,initial);
+    var next=Files(New);
+    var prior=Row() with{Output=next[0].File,Digest=next[0].Sha256,
+        PartList=JsonSerializer.Serialize(next.Select(p=>p with{UploadedCid=0}))};
+    Review(prior);
+    var detail=await creator.ReadOwnArchiveAsync(old,default);
+    Test(prior.RestartPublishedSplit&&prior.NextAttempt==0&&db.NoteCorrectableSplit(old,prior,initial,detail),
+        "模拟分 P 曾通过再退回，已核本人和每段，开始无尾新稿 · "+mode+" · "+prior.Summary);
+    var second=Claim(prior.Digest);
+    var link=db.ReplacementOrigin(prior,db.Shows().Single(),101,grant);
+    db.ClaimPost(second,prior,grant);
+    Save(second,next);
+    db.AdvancePost(second,"已受理",New,Bv(New),prior,link);
+    service.HideNew=false;
+    void Drop(){
+        service.Members=service.Members.Where(a=>a!=Old).ToArray();
+        service.Deleted=mode!="仅移出";
+    }
+    if(mode is "已删" or "仅移出")Drop();
+    async Task Sync(){
+        var batch=await creator.Sync(null,default);
+        db.ObserveReviews(Uid,batch);
+    }
+    Task<string> Next()=>creator.Reconcile(RuntimePaths.Database,Post(),default,grant);
+    await Sync();
+    Test(Row() is {Action:NativeReview.Public,Passed:true,SeriesRound.Level:0}&&!NativeReplacementCleanup.IsCleanupOrigin(prior,link),
+        "新稿已公开，旧稿不得进入自动删除");
+    if(mode=="未删"){
+        var current=Row();
+        Review(current with{Replaces=null});
+        await Next();
+        Test(service.Writes==0,"没有明确新旧关系不改合集");
+        Review(current);
+        service.WrongOld=true;
+        await Next();
+        Test(service.Writes==0,"旧分 P 最后一段身份变化不能换入");
+        service.WrongOld=false;
+        service.WrongNew=true;
+        await Next();
+        Test(service.Writes==0,"新分 P 本人回执的末段变化不写入");
+        service.WrongNew=false;
+        service.WrongPage=true;
+        await Next();
+        Test(service.Writes==0,"新稿公开页只有头一段匹配不放行");
+        service.WrongPage=false;
+        service.WrongSectionCid=Old;
+        try{await Next();}catch(InvalidDataException e)when(e.Message.Contains("分段")){}
+        Test(service.Writes==0,"小节把旧稿指向另一段时不写入");
+        service.WrongSectionCid=0;
+    }
+    var reason=await Next();
+    Test(service.Adds==1&&service.Removes==0&&service.Members.Contains(New),
+        $"先核实并添加整条分 P 新稿，未移除旧稿 · {mode} · {reason}");
+    if(mode=="中途删")Drop();
+    Time(New,7);
+    await Sync();
+    if(mode is "未删" or "丢回执"){
+        if(mode=="未删"){
+            service.WrongSectionCid=New;
+            try{await Next();}catch(InvalidDataException e)when(e.Message.Contains("分段")){}
+            Test(service.Writes==1&&service.Members.Contains(Old),"已加入的新成员指向另一段时绝不移出旧成员");
+            service.WrongSectionCid=0;
+        }
+        if(mode=="丢回执")service.Lose=true;
+        try{await Next();}catch(HttpRequestException)when(service.Lose){}
+        Test(service.Removes==1&&service.Members.SequenceEqual([1,3,10,New]),"仅移出退回旧稿的合集成员 · "+mode);
+        if(service.Lose){
+            service.Lose=false;
+            service.Members=[1,Old,3,10,New];
+            await Sync();
+            await Next();
+            Test(service.Removes==1&&service.Writes==2,"移出响应丢失且目录滞后时不再请求");
+            service.Members=[1,3,10,New];
+        }
+        await Sync();
+    }
+    for(int i=0;i<3&&Post().Stage!="已公开入集并核序";i++){reason=await Next();await Sync();}
+    Test(Post().Stage=="已公开入集并核序"&&service.Members.SequenceEqual([1,New,3,10])&&service.Orders==1&&
+        service.Adds==1&&service.Removes==(mode is "未删" or "丢回执"?1:0),"新稿按集号到位，无额外移除 · "+mode+" · "+reason);
+    grant.Cancel();
+}
+foreach(var mode in new[]{"已删","仅移出","未删","中途删","丢回执"})await ReturnedSplit(mode);
 await Run(false);
 await Run(true);
 RuntimePaths.TestDirectory=Directory.CreateDirectory(Path.Combine(root,"人工保留")).FullName;

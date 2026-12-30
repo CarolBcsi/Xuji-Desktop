@@ -240,12 +240,20 @@ public sealed partial class NativeCreator {
         if(!names.Usable||!names.Exact(group.Title)||batch.Seasons.Count(s=>names.Exact(s.Title))!=1)
             return "合集标题或绑定已变化，暂停入集与排序。";
         NativeLinkedMember? linked=null;
-        if(db.NativeReviews(saved.Uid).Any(r=>r.Aid==saved.Aid&&r.Replaces?.Kind==NativeTrafficEdit.Linked)){
+        var review=db.NativeReviews(saved.Uid).SingleOrDefault(r=>r.Aid==saved.Aid);
+        if(review?.Replaces?.Kind==NativeTrafficEdit.Linked){
             if(focused!=null)return "关联替换需要等当前传输完成后再核验。";
             if(grant is not {Continuous:true})return "限流修订需本次全流程授权，未改变合集。";
             linked=NativeLinkedMember.Match(db,saved,batch,owner,names,this);
             if(linked==null)return "限流修订的原稿、公开状态、同集关系或保留选择待核，未改变合集。";
         }else if(OccupiedReceiptEpisode(batch,bound,saved) is {} conflict)return conflict;
+        else if(manifest!=null&&review is {SeriesRound:not null,Replaces.Kind:null}&&
+            batch.Videos.FirstOrDefault(v=>v.State==-2&&bound.Members.Contains(v.Aid)&&
+                ExistingOrder.Episode(v.Title)==saved.Episode) is {} priorMember){
+            if(focused!=null||grant is not {Continuous:true})return "分 P 新旧稿需完整流程核对，保留原成员。";
+            linked=db.ReturnedSplitMember(saved,review,batch,bound,priorMember,owner,names,this);
+            if(linked==null)return "分 P 旧稿仍在合集，等待核对本稿通过记录、退回原因和分段回执。";
+        }
         void Guard(){
             ct.ThrowIfCancellationRequested();
             if(ManualAddPending())throw new InvalidDataException(manualPending);

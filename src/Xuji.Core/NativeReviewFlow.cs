@@ -70,12 +70,19 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     internal bool PreviouslyPublic {get;init;}
     internal bool HadPublicReceipt=>Passed||PreviouslyPublic;
+    // Local to this AID and its accepted CID list. Never inherit this field
+    // when recording the next acceptance (PreviouslyPublic spans the chain).
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool SplitPublished {get;init;}
+    internal bool RestartPublishedSplit=>SplitPublished&&PreviouslyPublic&&ManualSource==null&&
+        !ReviewedRestart&&SeriesRound!=null&&Split!=null&&Action==ReplacedAction&&Attempt==-1&&RestartAid==Aid;
+    internal NativeSeriesRound? ProposedRound=>RestartPublishedSplit?SeriesRound!.WithoutEndings():SeriesRound;
     // A returned longest version can start a short repair without the
     // current version ever having passed. Only acceptance consumes a turn.
     internal bool StartsBaseRound=>Action==Repair&&HadPublicReceipt;
     internal int NextAttempt=>(ManualSource!=null||ReviewedRestart)&&Split!=null&&Attempt==-1&&Action==ReplacedAction?
         NativeSeriesRound.Start(Split):SeriesRound is {} series&&Attempt==-1&&Action==ReplacedAction?
-        series.NextLevel(HadPublicReceipt):Passed||StartsBaseRound?0:Attempt+1;
+        (RestartPublishedSplit?0:series.NextLevel(HadPublicReceipt)):Passed||StartsBaseRound?0:Attempt+1;
     public const string Repair="公开后补档",First="第一次加长",Second="第二次加长",Final="最长版最后一次投稿",Stop="本集停投",Public="已通过";
     public const string SexualHold="涉色情单集停投",ReplacedAction="已恢复待出片";
     internal const string ConfirmedRemoval="用户确认退回后已移除";
@@ -121,7 +128,7 @@ public sealed record NativeReview(long Uid,long Collection,int Episode,long Aid,
         (RightsComplaint(Reason)?"权利投诉":Reason==OriginalCopyrightRestriction?"版权限制":"投稿受限")+" · 保留原稿":
         PendingEpisodeSplit?"待转分 P · 核对原片和编辑权限":
         SeriesRound!=null&&Action==ReplacedAction&&Split!=null?
-        $"分 P · {NativeSeriesRound.LevelName(NextAttempt)} · "+(PendingEdit!=null?"编辑待核":NewSplitSubmission?
+        (RestartPublishedSplit?"分 P 通过后退回 · ":"分 P · ")+NativeSeriesRound.LevelName(NextAttempt)+" · "+(PendingEdit!=null?"编辑待核":NewSplitSubmission?
             Output.Length>0?"新稿待核":"新稿待出片":Output.Length>0?"成片待核":"待出片"):
         Restricted&&Replaces?.Kind==NativeTrafficEdit.Linked?"修订后仍限流 · 停止追加":
         Edit?.Label??((Restricted?"公开限流 · ":"")+(Output.Length>0&&CanEdit?"成片待核 · ":"")+Action);
@@ -594,10 +601,13 @@ public sealed partial class Store {
         if(prior.WebOrigin!=null||!(prior.CanSubmitRevision||allowLinked)||prior.Uid!=next.Uid||prior.Collection!=next.Collection||prior.Episode!=next.Episode||
            old==null||old.Aid!=prior.Aid||old.Bvid!=prior.Bvid||old.Title!=prior.Title||next.Title!=prior.SubmittedTitle||next.Title.Length>80||
            prior.Digest!=next.Sha256||!records.Contains(prior)||
-           old.Sha256==next.Sha256&&!FromEarlierRun(old)&&
+           old.Sha256==next.Sha256&&!(prior.NewSplitSubmission&&prior.RestartPublishedSplit)&&!FromEarlierRun(old)&&
               !(linked?.ConfirmedRepair(prior,old,next)==true&&linked.SameScope(this,next.Uid,DateTimeOffset.UtcNow)))
             throw new InvalidDataException("修订回执或成片不符。");
         var history=PreviousForCleanup(old.Uid);
+        if(old.Sha256==next.Sha256&&prior.NewSplitSubmission&&
+            !RetainRepeatedSplit(prior,old,next,old,linked,records,history))
+            throw new InvalidDataException("同一份分 P 成片缺少本稿公开后退回和完整分段依据。");
         foreach(var archived in history.Where(p=>p.Sha256==next.Sha256)){
             if(!FromEarlierRun(archived)&&!SamePublicRoundOutput(prior,old,next,archived,linked,records,history)&&
                !RetainRepeatedSplit(prior,old,next,archived,linked,records,history))
@@ -669,6 +679,7 @@ public sealed partial class Store {
             directory.Seasons.Sum(g=>g.Members.Count(a=>a==target.Aid))<=1&&
             directory.Seasons.All(g=>g.Id==season||!g.Members.Contains(target.Aid));
         var omit=exact?target!.Aid:0;
+        var earlierMember=exact?PendingSplitMember(target!,directory):0;
         // Old releases could submit the second extension twice. That earlier
         // AID cannot be posted again, but is still duplicate evidence after
         // the operator explicitly restarts its *fourth* rejected successor.
@@ -724,7 +735,7 @@ public sealed partial class Store {
         }
         var manual=exact?HistoricalPredecessors(uid,directory,review:target):[];
         var videos=directory.Videos.Where(v=>{
-            if(manual.Contains(v.Aid))return false;
+            if(manual.Contains(v.Aid)||v.Aid==earlierMember)return false;
             if(omit>0&&v.Aid==omit&&v.State is -2 or -4)return false;
             if(v.State==-2&&legacy.TryGetValue(v.Aid,out var earlier)&&earlier.Bvid==v.Bvid&&
                 earlier.Title==v.Title&&earlier.Reason==v.Reason)return false;
@@ -736,7 +747,9 @@ public sealed partial class Store {
                     NativeReview.NormalReturn(v.Reason,r.HadPublicReceipt)));
         }).ToArray();
         var groups=omit==0?directory.Seasons:directory.Seasons.Select(g=>
-            g.Id==season&&g.Members.Contains(omit)?g with{Members=g.Members.Where(a=>a!=omit).ToArray(),Count=g.Count-1}:g).ToArray();
+            g.Id==season&&g.Members.Any(a=>a==omit||a==earlierMember)?g with{
+                Members=g.Members.Where(a=>a!=omit&&a!=earlierMember).ToArray(),
+                Count=g.Count-g.Members.Count(a=>a==omit||a==earlierMember)}:g).ToArray();
         return directory with{Videos=videos,Seasons=groups};
     }
 }

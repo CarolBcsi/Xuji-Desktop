@@ -18,6 +18,33 @@ internal sealed record UploadSeriesAudit(int? Total,int Count,int Skipped,string
             return scope+" · "+result+omit;
         }
     }
+    // Counts only. The overview is also exported by the desktop monitor.
+    // Keep private review text and episode identities in the local detail.
+    internal string WaitBreakdown {
+        get{
+            if(Hold!=""||Pending.Count==0)return Summary;
+            int rights=0,stopped=0,limited=0,review=0,preparing=0,other=0;
+            foreach(var label in Pending.Values){
+                switch(label){
+                    case "权利限制" or "版权限制" or "原稿已删，版权待处理":rights++;break;
+                    case "单集停投" or "涉色情待处理":stopped++;break;
+                    case "公开限流待处理":limited++;break;
+                    case "审核中" or "转码中" or "处理中" or "修改审核中":review++;break;
+                    case "缺原片待下载" or "补档待下载" or "待出片" or "修订待出片":preparing++;break;
+                    default:other++;break;
+                }
+            }
+            var groups=new List<string>(6);
+            void Counted(string name,int count){if(count>0)groups.Add($"{name} {count}");}
+            Counted("权利限制",rights);
+            Counted("单集停投",stopped);
+            Counted("公开限流",limited);
+            Counted("平台处理中",review);
+            Counted("待备片",preparing);
+            Counted("其他待办",other);
+            return string.Join(" · ",groups);
+        }
+    }
     internal string Detail {
         get{
             var text=new StringBuilder(Summary);
@@ -49,7 +76,8 @@ internal sealed record UploadSeriesAudit(int? Total,int Count,int Skipped,string
         "涉色情待处理"=>"本集停投。到「打码审阅」检查整集，核对处理后的素材再决定是否恢复。",
         "版权限制" or "权利限制"=>"到「回执与核序」核对版权要求，未解决前不重投。",
         "原稿已删，版权待处理"=>"已保留删除前的审核原因。到「回执与核序」核对版权要求，未解决前不重投。",
-        "分 P 原稿已删，准备新稿"=>"保留原分 P 的已受理档位。核对新稿及视频编号后，按下一档另投。",
+        "分 P 原稿已删，准备新稿"=>"先核实退回原因和全部分段。本稿通过后再退回，用无片尾版另投。首审退回按下一档另投。",
+        "公开限流待处理"=>"稿件仍然公开。到「审核与修订」查看限流说明，等待回查，不按退回重投。",
         "原稿已删，编辑待核"=>"已发出的编辑仍需回查。保留目标视频编号和档位，避免重复投稿。",
         "平台限制" or "原稿不可编辑" or "原稿暂缓" or "已锁定"=>"到「回执与核序」核对原稿权限，不凭锁定另投。",
         "审核中" or "修改审核中" or "转码中" or "处理中"=>"等待平台结果，到「回执与核序」查看进度。",

@@ -13,6 +13,24 @@ sealed class Fixture:HttpMessageHandler {
     public static long[] All=>[1,Old,New,3,10];
     public bool Lose,ChangeDetail,ChangeOriginalReason,TwoPages,AddedCopy,RenamedCopy;
     public bool HideNew,NewFirst,OpenOriginal;
+    public bool Split,Deleted,WrongPage,WrongOld,WrongNew;
+    public long WrongSectionCid;
+    public bool RemovedByUser=>Deleted||Split&&!Members.Contains(Old)&&Removes==0;
+    public const string Correctable="请修改后重新投稿";
+    public static long[] PartIds(long aid)=>[Cid(aid),Cid(aid)+1000];
+    object SplitArchive(long aid)=>new{aid,bvid=Bv(aid),title=Name(aid),mid=Uid,
+        state=aid==Old?-2:0,state_desc=aid==Old?"退回仅自见":Open,reject_reason=aid==Old?Correctable:"",
+        ptime=DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeSeconds(),tid=27,videos=2,copyright=1};
+    object ActiveArchive(long aid)=>Split&&aid is Old or New?SplitArchive(aid):Archive(aid);
+    object SplitDetail(long aid){
+        Require(aid!=Old||!Deleted);
+        var cids=PartIds(aid);
+        if(aid==Old?WrongOld:WrongNew)cids[1]++;
+        return new{archive=SplitArchive(aid),videos=cids.Select((cid,i)=>new{cid,page=i+1,mid=Uid,aid})};
+    }
+    object SplitView()=>new{aid=New,bvid=Bv(New),title=Name(New),owner=new{mid=Uid},state=0,
+        cid=Cid(New),videos=2,season_id=Members.Contains(New)?Collection:0,
+        pages=PartIds(New).Select((cid,i)=>new{cid=i==1&&WrongPage?cid+1:cid,page=i+1,part=$"第 {i+1} 部分",duration=120})};
     public readonly List<int> ArchivePages=[];
     public readonly List<long> ArchiveDetails=[];
     public int SeasonLists;
@@ -35,23 +53,25 @@ sealed class Fixture:HttpMessageHandler {
         int page=int.Parse(uri.Query.TrimStart('?').Split('&').Single(s=>s.StartsWith("pn="))[3..]);
         ArchivePages.Add(page);
         long[] rows=TwoPages?[..Enumerable.Range(1001,52).Select(i=>(long)i),..All]:All;
+        if(Deleted)rows=rows.Where(a=>a!=Old).ToArray();
         if(HideNew||NewFirst)rows=rows.Where(a=>a!=New).ToArray();
         if(NewFirst)rows=[New,..rows];
         if(AddedCopy)rows=[333,..rows];
         object Read(long aid)=>aid==333||RenamedCopy&&aid==1051
-            ?new{aid,bvid=Bv(aid),title=Name(New),state=0,state_desc=Open,mid=Uid}:Archive(aid);
+            ?new{aid,bvid=Bv(aid),title=Name(New),state=0,state_desc=Open,mid=Uid}:ActiveArchive(aid);
         return new{page=new{count=rows.Length},arc_audits=rows.Skip((page-1)*50).Take(50).Select(a=>new{Archive=Read(a)})};
     }
     object ReadDetail(Uri uri){
         var aid=uri.Query=="?bvid="+Bv(Old)?Old:uri.Query=="?bvid="+Bv(New)?New:throw new Exception("查询了无关稿件");
         ArchiveDetails.Add(aid);
-        return Detail(aid);
+        return Split?SplitDetail(aid):Detail(aid);
     }
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
         var uri=request.RequestUri!;
         var section=SectionData(Members);
-        var episodes=Episodes(Members);
+        var episodes=Split?Members.Select(aid=>(object)new{id=Id(aid),aid,sectionId=Section,
+            title=Name(aid),state=0,cid=aid==WrongSectionCid?Cid(aid)+1000:Cid(aid),archive=ActiveArchive(aid)}).ToArray():Episodes(Members);
         if(uri.AbsolutePath=="/x2/creative/web/season/section"&&MutateSectionAt>0&&--MutateSectionAt==0){
             int index=Array.IndexOf(Members,3L);
             episodes[index]=new{id=9003,aid=3,sectionId=Section,title=Name(3),state=0,archive=Archive(3)};
@@ -68,7 +88,7 @@ sealed class Fixture:HttpMessageHandler {
                 "/x2/creative/web/season"=>new{season=new{id=Collection,title=Show,state=0,mid=Uid,epCount=Members.Length},
                     sections=new{sections=new[]{new{section,episodes}}}},
                 "/x2/creative/web/season/section"=>new{section,episodes=new{episodes}},
-                "/x/web-interface/view"=>new{aid=New,bvid=Bv(New),title=Name(New),owner=new{mid=Uid},cid=Cid(New),pages=new[]{new{cid=Cid(New)}}},
+                "/x/web-interface/view"=>Split?SplitView():new{aid=New,bvid=Bv(New),title=Name(New),owner=new{mid=Uid},cid=Cid(New),pages=new[]{new{cid=Cid(New)}}},
                 "/x/vupre/web/archive/view"=>ReadDetail(uri),
                 _=>throw new Exception("意外的读取接口")
             };
@@ -81,7 +101,7 @@ sealed class Fixture:HttpMessageHandler {
                     var add=body.GetProperty("episodes").EnumerateArray().Single();
                     Require(body.GetProperty("sectionId").GetInt64()==Section&&add.GetProperty("aid").GetInt64()==New&&
                         add.GetProperty("cid").GetInt64()==Cid(New)&&add.GetProperty("title").GetString()==Name(New)&&
-                        Members.Contains(Old)&&!Members.Contains(New)&&++Adds==1&&Removes==0);
+                        (RemovedByUser||Members.Contains(Old))&&!Members.Contains(New)&&++Adds==1&&Removes==0);
                     Members=[..Members,New];
                     break;
                 }
@@ -97,7 +117,7 @@ sealed class Fixture:HttpMessageHandler {
                     long[] desired=[1,New,3,10];
                     Require(sorts.Select(s=>s.GetProperty("id").GetInt64()).SequenceEqual(desired.Select(Id))&&
                         sorts.Select(s=>s.GetProperty("sort").GetInt32()).SequenceEqual([1,2,3,4])&&
-                        Members.ToHashSet().SetEquals(desired)&&++Orders==1&&Removes==1);
+                        Members.ToHashSet().SetEquals(desired)&&++Orders==1&&Removes==(RemovedByUser?0:1));
                     Members=desired;
                     break;
                 }

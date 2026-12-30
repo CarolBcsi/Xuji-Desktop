@@ -95,8 +95,9 @@ static partial class Program {
                     CapturePosting(menu,"menu-"+selected);
                 }
                 var choices=menu.Items.OfType<MenuItem>().Where(m=>m.IsCheckable).ToArray();
-                Check(choices.Single(m=>m.Name=="PostingSplit").ToolTip?.ToString()?.Contains("短片尾、加长、最长")==true,
-                    "分 P 菜单解释整部修订档次");
+                var hint=choices.Single(m=>m.Name=="PostingSplit").ToolTip?.ToString()??"";
+                Check(hint.Contains("短片尾、加长、最长")&&hint.Contains("通过后再退回")&&hint.Contains("不加片尾"),
+                    "分 P 菜单说明首审逐档与通过后无片尾新稿");
                 Check(menu.IsOpen&&choices.Length==3&&choices.Single(m=>m.IsChecked).Name=="Posting"+selected,
                     "投稿方式只勾选 "+selected);
                 var choice=choices.Single(m=>m.Name=="Posting"+action);

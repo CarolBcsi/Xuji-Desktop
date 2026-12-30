@@ -105,17 +105,17 @@ Check(db.NativePosts(uid).Single()==post&&db.NativeReviews(uid).Single()==approv
     db.PriorSeriesParts(post,approved)?.SequenceEqual(parts)==true,"保留原始回执和 CID 顺序，回读不依赖已清的文件");
 db.ObserveReviews(uid,State(-2,"退回仅自见 · 稿件中发现问题。"));
 var returned=db.NativeReviews(uid).Single();
-Check(returned.SeriesRound==round&&returned.CanSubmitRevision&&returned.NextAttempt==1&&
-    returned.Input?.File==raw&&db.PriorSeriesParts(post,returned)?.SequenceEqual(parts)==true,"通过后再退回沿原 AID 和原片走下一档");
+Check(returned.SeriesRound==round&&returned.NewSplitSubmission&&returned.NextAttempt==0&&returned.Split?.NoTail==true&&
+    returned.Input?.File==raw&&db.PriorSeriesParts(post,returned)?.SequenceEqual(parts)==true,"已通过的分 P 再退回保留旧稿回执，另投不加长基础版");
 string edited=Path.Combine(managed,$"22-分P-{Guid.NewGuid():N}");
 var next=parts.Select(p=>{
     string path=Write(Path.Combine(edited,$"P{p.Number:D3}.mp4"),p.Number+25);
-    return p with{File=path,Sha256=MediaEngine.Hash(path),EncodedSeconds=75,UploadedCid=0};
+    return p with{File=path,Sha256=MediaEngine.Hash(path),EncodedSeconds=60,UploadedCid=0};
 }).ToArray();
 next=await db.PublishParts(loc,edited,next,raw,round.SourceHash,returned.Split!,()=>{},default);
 Check(next.All(p=>File.Exists(p.File)&&Path.GetDirectoryName(Path.GetDirectoryName(p.File))==loc.Root)&&
     !Directory.Exists(edited),"新组从工作区移至正式成片后才交接");
-db.SavePartRevision(returned,new(next[0].File,next[0].Sha256,new(75,1920,1080,true,"yuv420p")){
+db.SavePartRevision(returned,new(next[0].File,next[0].Sha256,new(60,1920,1080,true,"yuv420p")){
     Source=raw,SourceWidth=1920,SourceHeight=1080},round.SourceHash,next);
 var ready=db.NativeReviews(uid).Single();
 long[] ids=[810001,810002];

@@ -59,6 +59,17 @@ public sealed partial class AutoQueuePanel {
     internal string WholePriorityWait => Scope?.PriorityTurn is {Active:true} turn&&
         turn.First>=0&&turn.First<turn.Order.Targets.Count&&turn.Order.Targets[turn.First] is {WholeSeries:true} target?
         PriorityName(target)+" · "+PriorityWaitReason(null,null,turn):"";
+    internal string WaitingSeriesLabel {
+        get{
+            if(Current!=null||claimedItem!=null||RankingFailed||ranking!=null||directory==null||
+               Scope?.PriorityTurn is not {Active:true} turn||turn.First<0||turn.First>=turn.Order.Targets.Count||
+               turn.Order.Targets[turn.First] is not {WholeSeries:true} target||
+               turn.Order.Report(target.Collection) is not {Waiting:true} report)return "";
+            if(PriorityRecheckAt!=null||PriorityLocalRetryAt!=null)
+                return PriorityWaitReason(PriorityRecheckAt,PriorityLocalRetryAt,turn);
+            return $"整部优先 · {PriorityName(target)} · {report.WaitBreakdown}";
+        }
+    }
     internal string PrioritySummary=>!uploadOrder.Any?"":PriorityLabel(uploadOrder.Targets[0])+
         (uploadOrder.Targets.Count>1?$" 等 {uploadOrder.Targets.Count} 项":"");
     internal bool IsPriorityUpload(string collection,int episode)=>uploadOrder.Contains(collection,episode);

@@ -46,6 +46,13 @@ internal static partial class DeletedReceiptChecks {
         var original=db.NativeReviews(Uid).Single();
         var round=new NativeSeriesRound(token,show,100,1,source,new string('A',64),EpisodeSplit.DefaultSeries,
             0,old.Sha256,"[401,402,403]");
+        var customized=round with{Level=1,Base=new EpisodeSplit(2,AutoTailKind.Quick){
+            Seconds=8,JitterSeconds=3,TailFile=source,PartTails=[new(2,AutoTailKind.Quick,true)]}};
+        var plain=customized.WithoutEndings();
+        check(plain.Base==customized.Base&&plain.Recipe(0) is {NoTail:true,PartTails:null,TailFile:null,
+            Minutes:2,Seconds:8,JitterSeconds:3}&&plain.Recipe(1) is {NoTail:false,PartTails:null,TailFile:null}&&
+            JsonSerializer.Deserialize<NativeSeriesRound>(JsonSerializer.Serialize(plain))==plain,
+            "本稿已通过再退回只重置片尾，保留分段长度、浮动和原自定义方案，重启后仍可还原");
         typeof(Store).GetMethod("WritePartManifest",BindingFlags.Instance|BindingFlags.NonPublic)!
             .Invoke(db,[old,new[]{ep},oldParts,round.SourceHash]);
         var listed=new DirectoryVideo(ep,Code(ep),Title(ep),-2,generic);
@@ -205,21 +212,29 @@ internal static partial class DeletedReceiptChecks {
             !Related(published,verified,row with{SeriesRound=round with{Cids="[401,403,402]"}},listed)&&
             !Related(published,verified,row,listed with{State=0})&&!Related(published,verified,row,listed with{Reason="不同"}),
             "仅受理、断链、换 BV、错 P、公开旧稿、审核原因变化均继续核对");
-        // Simulate one genuine public observation, a later return and the
-        // deterministic 2 -> 3 -> 0 -> 1 rotation. Only files are fixtures.
+        // Public at level 1, then public at level 0. Both return to the
+        // original cut without endings. Later AIDs have history only.
         var currentPost=accepted;
         var publicDirectory=empty with{Captured=DateTimeOffset.UtcNow,Videos=[..empty.Videos,member.Video]};
         db.ObserveReviews(Uid,publicDirectory);
         check(db.NativeReviews(Uid).Single(r=>r.Aid==currentPost.Aid).Passed,"已有单次本人公开回执");
         int sequence=0;
-        foreach(int level in new[]{2,3,0,1}){
+        foreach(int level in new[]{0,0,1,2,3,0,1}){
             ++sequence;
+            if(sequence==2){
+                var liveVideo=member.Video with{Aid=currentPost.Aid,Bvid=currentPost.Bvid,Title=currentPost.Title};
+                db.ObserveReviews(Uid,empty with{Captured=DateTimeOffset.UtcNow,Videos=[..empty.Videos,liveVideo]});
+                check(db.NativeReviews(Uid).Single(r=>r.Aid==currentPost.Aid).Passed,"无尾版也有独立公开回执");
+            }
             var actual=listed with{Aid=currentPost.Aid,Bvid=currentPost.Bvid,Title=currentPost.Title};
             var returned=empty with{Captured=DateTimeOffset.UtcNow,Videos=[..empty.Videos,actual]};
             db.ObserveReviews(Uid,returned);
             var ready=db.NativeReviews(Uid).Single(r=>r.Aid==currentPost.Aid);
             check(ready.NewSplitSubmission&&ready.NextAttempt==level&&ready.HadPublicReceipt,
-                $"第 {sequence} 轮只采用上一份受理的分 P 版本，下一档 {level}");
+                $"第 {sequence} 轮以本稿审核为准，下一档 {level}，实际 {ready.NextAttempt}，{ready.Summary}");
+            check(ready.Split!.NoTail==(level==0)&&db.AuthorizedSeriesRevision(ready),"审核与所选配方及当前授权相符");
+            db.ObserveReviews(Uid,returned with{Captured=DateTimeOffset.UtcNow});
+            check(ready==db.NativeReviews(Uid).Single(r=>r.Aid==currentPost.Aid),"重复读取同一条已退回分 P 不跨档");
             var clips=Parts(100*(level+1));
             var planned=ready with{Digest=clips[0].Sha256,PartList=JsonSerializer.Serialize(clips),Output=clips[0].File};
             Sql("UPDATE native_reviews SET record=$1 WHERE aid=$0",planned.Aid,JsonSerializer.Serialize(planned));
@@ -229,6 +244,53 @@ internal static partial class DeletedReceiptChecks {
                 "退回仅自见","请修改后重新投稿",3,360,null,27,1,true,true){
                     PartCids=ready.SeriesRound!.Cids,OwnerConfirmed=true,Auditing=false};
             check(db.NoteCorrectableSplit(currentPost,planned,returned,observed),"本人详情明确允许修改");
+            if(sequence==1){
+                // The user may remove the returned AID before the new upload starts.
+                var gone=empty with{Captured=DateTimeOffset.UtcNow};
+                string fork=Path.Combine(root,"removed-after-approval.db");
+                using(var live=new SqliteConnection("Data Source="+path))
+                using(var copy=new SqliteConnection("Data Source="+fork)){
+                    live.Open();
+                    copy.Open();
+                    live.BackupDatabase(copy);
+                }
+                var savedAnswer=probe.Answer;
+                Set("Directory",gone);
+                try{
+                    using var removed=new Store(fork);
+                    var owner=NativeAutoSlot.Arm(removed,Uid,category,true,DateTimeOffset.UtcNow,true);
+                    probe.Answer=_=>new{code=0,data=new{archive=new{mid=Uid,aid=currentPost.Aid,
+                        bvid=currentPost.Bvid,title=currentPost.Title,state=-100,state_desc="已删除"}}};
+                    Set("Directory",returned);
+                    check(await client.ReadSplitReturnAsync(removed,currentPost,planned,returned,()=>true,default)==null&&
+                        removed.HasCorrectableSplitProof(currentPost,planned),
+                        "目录仍显示退回但本人已删，暂停领取且不丢上次明确可修回执");
+                    check(!await client.ReviewBeforePreparationAsync(removed,planned,returned,()=>true,new OwnerReadPace(),default)&&
+                        removed.HasCorrectableSplitProof(currentPost,planned),
+                        "出片前读到本人已删，不抢跑也不抹去同稿决定");
+                    removed.RevokeChangedDecision(currentPost,planned,observed with{State=-100,Status="已删除",
+                        Explanation="版权限制，需取得授权"});
+                    check(!removed.HasCorrectableSplitProof(currentPost,planned)&&
+                        removed.NoteCorrectableSplit(currentPost,planned,returned,observed),
+                        "删稿信号附权利限制时撤销可修结论，恢复须重新取得本人确认");
+                    Set("Directory",gone);
+                    removed.ObserveReviews(Uid,gone);
+                    var result=await removed.RecoverDeletedReceiptsAsync(client,Uid,gone,owner,default);
+                    var back=await client.ReadSplitReturnAsync(removed,currentPost,planned,gone,()=>true,default);
+                    check(result is {Read:1,Released:0}&&back is {Deleted:true}&&planned.RestartPublishedSplit&&
+                        planned.Split is {NoTail:true}&&removed.NativeReviews(Uid).Contains(planned)&&
+                        removed.NativePosts(Uid).Single()==currentPost,
+                        $"曾公开再退回、本人删除后仍接续无片尾新稿，不编辑、不改档 · {result}");
+                    probe.Answer=_=>new{code=0,data=new{archive=new{mid=Uid,aid=currentPost.Aid,
+                        bvid=Code(2345),title=currentPost.Title,state=-100,state_desc="已删除"}}};
+                    check(await client.ReadSplitReturnAsync(removed,currentPost,planned,gone,()=>true,default)==null,
+                        "再投前删除详情与原 BVID 不符仍须等待");
+                    owner.Cancel();
+                }finally{
+                    probe.Answer=savedAnswer;
+                    Set("Directory",missing);
+                }
+            }
             release.AllowSplitSubmission(chosen,new(currentPost,observed));
             release.Take(db,Uid,chosen,category,DateTimeOffset.UtcNow);
             var link=db.ReplacementOrigin(planned,db.Shows().Single(s=>s.Id==show),100,release);
@@ -247,6 +309,16 @@ internal static partial class DeletedReceiptChecks {
                 }finally{ChangeLink(linkRow);}
             }
             db.ClaimPost(claim,planned,release,chosen,lease);
+            if(sequence==2){
+                check(claim.Sha256==currentPost.Sha256&&db.PriorSeriesParts(currentPost,planned)?.First().UploadedCid==901,
+                    "基础版相同文件重新领取，先固定本稿全部视频编号");
+                try{
+                    db.RecordPartCids(claim,clips,[13001,902,13003]);
+                    throw new Exception("同一组分 P 重复使用旧编号");
+                }catch(InvalidDataException){
+                    check(db.NativePosts(Uid).Single()==claim,"复用基础版时同样禁止旧稿中的任一分段编号");
+                }
+            }
             if(level==0){
                 try{
                     db.RecordPartCids(claim,clips,[5001,401,5003]);

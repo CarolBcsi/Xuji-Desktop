@@ -4,7 +4,7 @@ using Xuji.Core;
 
 internal static class SeriesRoundChecks {
     internal static async Task Run(Store db,string quick,string raw,string output,string ff,
-        Func<string,int,bool,Task> clip,Action<bool,string> check,CancellationToken ct,bool newSplit=false){
+        Func<string,int,bool,Task> clip,Action<bool,string> check,CancellationToken ct,bool newSplit=false,bool publishedSplit=false){
         const long uid=927;
         void Branch(string name,Action<Store,SqliteConnection> run){
             var path=Path.Combine(RuntimePaths.TestDirectory??throw new InvalidOperationException("仅限隔离测试"),name+".db");
@@ -76,6 +76,25 @@ internal static class SeriesRoundChecks {
             new(original.Aid,original.Bvid,Post().Title,state,label)]};
         check(Latest() is {Attempt:0,SeriesRound:{Level:0} round}&&round.Base==recipe&&round.SourceHash==MediaEngine.Hash(raw)&&
             db.PriorSeriesParts(Post(),Latest())?.Length==2,"受理后保存原片、实际分段、两个 CID 和起始档");
+        if(publishedSplit){
+            db.ObserveReviews(uid,State(0,"开放浏览"));
+            var returned=State(-2,reason);
+            db.ObserveReviews(uid,returned);
+            var repeat=Latest();
+            check(repeat.RestartPublishedSplit&&repeat.NextAttempt==0&&repeat.Split==recipe&&db.AuthorizedSeriesRevision(repeat),
+                "本次公开后再退回，自动回到原片无尾分 P");
+            var result=await NativeReviewMedia.RenderAsync(RuntimePaths.Database,repeat,returned,repeat.Tail,null,ct,Current)
+                ??throw new Exception("通过后退回未出片 "+repeat.Summary);
+            var prepared=Latest();
+            db.ObserveReviews(uid,returned with{Captured=DateTimeOffset.UtcNow});
+            check(Latest()==prepared&&prepared.Digest==result.Sha256&&
+                Store.ReviewParts(prepared) is {Length:2} made&&made.Select(p=>p.Start).SequenceEqual(initial.Select(p=>p.Start))&&
+                made.All(p=>p.UploadedCid==0&&Math.Abs(p.Duration-p.EncodedSeconds)<0.15),
+                "两段均不加片尾，保留边界，重复读审核不清除出片");
+            var chosen=db.ManagedRevision(uid,permit,returned)??throw new Exception("未进入排片 "+prepared.Summary);
+            await SplitSubmissionChecks.Run(db,Post(),chosen,check,ct);
+            return;
+        }
         db.ObserveReviews(uid,State(-1,"审核中"));
         check(!Latest().CanEdit,"审核中不加档");
         db.ObserveReviews(uid,State(-2,"退回仅自见 · 正在复审中"));
@@ -116,7 +135,10 @@ internal static class SeriesRoundChecks {
                 Change(fixture,"UPDATE native_reviews SET record=$record WHERE aid=22",publicReady);
                 copy.ObserveReviews(uid,directory);
                 copy.ObserveReviews(uid,directory);
-                check(copy.NativeReviews(uid).Single()==publicReady,"已入集公开后退回，重复目录不清空已出片修订与原片绑定");
+                var recovered=copy.NativeReviews(uid).Single();
+                check(recovered is {RestartPublishedSplit:true,NextAttempt:0,Split.NoTail:true,Output:"",PartList:null}&&
+                    recovered.Input?.File==raw&&recovered.Input.Digest==publicReady.Input?.Digest,
+                    "旧版已入集后误备的加长稿撤出本次排片，保留已通过原片绑定并重做基础版");
                 var open=State(0,"开放浏览");
                 copy.ObserveReviews(uid,open);
                 check(copy.NativeReviews(uid).Single() is {Passed:true,Action:NativeReview.Public,Output:"",Input:null},

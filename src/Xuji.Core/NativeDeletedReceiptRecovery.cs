@@ -116,7 +116,7 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
         RemovalCode.Copyright=>"含版权或授权说明，保留原保护",
         RemovalCode.CopyrightReturn=>"明确版权退回。请核对版权方授权或更换题材，不自动重投。",
         RemovalCode.PendingChange=>"原稿缺失，保留已发出的操作、视频编号和档位，等待回查，不重复提交",
-        RemovalCode.RemovedSplitReturn=>"原分 P 已删除，核对同集和原轮次后按下一档另投新稿",
+        RemovalCode.RemovedSplitReturn=>"原分 P 已删除，核对同集和原轮次后另投新稿。本稿通过后再退回不加长，首审退回按下一档处理",
         RemovalCode.RetainedParts=>"原分 P 回执仍保留，待核对退回原因",
         RemovalCode.Appeal=>"存在投诉或申诉，保留保护",
         RemovalCode.Sexual=>"色情或露点等内容限制，保留保护",
@@ -191,6 +191,11 @@ public sealed partial class NativeCreator {
     static bool Author(string value)=>value is "用户删除" or "用户已删除" or "用户主动删除" or "作者已删除" or
         "作者删除" or "作者主动删除" or "UP主删除" or "UP主已删除" or "UP主主动删除" or "稿件已被作者删除" or
         "稿件已被UP主删除" or "稿件已被用户删除" or "由作者删除" or "由用户删除";
+    internal static bool RemovalLabel(string value){
+        var label=value.Trim().TrimEnd('。','!','！');
+        return label is "" or "已删除" or "稿件已删除" or "稿件已被删除" or
+            "视频已删除" or "视频已被删除" or "已删除稿件" or "已删除视频"||Author(label);
+    }
     // Fixed local labels only. Never derive a diagnostic from a response
     // substring, a property name supplied by the server, or a URL.
     static readonly string[] NoticeBlockers=[
@@ -396,10 +401,8 @@ public sealed partial class NativeCreator {
            AmbiguousField(data,"archive")||AmbiguousField(data,"videos")||
            new[]{"aid","mid","bvid","state","title","season_id","reject_reason","reason","is_auditing","is_review","audit","state_desc"}
                .Any(key=>AmbiguousField(archive,key))))return Unknown(RemovalCode.DeletionConflict,RemovalStatus.Conflicting);
-        static bool Deleted(string value)=>value is "" or "已删除" or "稿件已删除" or "稿件已被删除" or
-            "视频已删除" or "视频已被删除" or "已删除稿件" or "已删除视频"||Author(value);
-        if(!Deleted(Clean(row.Status))||!Deleted(Clean(row.Explanation))||
-           notes.Any(note=>Clean(note) is not ("0" or "ok" or "OK" or "success" or "成功")&&!Deleted(Clean(note))))
+        if(!RemovalLabel(row.Status)||!RemovalLabel(row.Explanation)||
+           notes.Any(note=>Clean(note) is not ("0" or "ok" or "OK" or "success" or "成功")&&!RemovalLabel(note)))
             return Unknown(RemovalCode.DeletionConflict,RemovalStatus.Conflicting);
         return Author(Clean(row.Status))||Author(Clean(row.Explanation))?
             Result(RemovedArchiveResult.Deleted,RemovalCode.OwnerDeleted,RemovalStatus.OwnerDeleted):

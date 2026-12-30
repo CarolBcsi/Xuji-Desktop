@@ -4,10 +4,11 @@ namespace Xuji.Core;
 
 // A pair must be established by the accepted replacement receipt, never by title alone.
 internal sealed record NativeLinkedMember(NativePost Previous,NativePost Current,NativeReview Prior,NativeReview Review){
+    internal bool ReturnedSplit {get;init;}
     static bool Same(NativePost post,NativeReview review)=>post.Uid==review.Uid&&post.Aid==review.Aid&&
         post.Bvid==review.Bvid&&post.Collection==review.Collection&&post.Episode==review.Episode&&post.Title==review.Title;
     internal HashSet<long> Retained(DirectorySeason season,IReadOnlyDictionary<long,DirectoryVideo> videos)=>
-        season.Members.Where(a=>a!=Previous.Aid&&a!=Current.Aid&&videos[a].State is -4 or -2).ToHashSet();
+        season.Members.Where(a=>(ReturnedSplit||a!=Previous.Aid)&&a!=Current.Aid&&videos[a].State is -4 or -2).ToHashSet();
 
     internal bool Authorized(Store db,ShowRow owner,CreatorDirectory batch){
         var link=Review.Replaces!;
@@ -18,6 +19,9 @@ internal sealed record NativeLinkedMember(NativePost Previous,NativePost Current
            db.BangumiEntries().SingleOrDefault(x=>x.Id==link.Subject) is not {} entry||
            db.WatchSeasonForReturn(owner,entry)!=link.Season||db.IsReviewBlocked(owner.Id,link.Season,Current.Episode)||
            !db.ReceptionRule(owner.Id,link.Season).Includes(Current.Episode))return false;
+        if(ReturnedSplit&&(batch.Seasons.SingleOrDefault(s=>s.Id==Current.Collection) is not {} season||
+            batch.Videos.SingleOrDefault(v=>v.Aid==Previous.Aid) is not {} member||
+            db.SplitMemberChain(Current,Review,batch,season,member)!=this))return false;
         var reviews=db.NativeReviews(Current.Uid);
         return reviews.Contains(Prior)&&reviews.Contains(Review)&&db.PreviousForCleanup(Current.Uid).Contains(Previous)&&
             db.NativePosts(Current.Uid).Any(p=>Same(p,Review)&&p.Sha256==Current.Sha256);
@@ -157,7 +161,26 @@ public sealed partial class NativeCreator {
             var detail=await Section(section,ct);
             RequireFree(Field(detail,"section"));
             guard();
-            return ExistingSection(detail,section,post.Uid,season,videos,expected,true,pair.Retained(season,videos));
+            var result=ExistingSection(detail,section,post.Uid,season,videos,expected,true,pair.Retained(season,videos));
+            if(pair.ReturnedSplit){
+                // A multi-part entry can keep its AID while its selected page
+                // changes. Never remove the old member on that evidence.
+                var entries=Field(detail,"episodes");
+                if(entries.ValueKind==JsonValueKind.Object)entries=Field(entries,"episodes");
+                for(int i=0;i<result.Rows.Length;i++){
+                    var member=result.Rows[i];
+                    if(member.Aid!=old.Aid&&member.Aid!=post.Aid)continue;
+                    var saved=member.Aid==old.Aid?db.PriorSeriesParts(old,pair.Prior):db.PriorSeriesParts(post,pair.Review);
+                    var label=NativeMemberTitles.MemberLabel(live,post.Uid,member.Aid);
+                    bool Mismatch(JsonElement e)=>Field(e,"cid").ValueKind!=JsonValueKind.Undefined&&
+                        N(e,"cid")!=saved![0].UploadedCid;
+                    if(saved is not {Length:>1}||Mismatch(entries[i])||Mismatch(Field(entries[i],"archive"))||
+                       label!=null&&(label.Section!=section||label.Id!=0&&label.Id!=member.Id||
+                            label.Cid!=0&&label.Cid!=saved[0].UploadedCid))
+                        throw new InvalidDataException("小节成员或分段编号变化，等待核实。");
+                }
+            }
+            return result;
         }
         guard();
         // Only removing the original requires ruling out a same-count rename on
@@ -171,7 +194,18 @@ public sealed partial class NativeCreator {
         var replacement=await ReadOwnArchiveAsync(post,ct);
         bool Unchanged(NativeArchiveReadback detail)=>videos[detail.Aid]==new DirectoryVideo(detail.Aid,detail.Bvid,
             detail.Title,detail.State,ArchiveReason(detail.Status,detail.Explanation));
-        if(!Unchanged(original)||!Unchanged(replacement)||!original.Affected||original.Pending||
+        long? entryCid=replacement.Cid;
+        if(pair.ReturnedSplit){
+            if(!db.SameReturnedFile(old,pair.Prior,original)||!Store.AllowsSplitCorrection(pair.Prior,videos[old.Aid],original)||
+               !replacement.Normal||!replacement.OwnerConfirmed||replacement.ReviewPending||!Unchanged(replacement)||
+               replacement.PartCids==null||replacement.PartCids!=pair.Review.SeriesRound?.Cids||
+               db.PriorSeriesParts(post,pair.Review) is not {Length:>1} parts||parts.Length!=replacement.Parts)
+                return "分 P 原稿的审核意见、新稿状态或视频编号变化，保留原成员。";
+            var view=await Get(Api+"view?aid="+post.Aid,ct);
+            entryCid=PublicReceiptCid(post,db.PartMembershipManifest(post),view,newIn);
+            if(entryCid!=parts[0].UploadedCid||N(view,"cid") is long head&&head!=entryCid)
+                return "分 P 新稿的完整分段、公开状态或合集归属未核实。";
+        }else if(!Unchanged(original)||!Unchanged(replacement)||!original.Affected||original.Pending||
            original.Parts!=1||original.Cid is not >0||!NativeTrafficEdit.Allowed(videos[old.Aid])||
            !replacement.Normal||replacement.Parts!=1||replacement.Cid is not >0)
             return "原稿限流或新稿开放浏览状态未通过单稿核实，未更改合集。";
@@ -183,17 +217,19 @@ public sealed partial class NativeCreator {
             if(attempt.Title!=before.Title||!same)return "换入后的成员编号或顺序有变化，请先核实。";
             return null;
         }
-        if(!newIn){
+        if(!newIn&&!pair.ReturnedSplit){
             var view=await Get(Api+"view?aid="+post.Aid,ct);
             if(N(view,"aid")!=post.Aid||S(view,"bvid")!=post.Bvid||S(view,"title")!=post.Title||
                N(Field(view,"owner"),"mid")!=post.Uid||N(view,"cid")!=replacement.Cid||N(view,"season_id") is >0||
                Field(view,"pages") is not {ValueKind:JsonValueKind.Array} pages||pages.GetArrayLength()!=1||
                N(pages[0],"cid")!=replacement.Cid)return "新稿公开身份、分 P 或合集归属待核。";
+        }
+        if(!newIn){
             guard();
             var pending=db.AdvancePost(post,"入集待核");
             guard();
             await Post("/x2/creative/web/season/section/episodes/add",_=>new{
-                sectionId=section,episodes=new[]{new{aid=post.Aid,cid=replacement.Cid,title=post.Title,
+                sectionId=section,episodes=new[]{new{aid=post.Aid,cid=entryCid,title=post.Title,
                     charging_pay=0,member_first=0,limited_free=false}}
             },ct);
             var joined=await ReadMembers(post.Collection,ct);

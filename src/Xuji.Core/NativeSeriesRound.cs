@@ -13,10 +13,18 @@ internal sealed record NativeSeriesRound(Guid Token,string Show,int Subject,int 
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal EpisodePostingChoice? AutoSplit{get;init;}
     internal static int Start(EpisodeSplit recipe)=>recipe.NoTail?0:1+(int)recipe.Tail;
-    internal int NextLevel(bool passed)=>Level<3?Level+1:passed?Start(Base):-1;
-    internal EpisodeSplit? Recipe(int level)=>level==Start(Base)?Base:
-        level is >=1 and <=3&&level>Start(Base)&&Base.TailFile==null?
-            Base with{NoTail=false,Tail=(AutoTailKind)(level-1)}:null;
+    // Keep the saved policy (including per-part overrides) for identity
+    // checks. A new plain cycle changes only the recipe for this episode.
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool PlainCycle {get;init;}
+    internal NativeSeriesRound WithoutEndings()=>Base.NoTail&&Base.PartTails==null?this:this with{PlainCycle=true};
+    internal int FirstLevel=>PlainCycle?0:Start(Base);
+    internal int NextLevel(bool passed)=>Level<3?Level+1:passed?FirstLevel:-1;
+    internal EpisodeSplit? Recipe(int level){
+        var start=PlainCycle?Base with{NoTail=true,TailFile=null,PartTails=null,Tail=AutoTailKind.Quick}:Base;
+        return level==FirstLevel?start:level is >=1 and <=3&&level>FirstLevel&&start.TailFile==null?
+            start with{NoTail=false,Tail=(AutoTailKind)(level-1)}:null;
+    }
     internal static string LevelName(int level)=>level switch{
         0=>"不加片尾",1=>"短片尾",2=>"加长片尾",3=>"最长片尾",_=>"待核对"};
 }
@@ -42,7 +50,7 @@ public sealed partial class Store {
         if(prior.SeriesRound is {} earlier){
             var target=prior.ManualSource is {} manual&&manual.Matches(prior)?
                 manual.Accepted(earlier,accepted.Digest,accepted.Cids):
-                earlier with{Level=accepted.Level,Digest=accepted.Digest,Cids=accepted.Cids};
+                prior.ProposedRound! with{Level=accepted.Level,Digest=accepted.Digest,Cids=accepted.Cids};
             if(earlier.Base==null||earlier.Digest!=old.Sha256||prior.NextAttempt!=accepted.Level||target!=accepted)return false;
         }else if(!prior.SeriesChoice||prior.BeforeRestart==null||prior.SeriesToken!=accepted.Token||
             prior.AutoSplit!=accepted.AutoSplit||prior.AutoSplit is {} choice&&!FallbackReceipt(prior.BeforeRestart,old,choice)||
@@ -82,10 +90,11 @@ public sealed partial class Store {
                        sent.PartList!=JsonSerializer.Serialize(parts.Select(p=>p with{UploadedCid=0})))return null;
                     return manual.Accepted(prior,post.Sha256,ids);
                 }
+                var proposal=sent.ProposedRound!;
                 if(sent.Digest!=post.Sha256||sent.NextAttempt is <0 or >3||sent.Split==null||
-                   prior.Recipe(sent.NextAttempt)!=sent.Split||sent.Input?.Digest!=prior.SourceHash||
+                   proposal.Recipe(sent.NextAttempt)!=sent.Split||sent.Input?.Digest!=prior.SourceHash||
                    sent.Input.File!=prior.Source||sent.PartList!=JsonSerializer.Serialize(parts.Select(p=>p with{UploadedCid=0})))return null;
-                return prior with{Level=sent.NextAttempt,Digest=post.Sha256,Cids=ids};
+                return proposal with{Level=sent.NextAttempt,Digest=post.Sha256,Cids=ids};
             }
             var automatic=sent?.AutoSplit;
             if(automatic!=null&&!AutomaticRoundCurrent(sent!,automatic))return null;
@@ -148,7 +157,7 @@ public sealed partial class Store {
         if(round.AutoSplit is {} automatic&&!AutomaticRoundCurrent(row,automatic))return false;
         if(round.Token==Guid.Empty||round.Level is <0 or >3||round.Subject<=0||round.Season<=0||
            !ValidRevisionDigest(round.SourceHash)||string.IsNullOrWhiteSpace(round.Source)||
-           !Path.IsPathFullyQualified(round.Source)||round.Base==null||round.Level<NativeSeriesRound.Start(round.Base)||
+           !Path.IsPathFullyQualified(round.Source)||round.Base==null||round.Level<round.FirstLevel||
            (round.AutoSplit?.Setting??CurrentEpisodeSetting(row.Uid,row.Collection,row.Episode)) is not {} policy||
            policy.Token!=round.Token||policy.Show!=round.Show||policy.Subject!=round.Subject||!round.SelectedForEpisode&&policy.Recipe!=round.Base||
            Shows().Where(s=>s.Season==row.Collection.ToString()).ToArray() is not
@@ -169,7 +178,7 @@ public sealed partial class Store {
         if(row.ManualSource is {} manual)return ManualSourceAllowed(row,manual,preparing);
         if(row is not {SeriesRound:{} round,Action:NativeReview.ReplacedAction,Attempt:-1,CanSubmitRevision:true,
             Split:not null,Input:{} input,BeforeRestart:null,SingleSplit:null,RemovedSource:null,PendingEdit:null,
-            WebOrigin:null,Edit:null,Passed:false}||row.Aid!=row.RestartAid||row.Split!=round.Recipe(row.NextAttempt)||
+            WebOrigin:null,Edit:null,Passed:false}||row.Aid!=row.RestartAid||row.Split!=row.ProposedRound!.Recipe(row.NextAttempt)||
            input.File!=round.Source||input.Digest!=round.SourceHash||!SafeSeriesReturn(row.Reason,row.HadPublicReceipt)||
            !SeriesPolicyMatches(row,round)||
            Pauses().Any(p=>p.Paused&&(p.Scope==(preparing?"preparation":"upload")||p.Scope=="show"&&p.Key==round.Show)))return false;
@@ -206,8 +215,11 @@ public sealed partial class Store {
                 Action=observed.Action==NativeReview.SexualHold?NativeReview.SexualHold:"整部分 P 原片与回执待核",
                 SeriesChoice=true,SeriesToken=before.SeriesToken??token,Output="",Digest="",Input=null,PartList=null,Edit=null};
         }
-        bool passed=before.HadPublicReceipt||observed.HadPublicReceipt;
+        bool published=before.SplitPublished||before.Passed||video.State==0||
+            post.Stage is "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核";
+        bool passed=published||before.HadPublicReceipt||observed.HadPublicReceipt;
         NativeReview Hold(string status)=>observed with{Action=status,Attempt=round.Level,Passed=false,PreviouslyPublic=passed,
+            SplitPublished=published,
             SeriesRound=round,Output="",Digest="",Input=null,PartList=null,OutputCaption=null,SplitCaption=null,
             BeforeRestart=null,RestartAid=0,Split=null,SeriesChoice=false,SeriesToken=null,ManualSource=null,Edit=null,AutoSplit=null};
         if(video.State==0&&!NativeReview.TrafficAffected(0,video.Reason))
@@ -226,7 +238,7 @@ public sealed partial class Store {
            directory.Seasons.Any(s=>s.Id!=post.Collection&&s.Members.Contains(post.Aid))||
            directory.Videos.Any(v=>v.Aid!=post.Aid&&v.Title==post.Title&&v.State is not (-2 or -4))||
            PriorSeriesParts(post,receipt)==null)return Hold("分 P 编号或合集待核");
-        int level=round.NextLevel(passed);
+        int level=published?0:round.NextLevel(passed);
         // The receipt still belongs to this episode after a recipe change.
         // Counting an actual terminal return needs no new upload permission.
         if(level<0){
@@ -235,17 +247,18 @@ public sealed partial class Store {
                 terminal:Hold("分 P 历史回执待核");
         }
         if(!SeriesPolicyMatches(receipt,round))return Hold("分 P 名单或绑定待核");
-        var next=round.Recipe(level);
-        if(next==null||next==round.Recipe(round.Level))return Hold("分 P 自定义片尾待核");
+        var next=(published?round.WithoutEndings():round).Recipe(level);
+        if(next==null||!published&&next==round.Recipe(round.Level))return Hold("分 P 自定义片尾待核");
         // A second observation of the same rejection preserves finished
         // media and its pinned input. Only a new CID receipt can advance.
         if(before is {Action:NativeReview.ReplacedAction,Attempt:-1,Input:{} input,Passed:false}&&
-           before.Split==next&&before.SeriesRound==round&&before.RestartAid==post.Aid&&
+           before.SplitPublished==published&&before.Split==next&&before.SeriesRound==round&&before.RestartAid==post.Aid&&
            input.File==round.Source&&input.Digest==round.SourceHash&&before.PreviouslyPublic==passed)
             return before with{Reason=video.Reason};
         var ready=Hold(NativeReview.ReplacedAction) with{Attempt=-1,RestartAid=post.Aid,Split=next,
             Input=new(round.Source,0,0,round.SourceHash),Reason=video.Reason};
-        Event("NATIVE_SERIES_REVIEW",$"{post.Collection} E{post.Episode} · 明确退回 · 分 P 转{NativeSeriesRound.LevelName(level)}，核对原稿后另投新稿");
+        var cause=published?"本稿通过后退回":"明确退回";
+        Event("NATIVE_SERIES_REVIEW",$"{post.Collection} E{post.Episode} · {cause} · 分 P 转{NativeSeriesRound.LevelName(level)}，核对原稿后另投新稿");
         return ready;
     }
 }

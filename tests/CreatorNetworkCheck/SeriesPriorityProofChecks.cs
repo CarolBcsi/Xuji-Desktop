@@ -84,6 +84,13 @@ static partial class Program {
             Check(Report().Detail.Contains("打码审阅")&&Report().Detail.Contains("未解决前不重投")&&
                 Report().Detail.Contains("等待平台结果")&&!slot.AllowsNewUpload(uid,waiting,ordinary),
                 "涉色情、版权和正常审核分别说明下一步，不因展示原因释放其他作品");
+            Check(Report().WaitBreakdown=="权利限制 1 · 单集停投 1 · 平台处理中 1",
+                "整部等待向工作台展示分类数量，不回显审核原文");
+            var mixed=new UploadSeriesAudit(12,12,0,"",new Dictionary<int,string>{
+                {1,"涉色情待处理"},{5,"涉色情待处理"},{8,"涉色情待处理"},{6,"权利限制"},
+                {7,"原稿已删，版权待处理"},{9,"原稿已删，版权待处理"},{10,"版权限制"},{11,"公开限流待处理"}});
+            Check(mixed.WaitBreakdown=="权利限制 4 · 单集停投 3 · 公开限流 1"&&mixed.Detail.Contains("仍然公开")&&
+                mixed.Waiting&&mixed.Pending.Count==8,"整部优先仍保留限流公开稿，区分权利保护和单集停投");
             var deleted=new UploadSeriesAudit(3,3,0,"",new Dictionary<int,string>{{2,"原稿已删，版权待处理"}});
             Check(deleted.Waiting&&deleted.Detail.Contains("保留删除前的审核原因")&&
                 deleted.Detail.Contains("未解决前不重投")&&deleted.Detail.Contains("回执与核序"),

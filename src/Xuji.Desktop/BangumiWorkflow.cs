@@ -111,6 +111,9 @@ public sealed partial class CreatorWorkspace {
             if(nextAfterReceipt is {} resume&&step is {Stage:"获取单集中文简介",Episode:>0})
                 return $"第 {step.Episode} 集简介暂缓 · {resume.ToLocalTime():HH:mm:ss} 继续排片"+ParallelReviewLabel;
             if(quickHandoff)return "接续排片 · 审核单独回查"+ParallelReviewLabel;
+            if(slot is {Continuous:true}&&parallelSeries==null&&!ParallelReviewRunning&&
+                !fullReadRequired&&queue.WaitingSeriesLabel is {Length:>0} waiting)
+                return waiting+(nextAfterReceipt is {} next?$" · {next.ToLocalTime():HH:mm:ss} 回查":" · 等待可投稿件");
             if(nextAfterReceipt is {} due)return $"等待回查回执 · {due.ToLocalTime():HH:mm:ss}"+ParallelReviewLabel;
             if(ParallelReviewRunning)return "正在准备修订成片"+ParallelReviewLabel;
             if(parallelSeries!=null)return "分 P "+ParallelSeriesLabel;
