@@ -45,6 +45,18 @@ if(args is ["--duplicate-output-check"]){
         !Owned([job with{Local="different.mp4"}],eligible)&&!Owned([job with{State="retry"}],eligible)&&
         !Owned([job with{Bind=true}],eligible),
         "冲突或失配的收件任务留待核对，禁止按文件名移除保护");
+    var same=job with{Id=23,Episode=11,Digest=job.Digest.ToLowerInvariant(),Local="another.mp4"};
+    var index=new NativeLibraryQueue.IntakeIndex([job,same],[]);
+    Require(index.Conflict(raw) is {} conflict&&conflict.Contains("第 11 话")&&conflict.Contains("原片")&&
+        !index.Represented(raw,"72"),"不同集号指纹相同，展示冲突集号，不作为已完成收件");
+    Require(new NativeLibraryQueue.IntakeIndex([job,same with{Episode=9}],[]).Conflict(raw)==null&&
+        new NativeLibraryQueue.IntakeIndex([job,same with{Digest=new string('A',64)}],[]).Conflict(raw)==null&&
+        new NativeLibraryQueue.IntakeIndex([job,same],[]).Conflict(raw with{Bytes=1})==null&&
+        new NativeLibraryQueue.IntakeIndex([job,same],[]).Conflict(raw with{Path="manually-changed.mp4"})==null&&
+        new NativeLibraryQueue.IntakeIndex([job with{Digest=""},same with{Digest=""}],[]).Conflict(raw)==null,
+        "同集重读、同体积不同片、手工改动或空指纹不猜测重复");
+    Require(new NativeLibraryQueue.IntakeIndex([job,same with{Show="show-2"}],[]).Conflict(raw) is {} otherConflict&&
+        !otherConflict.Contains("第 11 话")&&!otherConflict.Contains(same.Local),"跨作品只提示其他剧集，避免误认同一部");
     Console.WriteLine("PASS duplicate output holds: 2 episodes, 1 executable");
     return;
 }

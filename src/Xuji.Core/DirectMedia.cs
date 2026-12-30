@@ -24,30 +24,30 @@ public static class DirectMedia {
         elapsed>=20000&&remaining>8388608&&bytes*1000d/elapsed<262144;
     sealed class RestartDirect():IOException("视频传输不完整。");
     public static Task<string> DownloadAsync(PlayMedia media,string root,string encoder,IProgress<string>? progress,
-        CancellationToken token,Action? guard=null,Func<HttpMessageHandler>? transport=null,bool programme=false){
+        CancellationToken token,Action? guard=null,Func<HttpMessageHandler>? transport=null,bool programme=false,Action<string>? verifyDigest=null){
         PlaybackLineBlocklist.Check(media.Page);
         PlaybackLineBlocklist.Check(media.Url);
         if(media.Body!=null){
             if(media.Method is not ("GET" or "POST"))throw new InvalidDataException("播放清单请求方法不支持。");
             HlsDownload.CheckAddress(media.Url);
-            return HlsDownload.DownloadCore(media.Url,media.Body,transport?.Invoke()??new SourceNetwork(),root,encoder,progress,token,guard,media.Page,programme);
+            return HlsDownload.DownloadCore(media.Url,media.Body,transport?.Invoke()??new SourceNetwork(),root,encoder,progress,token,guard,media.Page,programme,verifyDigest);
         }
         if(media.Method!="GET")throw new InvalidDataException("POST 播放清单缺少已捕获的正文。");
-        return DownloadFile(media.Url,root,encoder,progress,token,guard,transport,media.Page,media.RangedMp4Bytes,programme);
+        return DownloadFile(media.Url,root,encoder,progress,token,guard,transport,media.Page,media.RangedMp4Bytes,programme,verifyDigest);
     }
     public static Task<string> DownloadAsync(Uri url,string root,string encoder,IProgress<string>? progress,
         CancellationToken token,Action? guard=null,Func<HttpMessageHandler>? transport=null,Uri? referer=null,bool programme=false)=>
         DownloadFile(url,root,encoder,progress,token,guard,transport,referer,null,programme);
     static async Task<string> DownloadFile(Uri url,string root,string encoder,IProgress<string>? progress,
-        CancellationToken token,Action? guard,Func<HttpMessageHandler>? transport,Uri? referer,long? observedBytes,bool programme){
+        CancellationToken token,Action? guard,Func<HttpMessageHandler>? transport,Uri? referer,long? observedBytes,bool programme,Action<string>? verifyDigest=null){
         PlaybackLineBlocklist.Check(referer);
         PlaybackLineBlocklist.Check(url);
-        try{return await Once(url,root,encoder,progress,token,guard,transport,referer,observedBytes,programme).ConfigureAwait(false);}
+        try{return await Once(url,root,encoder,progress,token,guard,transport,referer,observedBytes,programme,verifyDigest).ConfigureAwait(false);}
         catch(IOException e) when(!token.IsCancellationRequested&&
             (e is RestartDirect or HttpIOException||e.InnerException is System.Net.Sockets.SocketException||e.Message.Contains("unexpected EOF",StringComparison.OrdinalIgnoreCase))){
             progress?.Report("直链中断，稍后重新下载一次。");
             await Task.Delay(1500,token).ConfigureAwait(false);
-            return await Once(url,root,encoder,progress,token,guard,transport,referer,observedBytes,programme).ConfigureAwait(false);
+            return await Once(url,root,encoder,progress,token,guard,transport,referer,observedBytes,programme,verifyDigest).ConfigureAwait(false);
         }
     }
     static void CheckResponse(HttpResponseMessage response){
@@ -182,11 +182,11 @@ public static class DirectMedia {
         await output.FlushAsync(token).ConfigureAwait(false);
     }
     static async Task<string> Once(Uri url,string root,string encoder,IProgress<string>? progress,
-        CancellationToken token,Action? guard,Func<HttpMessageHandler>? transport,Uri? referer,long? observedBytes,bool programme){
+        CancellationToken token,Action? guard,Func<HttpMessageHandler>? transport,Uri? referer,long? observedBytes,bool programme,Action<string>? verifyDigest=null){
         if(!EnvironmentCheck.Pair(encoder))throw new InvalidOperationException("请配置本机 FFmpeg 和 ffprobe。");
         HlsDownload.CheckAddress(url);
         if(url.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase)){
-            return await HlsDownload.DownloadCore(url,null,transport?.Invoke()??new SourceNetwork(),root,encoder,progress,token,guard,referer,programme).ConfigureAwait(false);
+            return await HlsDownload.DownloadCore(url,null,transport?.Invoke()??new SourceNetwork(),root,encoder,progress,token,guard,referer,programme,verifyDigest).ConfigureAwait(false);
         }
         string stamp=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url.AbsoluteUri)));
         string dir=Path.GetFullPath(Path.Combine(root,"direct",stamp));
@@ -249,6 +249,7 @@ public static class DirectMedia {
             if(!info.Audio||info.Width<320||info.Height<180)throw new InvalidDataException("视频缺少音轨或分辨率过低。");
             string hash;
             using(var pin=File.OpenRead(temp))hash=Convert.ToHexString(await SHA256.HashDataAsync(pin,token));
+            verifyDigest?.Invoke(hash);
             guard?.Invoke();
             token.ThrowIfCancellationRequested();
             await File.WriteAllTextAsync(receipt,hash,token);

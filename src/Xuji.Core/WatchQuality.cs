@@ -254,6 +254,7 @@ public sealed partial class Store {
         try{
             Atomic(()=>{
                 guard();
+                CheckWatchDigest(route,next.Digest,ct);
                 if(ReadWatch(route.Show,route.Season,route.Episode)!=prior)
                     throw new InvalidOperationException("接收记录已变化，未覆盖。");
                 var paths=MediaLibraryPaths.Read();

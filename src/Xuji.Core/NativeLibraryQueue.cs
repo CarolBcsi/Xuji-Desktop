@@ -84,7 +84,20 @@ internal static class NativeLibraryQueue {
     internal sealed class IntakeIndex(IEnumerable<IntakeJob> jobs,IEnumerable<CreatorQueueItem> projected) {
         readonly ILookup<(string Show,int Episode),IntakeJob> entries=jobs.ToLookup(j=>(j.Show,j.Episode));
         readonly ILookup<(string Collection,int Episode),CreatorQueueItem> candidates=projected.ToLookup(i=>(i.Collection,i.Episode));
+        readonly ILookup<string,IntakeJob> digests=jobs.Where(j=>j.Digest is {Length:64}&&j.Digest.All(char.IsAsciiHexDigit))
+            .ToLookup(j=>j.Digest,StringComparer.OrdinalIgnoreCase);
         internal bool Contains(LocalEpisodeFile raw)=>entries.Contains((raw.Show,raw.Episode));
+        internal string? Conflict(LocalEpisodeFile raw){
+            if(entries[(raw.Show,raw.Episode)].Take(2).ToArray() is not [{State:"ready",Season:>0,Episode:>0} current]||
+               current.Local!=raw.Path||current.Size!=raw.Bytes||current.Size<=0||string.IsNullOrEmpty(current.Digest))return null;
+            var peers=digests[current.Digest].Where(j=>j.Id!=current.Id&&j.Episode>0&&
+                (j.Show,j.Season,j.Episode)!=(current.Show,current.Season,current.Episode)).ToArray();
+            if(peers.Length==0)return null;
+            var numbers=peers.Where(j=>j.Show==current.Show&&j.Season==current.Season).Select(j=>j.Episode)
+                .Distinct().Order().Take(8).ToArray();
+            string related=numbers.Length==0?"其他剧集":$"第 {string.Join("、",numbers)} 话";
+            return $"本集与{related}的原片指纹相同，无法确认集号。已拦下本集投稿，保留原片和现有稿件。";
+        }
         // A managed download can appear in the folder scan a second time.
         // Ignore only that second view. Never infer an intake from a filename,
         // suppress a different reservation, or grant permission here.
@@ -484,6 +497,7 @@ internal static class NativeLibraryQueue {
                 occupied++;continue;
             }
             if(intake.Contains(raw)){
+                if(intake.Conflict(raw) is {} conflict){Hold(conflict,"原片重复");continue;}
                 if(intake.Represented(raw,id)){occupied++;continue;}
                 Hold("已由本机收件任务管理","收件队列");continue;
             }

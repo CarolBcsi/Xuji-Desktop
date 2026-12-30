@@ -25,6 +25,8 @@ public sealed partial class Store {
         return CanStageLine(route.Source,mark)&&CurrentEdition(route.Show,route.Season).Accepts(mark);
     }
     sealed record WatchReceipt(DiscoveryEpisode Gap,int Subject,SourceRoute Route,string Source,string Digest,long Size,string Line){
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? MediaStamp{get;init;}
         public string? RepairOf{get;init;}
         public string AdLine{get;init;}="";
         public string InspectedCaption{get;init;}="";
@@ -388,7 +390,7 @@ public sealed partial class Store {
                     missing:missing,repairOnly:repairOnly,original:original).ConfigureAwait(false);
                 if(result!=null)return result;
             }catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)){
-                if(inspectUnknown&&MissingWatchMedia(e))planCaptions.Missing(route.Source);
+                if(inspectUnknown&&(MissingWatchMedia(e)||e is EpisodeConflict))planCaptions.Missing(route.Source);
                 last=$"{route.Title} 第 {route.Episode} 话 · {route.Provider} · {WatchReason(e)}";
                 Event("WATCH_DOWNLOAD_PAUSE",last);
                 progress?.Report(last);
@@ -553,6 +555,7 @@ public sealed partial class Store {
                 folder=Path.Combine(folder,"recover");
             }
             string? source=null;
+            string? mediaStamp=null;
             string line="";
             // Retain the checked handle through the move or upgrade handoff.
             // A deferred traditional fallback is opened and verified again.
@@ -588,6 +591,8 @@ public sealed partial class Store {
                     var sha=await File.ReadAllTextAsync(proof,ct).ConfigureAwait(false);
                     if(sha.Length!=64||!sha.All(char.IsAsciiHexDigit)||await MirrorHash(pin,ct).ConfigureAwait(false)!=sha)
                         throw new InvalidDataException("已下载正片与接收指纹不符，未归档。");
+                    CheckWatchDigest(route,sha,ct,inspectedMedia,choice.AniCh?.StableAdLine??actual);
+                    mediaStamp=WatchDirectStamp(inspectedMedia);
                     var identity=choice.AniCh?.StableAdLine??PlaybackIdentity.Site(actual);
                     ProgrammeAdReport report;
                     try{
@@ -623,7 +628,9 @@ public sealed partial class Store {
                 if(WatchMediaCoolingReason(route,identity,media,DateTimeOffset.UtcNow) is {} reason)
                     throw new InvalidDataException(reason+"，稍后重查。");
                 try{
-                    return await DirectMedia.DownloadAsync(media,folder,encoder,ProgressFor(actual),ct,DuringTransfer(actual),transport,programme:true).ConfigureAwait(false);
+                    CheckWatchAddress(route,subject,identity,media,ct);
+                    return await DirectMedia.DownloadAsync(media,folder,encoder,ProgressFor(actual),ct,DuringTransfer(actual),transport,
+                        programme:true,verifyDigest:hash=>CheckWatchDigest(route,hash,ct,media,identity)).ConfigureAwait(false);
                 }catch(Exception e)when(!ct.IsCancellationRequested&&MissingWatchMedia(e)){
                     RememberMissingMedia(route,identity,media,DateTimeOffset.UtcNow);
                     throw;
@@ -687,7 +694,7 @@ public sealed partial class Store {
                     }
                     break;
                 }catch(Exception e)when(!ct.IsCancellationRequested&&WatchFailure(e)&&!WatchHold(e)){
-                    if(attempted&&MissingWatchMedia(e))unmarkedAttempts--;
+                    if(attempted&&(MissingWatchMedia(e)||e is EpisodeConflict))unmarkedAttempts--;
                     source=null;failed++;lastReason=WatchReason(e);
                     Event("WATCH_LINE_FAILED",label+" · "+candidate.Line+" · "+lastReason);
                     progress?.Report(label+" · "+candidate.Line+" · "+lastReason);
@@ -719,7 +726,7 @@ public sealed partial class Store {
             var info=checkedMedia.Info;
             var now=DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             saved=new(new(route.Source,route.Show,route.Season,route.Episode,WatchKind,now),subject,route,destination??source,digest,sourceLock.Length,line){
-                AdLine=checkedMedia.Identity,InspectedCaption=checkedMedia.Caption,
+                AdLine=checkedMedia.Identity,InspectedCaption=checkedMedia.Caption,MediaStamp=mediaStamp,
                 ProgrammeVotes=route.Episode>DeclaredEpisodes(subject)?
                     ProgrammeTotal(owner,subject,route.Season,DateTimeOffset.UtcNow).Providers:0,
                 ProgrammeWork=PackLine(route.Revision) is {} map&&
@@ -733,6 +740,7 @@ public sealed partial class Store {
                 progress?.Report(label+$" · 已换用符合要求的原片 {info.Width}×{info.Height}。");
             }else Atomic(()=>{
                 Guard();
+                CheckWatchDigest(route,digest,ct);
                 PlaybackLineBlocklist.Check(route.Source,line);
                 PlaybackLineBlocklist.Check(route.Source,checkedMedia.Identity);
                 CheckRepairLine(line);
@@ -777,6 +785,7 @@ public sealed partial class Store {
         if(WatchOutputStatus(saved,current) is {} local)return local;
         try{
             progress?.Report(label+" · 核对分集凭据与片尾，准备交接…");
+            CheckWatchDigest(route,saved.Digest,ct);
             var ticket=CheckArrival(saved.Gap);
             var history=Intakes().Where(x=>x.Show==route.Show&&x.Season==route.Season&&x.State=="ready")
                 .Select(x=>(x.Tail,x.TailHash)).Distinct().Take(2).ToArray();
@@ -791,6 +800,7 @@ public sealed partial class Store {
             var id=CommitIntake(saved.Gap,saved.Source,chosen.Path,false,start.Generation,saved.Digest,chosen.Digest,
                 ticket:ticket,network:true,beforeInsert:()=>{
                     Guard();
+                    CheckWatchDigest(route,saved.Digest,ct);
                     if(WatchRenderRestriction(current,subject,route.Season,route.Episode) is {} hold)
                         throw new InvalidOperationException(hold.Stage+"，已保留原片，未交给出片。");
                 },onInsert:key=>{

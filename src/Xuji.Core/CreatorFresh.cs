@@ -90,7 +90,7 @@ public sealed partial class Store {
         item=item with{Title=CreatorFreshProof.FormatFreshTitle(item.Title,caption)};
         var (file,hash,_)=DeskClipIdentity(job.Show,job.Season,job.Episode,job.Id,true);
         if(PreferencesForRender(job.RenderId).Timeline!=TimelineRecipe.Short||
-            Intakes().Any(j=>j.Id!=job.Id&&(j.Digest==job.Digest||j.Show==job.Show&&j.Season==job.Season&&j.Episode==job.Episode))||
+            Intakes().Any(j=>j.Id!=job.Id&&(string.Equals(j.Digest,job.Digest,StringComparison.OrdinalIgnoreCase)||j.Show==job.Show&&j.Season==job.Season&&j.Episode==job.Episode))||
             Submissions().Any(s=>s.Version==hash||s.Show==job.Show&&s.Season==job.Season&&s.Episode==job.Episode))return null;
         if(MigrationTable("sample_delivery")){
             using var q=Cmd("SELECT 1 FROM sample_delivery WHERE render_id=$0 OR digest=$1 OR (show_id=$2 AND season=$3 AND episode=$4)",

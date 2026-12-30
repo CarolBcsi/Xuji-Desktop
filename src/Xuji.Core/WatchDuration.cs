@@ -100,6 +100,8 @@ public sealed partial class Store {
                     foreach(var match in matches){
                         Guard();
                         if(match.Seconds is not double length||!EpisodeDurationConsensus.Valid(length))continue;
+                        try{CheckWatchAddress(route,subject,match.Origin.StableAdLine,match.Media,ct);}
+                        catch(EpisodeConflict error){progress?.Report(label+" · "+error.Message);continue;}
                         samples.Add(new(DurationSite(route),length,DurationOrigin(match.Media.Url)));
                         if(!timingOnly)choices.Add(new(route,match.Line,match.Media,length,AniCh:match.Origin));
                     }
@@ -130,6 +132,7 @@ public sealed partial class Store {
                         progress?.Report(label+" · "+line+" · "+reason+"，继续其他地址");
                         continue;
                     }
+                    CheckWatchAddress(route,subject,line,media,ct);
                     MediaDurationProbe.Failure? failure=null;
                     var seconds=await MediaDurationProbe.ReadAsync(media,ct,transport,x=>failure=x).ConfigureAwait(false);
                     Guard();

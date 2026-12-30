@@ -83,19 +83,22 @@ using(var again=new Store(storePath)){
 int requests=0;
 byte[] bytes=prior.Data;
 string mediaId="initial";
+string currentDetail=detail;
+byte[]? incorrect=null;
 Task<PlayMedia> Resolve(PlayPageRequest req,CancellationToken token){
     token.ThrowIfCancellationRequested();
     if(req.Show!=show||req.Season!=1||req.Episode!=2||req.Source!="FSDM")throw new InvalidOperationException("测试线路变化");
-    return Task.FromResult(new PlayMedia(new Uri("https://media.example.org/"+mediaId+".mp4"),"GET",Page:req.Page));
+    string key=incorrect!=null&&req.Page.AbsolutePath.EndsWith("-2-8.html")?"alternative":mediaId;
+    return Task.FromResult(new PlayMedia(new Uri("https://media.example.org/"+key+".mp4"),"GET",Page:req.Page));
 }
 HttpMessageHandler Transport()=>new Handler(req=>{
     if(req.RequestUri!.Host!="media.example.org"||req.Headers.Contains("Cookie"))throw new InvalidOperationException("拒绝非测试媒体");
     requests++;
-    var content=new ByteArrayContent(bytes);
+    var content=new ByteArrayContent(incorrect!=null&&req.RequestUri.AbsolutePath=="/wrong.mp4"?incorrect:bytes);
     content.Headers.ContentType=new("video/mp4");
     return new(HttpStatusCode.OK){Content=content};
 });
-Task<string> Tick()=>db.WatchDownloadCore("",Resolve,ct,Transport,(_,_)=>Task.FromResult(detail));
+Task<string> Tick()=>db.WatchDownloadCore("",Resolve,ct,Transport,(_,_)=>Task.FromResult(currentDetail));
 string? Sql(string query){
     using var cx=new SqliteConnection($"Data Source={storePath};Pooling=False");
     cx.Open();using var cmd=cx.CreateCommand();cmd.CommandText=query;
@@ -149,7 +152,69 @@ await Protected("候选字幕未核实后遵守本集重试时间");
 Check(long.Parse(Sql("SELECT due FROM watch_retry WHERE season=1 AND episode=2")!)>DateTimeOffset.UtcNow.UtcTicks,
     "失败后保留未来重试时刻");
 Sql("UPDATE watch_retry SET due=1 WHERE season=1 AND episode=2");
+// Another episode was downloaded while this upgrade was pending. Same bytes,
+// different URL. The original must stay pinned, and this URL must cool alone.
+var peer=JsonNode.Parse(before)!;
+peer["Gap"]!["Episode"]=3;
+peer["Route"]!["Episode"]=3;
+peer["Route"]!["Original"]=3;
+peer["Digest"]=fresh.Digest;
+peer["Size"]=fresh.Data.Length;
+peer["Source"]=MediaLibraryPaths.EpisodePath(folders.Download,entry.Name,3);
+peer["MediaStamp"]=null;
+File.WriteAllBytes(peer["Source"]!.GetValue<string>(),fresh.Data);
+void SeedOther(){
+    using var cx=new SqliteConnection($"Data Source={storePath};Pooling=False");
+    cx.Open();using var cmd=cx.CreateCommand();
+    cmd.CommandText="INSERT OR REPLACE INTO watch_play(show,season,episode,receipt) VALUES($0,1,3,$1)";
+    cmd.Parameters.AddWithValue("$0",show);cmd.Parameters.AddWithValue("$1",peer.ToJsonString());
+    cmd.ExecuteNonQuery();
+}
+SeedOther();
+mediaId="collision";
+var rejected=await Tick();
+Check(Sql("SELECT receipt FROM watch_play WHERE episode=2")==before&&File.ReadAllBytes(dest).SequenceEqual(prior.Data)&&
+    rejected.Contains("第 3 话")&&!db.OnlineWatchHolds().Any(),
+    "不同分集下载到相同字节时保留原片，不交接也不暂停站点 "+rejected);
+using(var loaded=new Store(storePath)){
+    var sameLink=new PlayMedia(new Uri("https://media.example.org/collision.mp4?token=changed"),"GET");
+    var time=DateTimeOffset.UtcNow;
+    Check(loaded.WatchMediaCoolingReason(route,route.Line,sameLink,time)?.Contains("其他集")==true&&
+        !loaded.WatchMediaCooling(route with{Episode=4},route.Line,sameLink,time)&&
+        !loaded.WatchMediaCooling(route,"另一条",sameLink,time)&&
+        !loaded.WatchMediaCooling(route,route.Line,sameLink,time.AddMinutes(61))&&
+        !loaded.WatchMediaCooling(route,route.Line,testMedia,time)&&
+        !PlaybackLineBlocklist.Listed(route.Source,route.Line),"重启后只暂缓该集该路该媒体，到期可复查，不误伤其他集和线路");
+}
+Sql("UPDATE watch_retry SET due=1 WHERE season=1 AND episode=2");
+mediaId="shared";
+peer["MediaStamp"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+    Encoding.UTF8.GetBytes("https://media.example.org/shared.mp4")));
+SeedOther();
+int sharedAt=requests;
+var shared=await Tick();
+Check(requests==sharedAt&&shared.Contains("第 3 话")&&Sql("SELECT receipt FROM watch_play WHERE episode=2")==before,
+    "同季另一集已经使用相同直链时先跳过，未重复传输 "+shared);
+var bad=await Movie("gold");
+incorrect=bad.Data;
+peer["MediaStamp"]=null;
+peer["Digest"]=bad.Digest;
+peer["Size"]=bad.Data.Length;
+File.WriteAllBytes(peer["Source"]!.GetValue<string>(),bad.Data);
+SeedOther();
+Sql("UPDATE watch_retry SET due=1 WHERE season=1 AND episode=2");
+mediaId="wrong";
+currentDetail=detail.Replace("</body>","""<a href="/vodplay/Guard36-2-8.html">第2话</a></body>""");
+int countBefore=requests;
 var replaced=await Tick();
+Check(requests==countBefore+2&&File.ReadAllBytes(dest).SequenceEqual(fresh.Data)&&
+    File.ReadAllBytes(peer["Source"]!.GetValue<string>()).SequenceEqual(bad.Data),
+    "第一条线路返回其他集时当轮接续第二条，不反复下载或覆盖其他集 "+replaced);
+string wrongStamp=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+    Encoding.UTF8.GetBytes("https://media.example.org/wrong.mp4")));
+Check(!Directory.EnumerateFiles(folders.Download,"source.*",SearchOption.AllDirectories).Any(x=>x.Contains(wrongStamp)),
+    "收到重复文件后不保留该地址的缓存视频或校验凭据");
+Sql("DELETE FROM watch_play WHERE episode=3");
 Check(File.ReadAllBytes(dest).SequenceEqual(fresh.Data)&&Receipt()!=before&&
     JsonNode.Parse(Receipt())!["InspectedCaption"]!.GetValue<string>()=="简中"&&
     Sql("SELECT count(*) FROM watch_play")=="1","桌面同指纹实测外文触发安全换源 "+replaced);

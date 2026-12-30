@@ -268,7 +268,7 @@ public static class HlsDownload {
         return DownloadCore(manifest,null,new SourceNetwork(),root,encoder,progress,token,guard);
     }
     internal static async Task<string> DownloadCore(Uri manifest,string? body,HttpMessageHandler transport,string root,
-        string encoder,IProgress<string>? progress,CancellationToken token,Action? guard=null,Uri? referer=null,bool programme=false){
+        string encoder,IProgress<string>? progress,CancellationToken token,Action? guard=null,Uri? referer=null,bool programme=false,Action<string>? verifyDigest=null){
         using var client=new HttpClient(new MediaRedirects(transport)){Timeout=TimeSpan.FromSeconds(60),MaxResponseContentBufferSize=PartLimit};
         var requestGate=new object();
         async Task<HttpResponseMessage> Open(Uri url,bool playlist,CancellationToken ct){
@@ -419,6 +419,11 @@ public static class HlsDownload {
                 throw new InvalidDataException("封装后音视频或时长不符。");
             string hash;
             using(var pin=File.OpenRead(mp4))hash=Convert.ToHexString(await SHA256.HashDataAsync(pin,token));
+            try{verifyDigest?.Invoke(hash);}
+            catch(InvalidOperationException){
+                SegmentTransfer.ReleaseParts(At,checks,hls:true);
+                throw;
+            }
             if(!File.Exists(receipt))await Publish(receipt,Encoding.ASCII.GetBytes(hash),token);
             if(await File.ReadAllTextAsync(receipt,token)!=hash)throw new InvalidDataException("成片摘要冲突。");
             guard?.Invoke();

@@ -1038,7 +1038,7 @@ public sealed partial class AutoQueuePanel : UserControl {
                 replace.Add(key);
                 var synthetic=new CreatorQueueItem(ExtraIndex(),hold.Collection,hold.Show,hold.Episode,
                     hold.Show+(hold.Episode>0?$" 第{hold.Episode}集":""),"","pending","pending",false,true,false,false,null,true,[]);
-                string status=hold.Stage is "权利限制" or "平台限制" or "本集停投"?hold.Stage:"pending";
+                string status=hold.Stage is "权利限制" or "平台限制" or "本集停投" or "原片重复"?hold.Stage:"pending";
                 extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,synthetic.Title,
                     "待复核",hold.Stage,null,null,hold.Reason,"",hold.SourceFileName,"",status,status,
                     false,false,true,false));
@@ -1337,7 +1337,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             var item=current??new CreatorQueueWorkflowItem(0,DisplayShow(hold.Collection,hold.Show),hold.Episode,hold.Collection,
                 hold.Show+" 第"+hold.Episode+"集",CreatorQueueWorkflowStates.Blocked,hold.Stage,null,null,"",
                 hold.Reason,hold.SourceFileName,"","","pending",false,false,true,false);
-            bool protectedEpisode=hold.Stage is "权利限制" or "平台限制" or "本集停投";
+            bool protectedEpisode=hold.Stage is "权利限制" or "平台限制" or "本集停投" or "原片重复";
             rows[key]=item with{State=CreatorQueueWorkflowStates.Blocked,Stage=hold.Stage,BlockingReason=hold.Reason,
                 RenderState=protectedEpisode?hold.Stage:item.RenderState,UploadState=protectedEpisode?hold.Stage:item.UploadState,
                 SourceFileName=hold.SourceFileName,Review=true};
