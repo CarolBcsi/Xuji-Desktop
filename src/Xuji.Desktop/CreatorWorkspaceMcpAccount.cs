@@ -209,27 +209,26 @@ public sealed partial class CreatorWorkspace
                 });
 
             {
-                var (total,visible,reviews,diagnostics,progress) = ReadAccountPage(receiptOwner.Uid,db=>{
+                string directoryState = DirectoryState(receiptDirectory);
+                string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
+                var (total,page) = ReadAccountPage(receiptOwner.Uid,db=>{
                     var posts=db.NativePosts(receiptOwner.Uid)
                         .Where(x=>collectionFilter is null||x.Collection==collectionFilter.Value)
                         .OrderByDescending(x=>x.Updated).ThenBy(x=>x.Collection).ThenBy(x=>x.Episode).ThenBy(x=>x.Aid)
                         .ToArray();
                     var selected=posts.Skip(receiptOffset).Take(receiptLimit).ToArray();
-                    return (posts.Length,selected,db.NativeReviews(receiptOwner.Uid),
-                        db.MissingReceiptDiagnostics(receiptOwner.Uid),db.ReadPartProgressPage(selected));
+                    var latestReviews=LatestReviews(db.NativeReviews(receiptOwner.Uid));
+                    var missing=db.MissingReceiptDiagnostics(receiptOwner.Uid).ToDictionary(m=>m.Aid);
+                    var progress=db.ReadPartProgressPage(selected);
+                    var index=NativeReceiptIndex.ForJournal(receiptDirectory,directoryState=="current");
+                    var revisions=new ReceiptReviewIndex(receiptDirectory,db.RemovedSplitReady);
+                    return (posts.Length,selected
+                        .Select(post=>IndexedReceiptRow(post,index,revisions,latestReviews,directoryState,
+                            directoryState=="current"&&receiptDirectory!=null?
+                                handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
+                            missing.GetValueOrDefault(post.Aid),progress.GetValueOrDefault(post))).ToArray());
                 });
-                var latestReviews = LatestReviews(reviews);
-                var missing = diagnostics.ToDictionary(m=>m.Aid);
                 int start = Math.Min(receiptOffset,total);
-                string directoryState = DirectoryState(receiptDirectory);
-                string? version = receiptDirectory is null ? null : DirectoryVersion(receiptOwner.Uid, receiptDirectory);
-                var index=NativeReceiptIndex.ForJournal(receiptDirectory,directoryState=="current");
-                var revisions=new ReceiptReviewIndex(receiptDirectory);
-                var page = visible
-                    .Select(post => IndexedReceiptRow(post,index,revisions,latestReviews,directoryState,
-                        directoryState=="current"&&receiptDirectory!=null?
-                            handoff.Latest(post,receiptDirectory.Captured,DateTimeOffset.UtcNow):null,
-                        missing.GetValueOrDefault(post.Aid),progress.GetValueOrDefault(post))).ToArray();
                 return Reply(true, "ok", directoryState == "current" ? "已读取本账号限定页内的投稿回执。" :
                     $"已读取本账号本机回执；平台目录为 {directoryState}，在线审核和入集状态需要重新同步。", new
                 {
@@ -463,7 +462,8 @@ public sealed partial class CreatorWorkspace
 
     // Read-only eligibility for the current receipt. An upload still requires
     // its own active grant, series policy, verified media and submission checks.
-    internal sealed class ReceiptReviewIndex(CreatorDirectory? source)
+    internal sealed class ReceiptReviewIndex(CreatorDirectory? source,
+        Func<NativeReview,CreatorDirectory,bool>? splitProof=null)
     {
         Dictionary<string,long>? titles;
         bool TitleConflict(NativePost post,long? expected){
@@ -493,8 +493,16 @@ public sealed partial class CreatorWorkspace
             MissingReceiptDiagnostic? missing=null,ReviewHandoff.Observation? latest=null)=>
             source!=null&&post.Updated!=default&&post.Updated<source.Captured&&
             post.Stage is "已受理" or "已公开入集并核序" or "等待排序" or "排序待核" or "入集待核"&&
-            review?.Reason==NativeReview.ConfirmedRemoval&&missing?.Describes(post)!=true&&index.NoTrace(post)&&
-            CanRevise(post,index,review,null,true,latest,null);
+            review!=null&&index.NoTrace(post)&&latest==null&&
+            (review.NewSplitSubmission?
+                SameReceiptReview(post,review)&&index.Verified(post.Collection)&&index.Collection(post.Collection)?.State==0&&
+                !TitleConflict(post,null)&&
+                (missing?.Describes(post)!=true||missing is {Result:"Protected",Code:"RemovedSplitReturn" or "RetainedParts" or "Sexual"})&&
+                // This is the same database-backed proof as the queue scan.
+                // Absence, the old explanation and a saved preview are insufficient.
+                splitProof?.Invoke(review,source)==true:
+                review.Reason==NativeReview.ConfirmedRemoval&&missing?.Describes(post)!=true&&
+                CanRevise(post,index,review,null,true,latest,null));
         internal bool CanRevise(NativePost post,NativeReceiptIndex index,NativeReview? review,
             DirectoryVideo? observed,bool absent,ReviewHandoff.Observation? latest,MissingReceiptDiagnostic? missing)
         {

@@ -216,6 +216,24 @@ partial class Program {
             revisionIndex.AbsentHold(post with{Updated=gone.Captured},missingIndex,held)==null&&
             WithReview(gone with{Captured=now.AddHours(-1)},held).GetProperty("workbenchGroup").ValueKind==JsonValueKind.Null,
             "同名稿保留停投但不能确认删除，新回读、较旧目录和过期目录均不下结论");
+        var baseSplit=EpisodeSplit.DefaultSeries;
+        var restart=held with{Attempt=-1,Action=NativeReview.ReplacedAction,RestartAid=post.Aid,
+            Split=baseSplit,Reason=NativeReview.OwnerSexualHold,
+            SeriesRound=new(Guid.NewGuid(),"测试",11,1,"原片",new string('A',64),baseSplit,0,new string('B',64),"[11,12]")};
+        var checkedIndex=new CreatorWorkspace.ReceiptReviewIndex(gone,(r,d)=>r==restart&&ReferenceEquals(d,gone));
+        Check(restart.NewSplitSubmission&&checkedIndex.ConfirmedRemoval(post,missingIndex,restart),
+            "已审阅替换且核心核实本人删除的分 P 能从排片复检进入执行队列");
+        var observeAgain=new CreatorWorkspace.ReviewHandoff.Observation(video.Bvid,video.Title,0,now);
+        Check(!revisionIndex.ConfirmedRemoval(post,missingIndex,restart)&&
+            !checkedIndex.ConfirmedRemoval(post,missingIndex,restart with{Reason="原因已变化"})&&
+            !checkedIndex.ConfirmedRemoval(post,missingIndex,restart,rightsReturn)&&
+            !checkedIndex.ConfirmedRemoval(post,missingIndex,restart,latest:observeAgain)&&
+            !checkedIndex.ConfirmedRemoval(post,missingIndex,restart with{Aid=2})&&
+            !checkedIndex.ConfirmedRemoval(post with{Updated=gone.Captured},missingIndex,restart)&&
+            !new CreatorWorkspace.ReceiptReviewIndex(conflict,(_,_)=>true)
+                .ConfirmedRemoval(post,new NativeReceiptIndex(conflict),restart)&&
+            !new CreatorWorkspace.ReceiptReviewIndex(gone,(_,_)=>true).ConfirmedRemoval(post,missingIndex,held),
+            "同话冲突、换号、新回读、保护、非分 P 或没有核心证明均不能借用删除资格");
         var multiple=CreatorWorkspace.MissingReviewProtection(post,missingIndex,held with{Reason=rights.Reason});
         Check(multiple is {Online:"目录未见 · 单集停投"}&&multiple.Message.Contains("权利")&&
             multiple.Message.Contains("暂不重发"),"单集停投与独立权利限制同时存在时两项原因都可见");

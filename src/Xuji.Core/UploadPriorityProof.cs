@@ -112,6 +112,9 @@ public sealed partial class Store {
                 if(published.TryGetValue(r.Episode,out var member)&&r.Aid!=member.Video.Aid)continue;
                 if(r.PendingEdit!=null)issues[r.Episode]="编辑待核";
                 else if(r.Action==NativeReview.SexualHold)issues[r.Episode]="涉色情待处理";
+                else if(r.ReviewedRestart&&r.CanSubmitRevision&&posts[r.Episode].ToArray() is [var before]&&
+                        r.Reviewed!.Binds(r,before)&&EligibleReview(r,directory))
+                    issues[r.Episode]=r.Output==""?"修订待出片":"换片已出片，待核稿";
                 else if(r.Action!=NativeReview.Public&&UploadPriorityDirectory.Restriction(r.Reason) is {Length:>0} reason)
                     issues[r.Episode]=reason;
                 else if(r.Action==NativeReview.Stop)issues[r.Episode]="单集停投";

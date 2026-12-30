@@ -13,7 +13,9 @@ public sealed partial class CreatorWorkspace {
         DateTimeOffset Captured,IReadOnlyDictionary<string,int> Counts);
     HomeJournal? homeJournal;
     internal const string RemovedRevisionLabel="原稿已移除 · 待修订";
-    internal static string RemovedRevisionMessage(NativeReview review)=>review.Action switch{
+    internal static string RemovedRevisionMessage(NativeReview review)=>review.NewSplitSubmission?
+        (review.Output==""?"原分 P 已删除，正按确认方案准备新稿。":"原分 P 已删除，新稿已出片。提交前将再次核对本人稿件与各分段。"):
+        review.Action switch{
         NativeReview.First or NativeReview.Second or NativeReview.Repair=>
             $"保留原审核记录，接续{review.Action}前仍须核对投稿设置和素材。",
         _=>"保留原审核记录，按已选方案核对替换原片和投稿设置。"

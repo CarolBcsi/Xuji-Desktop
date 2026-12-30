@@ -415,7 +415,7 @@ public sealed partial class CreatorWorkspace:UserControl {
         var index=NativeReceiptIndex.ForJournal(observed,complete);
         var missing=complete?
             db.MissingReceiptDiagnostics(user.Uid).ToDictionary(m=>m.Aid):null;
-        var revisions=complete?new ReceiptReviewIndex(observed):null;
+        var revisions=complete?new ReceiptReviewIndex(observed,db.RemovedSplitReady):null;
         IReadOnlyDictionary<long,NativeReview>? removalReviews=null;
         WorkNames? names=null;
         var views=records.Select(r=>{
@@ -435,9 +435,9 @@ public sealed partial class CreatorWorkspace:UserControl {
                     var latest=handoff.Latest(r,observed.Captured,DateTimeOffset.UtcNow);
                     info=revisions.CurrentAbsence(r,index,info,latest);
                     if(revisions.AbsentHold(r,index,review,info,latest) is {} held)view=held;
-                    else if(info!=null&&info.Describes(r))view=ApplyAbsence(view,r,index,info);
                     else if(revisions.ConfirmedRemoval(r,index,review,info,latest))
                         view=RemovedRevisionView(view,review!);
+                    else if(info!=null&&info.Describes(r))view=ApplyAbsence(view,r,index,info);
                 }
             }
             if(view.Collection!="待核对"&&view.Collection!=r.Collection.ToString()&&!string.IsNullOrWhiteSpace(view.Collection))return view;

@@ -780,7 +780,7 @@ public sealed partial class AutoQueuePanel : UserControl {
             ObserveHistoricalCandidates(db,account,snapshot!,plan,reviews);
         if(workflowPosts.Length==0)return;
         var index=current?new NativeReceiptIndex(snapshot):null;
-        var revisions=current?new CreatorWorkspace.ReceiptReviewIndex(snapshot):null;
+        var revisions=current?new CreatorWorkspace.ReceiptReviewIndex(snapshot,db.RemovedSplitReady):null;
         Dictionary<long,MissingReceiptDiagnostic>? missing=null;
         foreach(var post in workflowPosts){
             if(post.Uid!=account)continue;
@@ -846,14 +846,14 @@ public sealed partial class AutoQueuePanel : UserControl {
                 workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,held.Online,held.Message);
                 continue;
             }
-            if(record!=null&&record.Describes(post)){
-                workflowMissing[post.Aid]=record;
-                continue;
-            }
-            if(revisions?.ConfirmedRemoval(post,index,review)==true){
+            if(revisions?.ConfirmedRemoval(post,index,review,record)==true){
                 eligiblePredecessors[post.Aid]=review!;
                 workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,
                     CreatorWorkspace.RemovedRevisionLabel,CreatorWorkspace.RemovedRevisionMessage(review!));
+                continue;
+            }
+            if(record!=null&&record.Describes(post)){
+                workflowMissing[post.Aid]=record;
                 continue;
             }
             workflowDirectoryIssues[post]=(post.Stage is "等待排序" or "排序待核" or "入集待核"
