@@ -270,11 +270,12 @@ public sealed partial class CreatorWorkspace {
                 decision=LockCode(post,reviews.GetValueOrDefault(video.Aid));
                 if(receipts.Length==0&&historical!=null)
                     foreach(var prior in historical[video.Aid]){
-                        if(prior.Collection!=target||prior.Episode!=episode||prior.Proof.Observed>DateTimeOffset.UtcNow)continue;
+                        if(prior.Collection!=target||prior.Episode!=episode)continue;
                         if(prior.Proof.SourceCollection>0&&(prior.ShowId!=p.ShowId||prior.Subject!=p.Subject))continue;
-                        long original=prior.Proof.SourceCollection>0?prior.Proof.SourceCollection:target;
-                        var item=new NativeRepairItem(uid,prior.ShowId,prior.Subject,prior.Season,original,episode,video,original,"","","");
-                        if(prior.Proof.Identity==HistoricalRepairEvidence.Key(item)){decision=prior.Proof.Code;break;}
+                        if(prior.Proof.MatchesLocked(uid,prior.ShowId,prior.Subject,prior.Season,target,episode,video)){
+                            decision=prior.Proof.Code;
+                            break;
+                        }
                     }
             }
             MembershipAuditDisplay Row(string code,string reason)=>new(video,episode,target,placed.Id,placed.Position,

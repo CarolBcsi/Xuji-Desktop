@@ -178,7 +178,7 @@ public sealed partial class AutoQueuePanel : UserControl {
     // An expired inspection may keep a parked item discoverable. It may
     // never supply an executable sequence until a fresh account inspection.
     readonly Dictionary<CreatorQueueItem,bool> eligibleHistory=[];
-    HashSet<long> workflowRights=[];
+    Dictionary<NativePost,string> workflowRights=[];
     Dictionary<(long Collection,int Episode),string> revisionReasons=[];
     CreatorQueueWorkflowItem? localActivity;
     CreatorQueueWorkflowSnapshot? recheckSnapshot;
@@ -803,8 +803,8 @@ public sealed partial class AutoQueuePanel : UserControl {
                         review.AutoSplit is {} pending&&Store.FallbackReceipt(review,post,pending)?"待转分 P":review.Action;
                     if(revisions!.CanRevise(post,index,review,video,false,null,null))
                         eligiblePredecessors[post.Aid]=review;
-                    if(review.Reason==NativeReview.OriginalCopyrightRestriction||NativeReview.RightsComplaint(review.Reason))
-                        workflowRights.Add(post.Aid);
+                    if(review.Reason==NativeReview.OriginalCopyrightRestriction)workflowRights[post]="copyright_restricted";
+                    else if(NativeReview.RightsComplaint(review.Reason))workflowRights[post]="rights_complaint";
                 }
                 if(video.State==0&&!NativeReview.TrafficAffected(video.State,video.Reason)&&
                    post.Stage is "已受理" or "入集待核" or "等待排序" or "排序待核" or "已公开入集并核序"){
@@ -872,8 +872,8 @@ public sealed partial class AutoQueuePanel : UserControl {
             return (baseState.State,post.Stage,PostProgress(post.Stage));
         }
         string action=workflowReviewActions.GetValueOrDefault(post.Aid,"");
-        if(online.State is -2 or -4&&action!=NativeReview.SexualHold&&workflowRights.Contains(post.Aid))
-            return (CreatorQueueWorkflowStates.Blocked,"权利限制","原稿详情确认版权限制或权利投诉，本集暂不重投。");
+        if(online.State is -2 or -4&&action!=NativeReview.SexualHold&&workflowRights.TryGetValue(post,out var rights))
+            return (CreatorQueueWorkflowStates.Blocked,"权利限制",CreatorWorkspace.LockHint(rights));
         if(online.State is -2 or -4&&revisionReasons.TryGetValue((post.Collection,post.Episode),out var why)){
             bool pending=why.StartsWith("待出片",StringComparison.Ordinal);
             return (pending?CreatorQueueWorkflowStates.WaitingRender:CreatorQueueWorkflowStates.Blocked,
@@ -1033,8 +1033,9 @@ public sealed partial class AutoQueuePanel : UserControl {
                 replace.Add(key);
                 var synthetic=new CreatorQueueItem(ExtraIndex(),hold.Collection,hold.Show,hold.Episode,
                     hold.Show+(hold.Episode>0?$" 第{hold.Episode}集":""),"","pending","pending",false,true,false,false,null,true,[]);
+                string status=hold.Stage is "权利限制" or "平台限制" or "本集停投"?hold.Stage:"pending";
                 extras.Add(new(synthetic,synthetic.Index,synthetic.Show,synthetic.Episode,synthetic.Collection,synthetic.Title,
-                    "待复核",hold.Stage,null,null,hold.Reason,"",hold.SourceFileName,"","pending","pending",
+                    "待复核",hold.Stage,null,null,hold.Reason,"",hold.SourceFileName,"",status,status,
                     false,false,true,false));
             }
             foreach(var notice in native.Notices){
@@ -1331,7 +1332,9 @@ public sealed partial class AutoQueuePanel : UserControl {
             var item=current??new CreatorQueueWorkflowItem(0,DisplayShow(hold.Collection,hold.Show),hold.Episode,hold.Collection,
                 hold.Show+" 第"+hold.Episode+"集",CreatorQueueWorkflowStates.Blocked,hold.Stage,null,null,"",
                 hold.Reason,hold.SourceFileName,"","","pending",false,false,true,false);
+            bool protectedEpisode=hold.Stage is "权利限制" or "平台限制" or "本集停投";
             rows[key]=item with{State=CreatorQueueWorkflowStates.Blocked,Stage=hold.Stage,BlockingReason=hold.Reason,
+                RenderState=protectedEpisode?hold.Stage:item.RenderState,UploadState=protectedEpisode?hold.Stage:item.UploadState,
                 SourceFileName=hold.SourceFileName,Review=true};
         }
         foreach(var notice in NativePlan.Notices){

@@ -330,7 +330,7 @@ internal static class NativeLibraryQueue {
         var bindings=db.NativeSubjectsFor(uid);
         var groups=owners.ToLookup(s=>s.Season);
         var entries=db.BangumiEntries().ToDictionary(e=>e.Id);
-        var present=directory?.Videos.Select(v=>v.Aid).ToHashSet();
+        var present=directory?.Videos.ToLookup(v=>v.Aid);
         if(returns.Length>0){
             // The original receipt stays keyed to the old collection. Never allow
             // a freshly bound folder to erase a restriction or a pending write.
@@ -362,13 +362,23 @@ internal static class NativeLibraryQueue {
             var (collection,ep,aid,showId,subject,season,proof)=restriction;
             string id=collection.ToString(CultureInfo.InvariantCulture);
             if(!proof.Prohibited||aid<=0||ep<=0||collection<=0||subject<=0||season<=0||
-               present?.Contains(aid)==true||groups[id].ToArray() is not [var owner]||owner.Id!=showId||
+               groups[id].ToArray() is not [var owner]||owner.Id!=showId||
                bindings.GetValueOrDefault(showId)!=subject||!entries.TryGetValue(subject,out var entry))continue;
             if(!ordinals.TryGetValue(showId,out var ordinal))ordinals[showId]=ordinal=db.LocalOrdinal(owner,entry);
             if(ordinal!=season)continue;
+            string location="";
+            if(directory!=null&&present!.Contains(aid)){
+                // The original can remain in the account when its collection
+                // disappears. Only show this hold for the exact locked original.
+                long original=proof.SourceCollection>0?proof.SourceCollection:collection;
+                if(present[aid].Take(2).ToArray() is not [var video]||
+                   !proof.MatchesLocked(uid,showId,subject,season,collection,ep,video)||
+                   directory.Seasons.Any(g=>g.Id==original||g.Members.Contains(aid)))continue;
+                if(!directory.Seasons.Any(g=>g.Id==collection))location="原合集未见 · ";
+            }
             var display=proof.Display;
             holds.TryAdd((id,ep),new(id,showId,owner.Site,ep,display.Stage,
-                $"历史稿 av{aid} · {display.Message}",""));
+                $"{location}历史稿 av{aid} · {display.Message}",""));
         }
         return holds;
     }

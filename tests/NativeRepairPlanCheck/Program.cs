@@ -153,6 +153,23 @@ MediaLibraryPaths.Save(db,MediaLibraryPaths.ReadForEdit(),folders);
 string raw=MediaLibraryPaths.EpisodePath(folders.Download,Show,3);
 Directory.CreateDirectory(Path.GetDirectoryName(raw)!);
 using(var sample=File.Create(raw))sample.SetLength(2*1024*1024);
+var noCollection=current with{Seasons=[]};
+var listedLock=NativeLibraryQueue.Build(db,noCollection,Uid,default);
+Check(listedLock.Holds.Any(h=>h is {Collection:"71",Episode:3,Stage:"权利限制"}&&h.Reason.Contains("原合集未见")&&
+         h.Reason.Contains("版权限制")&&h.Reason.Contains("av3"))&&
+    !listedLock.Pending.Any(p=>p.Collection==71&&p.Raw.Episode==3)&&
+    !listedLock.Schedule.Any(p=>p.Collection=="71"&&p.Episode==3)&&
+    !listedLock.Snapshot.Queue.Items.Any(i=>i.Collection=="71"&&i.Episode==3),
+    "仍在账号的锁定历史稿按已核实的原因展示和保护，不被缺合集提示遮盖");
+bool OldLabel(CreatorDirectory snapshot,long uid=Uid)=>NativeLibraryQueue.Build(db,snapshot,uid,default)
+    .Holds.Any(h=>h.Collection=="71"&&h.Episode==3&&h.Reason.Contains("原合集未见"));
+Check(!OldLabel(noCollection,Uid+1)&&!OldLabel(current)&&
+    !OldLabel(noCollection with{Seasons=[group with{Id=81}]})&&
+    !OldLabel(noCollection with{Videos=[original with{State=0,Reason="公开"}]})&&
+    !OldLabel(noCollection with{Videos=[original with{Bvid="BV0000000013"}]})&&
+    !OldLabel(noCollection with{Videos=[original with{Title="已改名"}]})&&
+    !OldLabel(noCollection with{Videos=[original with{Reason="待确认"}]}),
+    "换号、原合集回来、移入其他合集、重新公开、换稿或新原因均不用旧标签");
 var guarded=NativeLibraryQueue.Build(db,vanished,Uid,default);
 Check(guarded.Files==1&&guarded.Holds.Any(h=>h is {Collection:"71",Episode:3,Stage:"权利限制"}&&h.Reason.Contains("av3"))&&
     !guarded.Pending.Any(p=>p.Collection==71&&p.Raw.Episode==3)&&
@@ -243,6 +260,11 @@ var updated=current with{Captured=DateTimeOffset.UtcNow,Seasons=[group with{Id=7
 Check(!Plan(updated).Ready,"已重绑但恢复未完成时暂停");
 var afterRemoval=vanished with{Captured=DateTimeOffset.UtcNow,Seasons=[vanished.Seasons[0] with{Id=72}]};
 void CheckReboundHold(string phase){
+    var locked=NativeLibraryQueue.Build(db,afterRemoval with{Videos=[original]},Uid,default);
+    Check(locked.Holds.Any(h=>h is {Collection:"72",Episode:3,Stage:"权利限制"}&&h.Reason.Contains("av3"))&&
+        !locked.Holds.Any(h=>h.Collection=="72"&&h.Episode==3&&h.Reason.Contains("原合集未见"))&&
+        !locked.Pending.Any(p=>p.Collection==72&&p.Raw.Episode==3),
+        phase+"仍存在的历史稿以旧编号核对锁定原因，新合集存在时不显示缺合集");
     var held=NativeLibraryQueue.Build(db,afterRemoval,Uid,default);
     Check(held.Holds.Any(h=>h is {Collection:"72",Episode:3,Stage:"权利限制"}&&h.Reason.Contains("av3"))&&
         !held.Pending.Any(p=>p.Collection==72&&p.Raw.Episode==3)&&

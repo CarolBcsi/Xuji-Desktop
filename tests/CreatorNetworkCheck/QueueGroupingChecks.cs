@@ -120,8 +120,15 @@ static partial class Program
         Set(panel,"workflowOnlineStates",new Dictionary<long,(int,string)>{{101,(-30,"审核中")}});
         Check(project(accepted).Stage=="审核中","原稿重新出现优先采用线上状态");
         Set(panel,"workflowOnlineStates",new Dictionary<long,(int,string)>{{101,(-2,"退回")}});
-        Set(panel,"workflowRights",new HashSet<long>{101});
-        Check(project(accepted).Stage=="权利限制","已核实的原稿权利原因不误显示普通退回");
+        var rights=new Dictionary<NativePost,string>{{accepted,"copyright_restricted"}};
+        Set(panel,"workflowRights",rights);
+        Check(project(accepted).Stage=="权利限制"&&project(accepted).Reason.Contains("版权限制")&&
+              !project(accepted).Reason.Contains("投诉"),"已核实的版权原因不误显示普通退回或权利投诉");
+        Set(panel,"workflowOnlineStates",new Dictionary<long,(int,string)>{{101,(-4,"锁定")}});
+        rights[accepted]="rights_complaint";
+        Check(project(accepted).Stage=="权利限制"&&project(accepted).Reason.Contains("权利投诉")&&
+              !project(accepted).Reason.Contains("版权限制")&&project(accepted with{Bvid="BV0000000888"}).Stage!="权利限制",
+              "同一原稿的投诉和版权限制分别显示，替换稿不继承原稿提示");
         var due=DateTimeOffset.UtcNow.AddHours(1);
         Set(panel,"workflowRefusals",new Dictionary<NativePost,DateTimeOffset>{{post,due}});
         Check(project(post).Reason.Contains("HTTP 406")&&project(post).Reason.Contains(due.ToLocalTime().ToString("HH:mm:ss"))&&
@@ -209,6 +216,17 @@ static partial class Program
             Check(changed.Stage==expected&&changed.State!=CreatorQueueWorkflowStates.Completed&&changed.ControlKey==null,
                 "已核序后状态变化优先采用当前观察 "+expected);
         }
+        var missingHold=new NativeQueuePlan(new(DateTimeOffset.UtcNow,new([]),new([],[])),[],0,0,1,[]){
+            Holds=[new("74","test","测试",3,"权利限制","原合集未见 · 历史稿 av3 · 版权限制","")]};
+        typeof(AutoQueuePanel).GetProperty("NativePlan",Flags)!.SetValue(panel,missingHold);
+        Set(panel,"workflowPosts",Array.Empty<NativePost>());
+        Set(panel,"directory",current);
+        typeof(AutoQueuePanel).GetMethod("ShowFullPlan",Flags)!.Invoke(panel,[new CreatorQueueIndex([]),emptyPick]);
+        typeof(AutoQueuePanel).GetMethod("PublishWorkflowSnapshot",Flags)!.Invoke(panel,null);
+        var restricted=CreatorCommandServer.SafeQueueSnapshot(panel.WorkflowSnapshot).Items.Single(i=>i.Collection=="74");
+        Check(restricted is {State:CreatorQueueWorkflowStates.Blocked,Stage:"权利限制",RenderState:"权利限制",UploadState:"权利限制",
+            Enabled:false,ExecutionSequence:null,ControlKey:null}&&restricted.BlockingReason.Contains("版权限制"),
+            "旧合集未见时排片、出片和上传列均展示历史限制，没有执行序号或控制键");
         panel.EndSession();
         QueuePredecessorChecks();
         QueueHistoricalChecks();

@@ -24,13 +24,19 @@ internal sealed record HistoricalRepairEvidence(string Identity,string Code,long
     internal bool SameDecision(HistoricalRepairEvidence? current,DateTimeOffset now)=>
         current!=null&&current.Observed>=Observed&&current.Observed<=now&&this with{Observed=current.Observed}==current;
     internal bool Prohibited=>Code is "rights_complaint" or "copyright_restricted" or "publication_restricted" or "sexual_hold";
+    internal bool MatchesLocked(long uid,string show,int subject,int season,long collection,int episode,DirectoryVideo video){
+        if(!Prohibited||video.State!=-4||Observed>DateTimeOffset.UtcNow)return false;
+        long original=SourceCollection>0?SourceCollection:collection;
+        return Identity==Key(new(uid,show,subject,season,original,episode,video,original,"","",""));
+    }
     internal bool Candidate=>Code is "edit_attempt" or "repost_allowed" or "edit_disabled" or "edit_denied" or "locked";
     internal bool Due(DateTimeOffset now)=>now<Observed||Code=="rights_unverified"||now-Observed>=
         (Prohibited?TimeSpan.FromHours(12):Candidate?TimeSpan.FromMinutes(30):
             Code=="copyright_type_3_stable"&&Cid>0?TimeSpan.FromHours(6):
             Code=="under_review"?TimeSpan.FromMinutes(2):TimeSpan.FromMinutes(10));
     internal (string Stage,string Message) Display=>Code switch{
-        "rights_complaint" or "copyright_restricted"=>("权利限制","原稿详情已确认版权限制或权利投诉，保留原稿，暂停本集投稿。"),
+        "rights_complaint"=>("权利限制","权利投诉，保留原稿，请在创作中心核对投诉与申诉结果。"),
+        "copyright_restricted"=>("权利限制","版权限制，请核对授权，本集暂不重投。"),
         "publication_restricted"=>("平台限制","原稿详情明确限制投稿，保留原稿，暂停本集投稿。"),
         "sexual_hold"=>("本集停投","原稿详情触发本集内容停投条件。"),
         "under_review"=>("修改审核中","平台仍在审核该稿件，自动回查，不重复提交。"),
