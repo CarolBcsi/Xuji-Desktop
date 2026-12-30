@@ -6,7 +6,7 @@ public sealed partial class NativeCreator {
     // Read the owner explanation before allocating an encoder. A list may
     // show only the generic text, even for a specific restriction.
     internal async Task<bool> ReviewBeforePreparationAsync(Store db,NativeReview row,CreatorDirectory directory,
-        Func<bool> current,CancellationToken ct){
+        Func<bool> current,OwnerReadPace pace,CancellationToken ct){
         if(row.Restricted||row.Action==NativeReview.SexualHold||row.PendingEdit!=null)return false;
         if(row.RemovedSource!=null||row.Reason==NativeReview.ConfirmedRemoval)return true;
         if(!current()||Account is not {} user||user.Uid!=row.Uid||!db.EligibleReview(row,directory))return false;
@@ -20,14 +20,18 @@ public sealed partial class NativeCreator {
            db.RemovedCopyrightProtected(post))return false;
         var now=DateTimeOffset.UtcNow;
         var key=(row.Uid,row.Aid);
+        IDisposable? turn;
         lock(returnReadAfter){
             if(returnReadAfter.TryGetValue(key,out var held)&&held.Digest==post.Sha256&&held.Next>now)return false;
+            ct.ThrowIfCancellationRequested();
+            if((turn=pace.TryBegin())==null)return false;
             if(returnReadAfter.Count>=256){
                 foreach(var expired in returnReadAfter.Where(x=>x.Value.Next<=now).Select(x=>x.Key).ToArray())
                     returnReadAfter.Remove(expired);
             }
             returnReadAfter[key]=(post.Sha256,now.AddMinutes(2));
         }
+        using var lease=turn;
         bool allowed=false;
         try{
             if(matches.Length==0){

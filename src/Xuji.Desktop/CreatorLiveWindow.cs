@@ -292,12 +292,13 @@ public sealed partial class CreatorWorkspace:UserControl {
         rights.SelectedIndex=0;origin.Clear();tid.ItemsSource=null;overrides.Clear();result.Text="未提交";bar.Value=0;Controls();
     }
     CreatorFlowIssue step=new("投稿工作台");
-    void RecordIssue(Exception error,bool deferred=false){
-        lastWorkflowIssue=new(DateTimeOffset.UtcNow,step.Stage,step.Subject,step.Episode,
-            step.Code(error),step.Explain(error),deferred);
+    void RecordIssue(Exception error,bool deferred=false,CreatorFlowIssue? source=null){
+        var issue=source??step;
+        lastWorkflowIssue=new(DateTimeOffset.UtcNow,issue.Stage,issue.Subject,issue.Episode,
+            issue.Code(error),issue.Explain(error),deferred);
         try{
             using var db=new Store(RuntimePaths.Database);
-            db.RecordCreatorIssue(step,error,deferred);
+            db.RecordCreatorIssue(issue,error,deferred);
         }catch(Exception){
             // A busy or unavailable database must not obscure the original failure.
         }

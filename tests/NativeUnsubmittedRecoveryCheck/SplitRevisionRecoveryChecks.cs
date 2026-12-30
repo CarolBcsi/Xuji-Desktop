@@ -92,7 +92,7 @@ internal static partial class DeletedReceiptChecks {
         probe.Answer=_=>Reply("请修改后重新投稿");
         check(await Read()!=null&&db.HasCorrectableSplitProof(old,row),"重新确认可修后可恢复");
         probe.Answer=_=>Reply("请修改后重新投稿",ids:[401,403,402]);
-        check(!await client.ReviewBeforePreparationAsync(db,row,directory,()=>true,default)&&!db.HasCorrectableSplitProof(old,row),
+        check(!await client.ReviewBeforePreparationAsync(db,row,directory,()=>true,new OwnerReadPace(),default)&&!db.HasCorrectableSplitProof(old,row),
             "出片前查到原稿视频编号变化，撤销旧决定");
         probe.Answer=_=>Reply("请修改后重新投稿");
         check(await Read()!=null&&db.HasCorrectableSplitProof(old,row),"原稿视频编号与可修原因重新核实");

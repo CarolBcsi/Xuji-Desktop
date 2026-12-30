@@ -208,6 +208,16 @@ static partial class Program {
         var incidentPicker=Read<ComboBox>(pane,"incidentPicker");
         Check(incidentPicker.Items.Count>=4&&incidentPicker.Visibility==System.Windows.Visibility.Visible,
             "查漏页提供可直接切换的异常作品筛选");
+        var homeIssues=Read<Button>(pane,"incidentHome");
+        Check(homeIssues.Visibility==System.Windows.Visibility.Visible&&homeIssues.Content.ToString()!.Contains("部")&&
+            homeIssues.ToolTip!.ToString()!.Contains("锁定 4 条"),"投稿首页显示异常作品数量和锁定总量");
+        homeIssues.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent,homeIssues));
+        var opened=Read<TabControl>(pane,"tabs");
+        Check(opened.SelectedIndex==4&&Read<Expander>(pane,"membershipAuditSection").IsExpanded,
+            $"从投稿首页一键打开锁定及原合集未见的稿件，页 {opened.SelectedIndex}，可切换 {Read<ComboBox>(pane,"pagePicker").IsEnabled}，{opened.Visibility}");
+        var issueRows=grid.Items.Cast<object>().Select(row=>((DirectoryVideo)row.GetType().GetProperty("Video")!.GetValue(row)!).Aid);
+        Check(issueRows.Order().SequenceEqual(new long[]{2,562,563,564,566,570,571})&&db.Control().Intent=="stopped",
+            "只显示锁定和两个缺失合集中受影响的原稿，包含已在其他合集的冲突项，不启动工作流");
         var targetItem=incidentPicker.Items.Cast<object>().Single(x=>x.ToString()!.Contains(shows[1]));
         filter.SelectedIndex=0;
         Read<TextBox>(pane,"membershipAuditQuery").Clear();
@@ -232,7 +242,8 @@ static partial class Program {
             (await Page(new{offset=0,limit=4,state="needs_add"})).GetProperty("total").GetInt32()==0,
             "陈旧目录不声称已核验，不产生待补项");
         Check(stale.GetProperty("summary").GetProperty("incidents").ValueKind==JsonValueKind.Null&&
-            Read<ComboBox>(pane,"incidentPicker").Visibility==System.Windows.Visibility.Collapsed,"过期目录不冒充当前异常，隐藏作品入口");
+            Read<ComboBox>(pane,"incidentPicker").Visibility==System.Windows.Visibility.Collapsed&&
+            homeIssues.Visibility==System.Windows.Visibility.Collapsed,"过期目录不冒充当前异常，隐藏作品入口");
         var routedStale=await Mcp(firstPage,true);
         Check(!routedStale.GetProperty("current").GetBoolean()&&!routedStale.GetProperty("snapshot").GetProperty("current").GetBoolean(),
             "desktop_control 与原生快照同时标明过期");

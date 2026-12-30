@@ -180,7 +180,7 @@ public sealed partial class CreatorWorkspace {
                         Available,Valid,token).ConfigureAwait(false);}
                     catch(Exception error)when(NativeCreator.VerificationRequired(error)){
                         await Dispatcher.InvokeAsync(()=>{
-                            if(Current()&&client==active&&active.Account==owner&&!VerificationPending)WaitForPlatform(error);
+                            if(Current()&&client==active&&active.Account==owner&&!VerificationPending)WaitForPlatform(error,new("公开原稿分 P 核对"));
                         });
                     }
                 }
@@ -225,7 +225,7 @@ public sealed partial class CreatorWorkspace {
                     if(row.Restricted){
                         if(!Store.TrafficDirectoryMatches(row,directory,now)||!Store.AutomaticReview(row,directory))continue;
                     }else if(!EligibleForParallel(row,uploading,reference,read)||active==null||
-                        !await active.ReviewBeforePreparationAsync(read,row,reference,Valid,token).ConfigureAwait(false))continue;
+                        !await active.ReviewBeforePreparationAsync(read,row,reference,Valid,ownerReads,token).ConfigureAwait(false))continue;
                     if(!Valid())return null;
                     var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
                     if(row.Split==null&&tail.Length==0)continue;
@@ -351,6 +351,7 @@ public sealed partial class CreatorWorkspace {
         }catch(OperationCanceledException)when(token.IsCancellationRequested){}
         catch(Exception error)when(error is not OutOfMemoryException){
             if(!Current())return;
+            if(WaitForPlatform(error,new("后台出片前核对原稿",subject,episode)))return;
             skippedInput=work.Local is {} input&&permit.DeferLocalInput(input,error,DateTimeOffset.UtcNow);
             skippedRender=!skippedInput&&reservedLocal!=null&&!token.IsCancellationRequested&&
                 permit.DeferPriorityPreparation(reservedLocal,error,DateTimeOffset.UtcNow);

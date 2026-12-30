@@ -3,6 +3,7 @@ using Xuji.Core;
 namespace Xuji.Desktop;
 
 public sealed partial class CreatorWorkspace {
+    readonly OwnerReadPace ownerReads=new();
     CancellationTokenSource? lockRead;
     DateTimeOffset nextLockRead;
     readonly Dictionary<long,DateTimeOffset> lockRetry=new();
@@ -17,7 +18,7 @@ public sealed partial class CreatorWorkspace {
     // not next in the upload order. This loop has no transfer or submit path.
     async Task CheckLockedArchives(NativeCreator active,NativeIdentity owner,NativeAutoSlot grant,CreatorDirectory directory){
         var now=DateTimeOffset.UtcNow;
-        if(lockRead!=null||now<nextLockRead||MaintenanceGrant!=grant||!ReferenceEquals(active.Directory,directory)||
+        if(lockRead!=null||VerificationPending||now<nextLockRead||MaintenanceGrant!=grant||!ReferenceEquals(active.Directory,directory)||
            !ReferenceEquals(active.Account,owner)||!directory.Videos.Any(x=>x.State==-4)||!NativeRepairPlan.Complete(directory))return;
         using var scope=new CancellationTokenSource();
         lockRead=scope;
@@ -25,7 +26,7 @@ public sealed partial class CreatorWorkspace {
         var ct=scope.Token;
         int episode=0;
         int changed=0;
-        bool Current()=>!ct.IsCancellationRequested&&!closed&&slot==grant&&client==active&&
+        bool Current()=>!ct.IsCancellationRequested&&!closed&&!VerificationPending&&slot==grant&&client==active&&
             ReferenceEquals(active.Account,owner)&&ReferenceEquals(active.Directory,directory)&&
             NativeRepairPlan.CurrentTimestamp(directory.Captured,DateTimeOffset.UtcNow)&&grant.ValidAt(DateTimeOffset.UtcNow);
         void RefreshOutcomes(){
@@ -45,7 +46,10 @@ public sealed partial class CreatorWorkspace {
             },ct);
             foreach(var candidate in rows){
                 if(!Current()||MaintenanceGrant!=grant)break;
-                if(episode!=0)await Task.Delay(TimeSpan.FromSeconds(4),ct);
+                // Only this background lane waits. A render may skip a busy
+                // probe and scan for unrelated local work without sleeping.
+                while(Current()&&ownerReads.Remaining is var delay&&delay>TimeSpan.Zero)
+                    await Task.Delay(delay,ct);
                 if(!Current()||MaintenanceGrant!=grant)break;
                 var row=candidate.Review;
                 episode=row.Episode;
@@ -59,6 +63,8 @@ public sealed partial class CreatorWorkspace {
                         grant.SameWorkflow(db,owner.Uid,DateTimeOffset.UtcNow);
                     if(!Valid())continue;
                     if(candidate.Historical is {} target){
+                        using var turn=ownerReads.TryBegin();
+                        if(turn==null){lockRetry.Remove(row.Aid);nextLockRead=default;continue;}
                         var evidence=await active.InspectOriginalAsync(candidate.Post,row,timeout.Token);
                         if(!Valid()||MaintenanceGrant!=grant)continue;
                         if(db.SaveWorkflowInspection(target,directory,evidence,grant,timeout.Token)){
@@ -68,7 +74,7 @@ public sealed partial class CreatorWorkspace {
                     }else{
                         // Use the same identity, CID and account checks as the
                         // render gate. A positive result grants no work here.
-                        await active.ReviewBeforePreparationAsync(db,row,directory,Valid,timeout.Token);
+                        await active.ReviewBeforePreparationAsync(db,row,directory,Valid,ownerReads,timeout.Token);
                         if(!Current()||MaintenanceGrant!=grant)break;
                         if(!db.NativeReviews(owner.Uid).Contains(row))changed++;
                     }
@@ -86,14 +92,14 @@ public sealed partial class CreatorWorkspace {
             RefreshOutcomes();
         }catch(OperationCanceledException)when(ct.IsCancellationRequested){}
         catch(Exception e)when(e is not OutOfMemoryException){
-            if(!Current())return;
+            if(closed||client!=active||!ReferenceEquals(active.Account,owner)||slot!=grant)return;
+            if(WaitForPlatform(e,new("锁定原稿回查",0,episode))||!Current())return;
             try{
                 using var log=new Store(RuntimePaths.Database);
                 if(NativeCreator.DailyQuotaReached(e)||NativeCreator.SubmissionFrequencyRestricted(e)){
                     RememberPostingLimit(log,owner.Uid,e);
                     nextLockRead=DateTimeOffset.UtcNow.AddMinutes(10);
-                }else if(WaitForPlatform(e))return;
-                else if(NativeCreator.NeedsLogin(e)||NativeCreator.RequiresPause(e)){
+                }else if(NativeCreator.NeedsLogin(e)||NativeCreator.RequiresPause(e)){
                     if(NativeCreator.RequiresPause(e))try{profile.Pause();}catch(System.IO.IOException){}
                     StopAutomaticRun("账号登录已失效或平台要求验证，停止继续提交。");
                 }

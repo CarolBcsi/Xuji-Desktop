@@ -42,7 +42,9 @@ public sealed partial class CreatorWorkspace
             else if(historical!=null)(post,review)=historical.InspectionKeys();
             if((post==null)!=(review==null))
                 return Reply(false,"unknown","本账号没有这份稿件的唯一回执或可核实的公开历史。");
-            if(DateTimeOffset.UtcNow<nextReceiptInspection)
+            if(VerificationPending)return Reply(false,"deferred",VerificationLabel);
+            using var turn=DateTimeOffset.UtcNow<nextReceiptInspection?null:ownerReads.TryBegin();
+            if(turn==null)
                 return Reply(false,"deferred","请稍后再定点查询，当前回执未变更。");
             nextReceiptInspection=DateTimeOffset.UtcNow.AddSeconds(3);
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));

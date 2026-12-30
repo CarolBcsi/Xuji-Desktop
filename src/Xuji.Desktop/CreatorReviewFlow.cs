@@ -150,7 +150,7 @@ public sealed partial class CreatorWorkspace {
             var tail=row.Split==null?ResolveReviewTail(row.Tail):row.Tail;
             if(row.Split==null&&tail.Length==0)continue;
             if(!db.EligibleReview(row,directory)||client is not {} active)continue;
-            if(!row.Restricted&&!await active.ReviewBeforePreparationAsync(db,row,directory,Current,ct))continue;
+            if(!row.Restricted&&!await active.ReviewBeforePreparationAsync(db,row,directory,Current,ownerReads,ct))continue;
             step=new("核验原片并生成修订成片",0,row.Episode);
             reviewGrid.SelectedItem=row;
             var work=$"{ReviewName(row)} · 第 {row.Episode} 集";

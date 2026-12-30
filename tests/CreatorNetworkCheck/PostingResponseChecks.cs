@@ -100,6 +100,32 @@ static partial class Program {
             Check(NativeCreator.VerificationRequired(problem)&&NativeCreator.RequiresPause(problem)&&
                 NativeCreator.ResponseCode(problem)==code&&!CreatorReadRecovery.Temporary(problem),"平台限制码单独门控 "+code);
         }
+        const string archive="/x/vupre/web/archive/view";
+        var hold=Exchange(HttpMethod.Get,archive,412);
+        Check(NativeCreator.ResponseEndpoint(hold)==archive&&
+            NativeCreator.ResponseEndpoint(Failure(archive+"?token=private","", -412))==archive&&
+            NativeCreator.ResponseEndpoint(Exchange(HttpMethod.Get,"/x/private/123456789",412))==null&&
+            !new CreatorFlowIssue("核查",0,0).Details(hold).Contains("PRIVATE_VALUE"),
+            "验证日志只标出固定接口，排除账号、查询参数和未知路径");
+        using(var service=new SiteGateway(HttpStatusCode.OK,"{}",null))
+        using(var transport=new NativeCreatorTransport(new CookieContainer(),service,service)){
+            transport.WaitForVerification(DateTimeOffset.UtcNow.AddSeconds(-1),412);
+            using var one=new HttpRequestMessage(HttpMethod.Get,"https://member.bilibili.com"+archive);
+            using var two=new HttpRequestMessage(HttpMethod.Get,"https://member.bilibili.com/x2/creative/web/season");
+            using var put=new HttpRequestMessage(HttpMethod.Put,"https://example.test/part");
+            using var sent=transport.Site.SendAsync(one,default).GetAwaiter().GetResult();
+            var pending=transport.Site.SendAsync(two,default);
+            Check(!pending.IsCompleted&&service.Calls==1,"刚恢复的账号读取分散执行，连续核查不突发");
+            using var part=transport.Storage.SendAsync(put,default).GetAwaiter().GetResult();
+            Check(service.Calls==2&&!pending.IsCompleted,"账号查询间隔不阻塞上传分片");
+            var until=DateTimeOffset.UtcNow.AddMinutes(10);
+            transport.WaitForVerification(until,412);
+            try{using var unexpected=pending.GetAwaiter().GetResult();throw new Exception("在等待期间不应再发送请求");}
+            catch(InvalidDataException error){
+                Check(service.Calls==2&&NativeCreator.VerificationDeadline(error)==until,
+                    "等待中遇到新的平台限制，请求发出前重新校验，不重试");
+            }
+        }
         var state=default(VerificationWindow);
         foreach(int minutes in new[]{5,10,20,30,30}){
             var at=state==default?now:state.Until;

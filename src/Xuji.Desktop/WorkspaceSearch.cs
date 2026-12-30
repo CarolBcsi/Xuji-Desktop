@@ -32,6 +32,7 @@ public partial class MainWindow {
         new("RemovedRevision","移除后待修订","本机回执","删除后修订 已删除待修订 原稿已移除 接续修订",w=>w.OpenJournalShortcut("revision",true)),
         new("Restricted","退回或受限","本机回执","锁定 限流 退稿 退回 仅自己可见",w=>w.OpenJournalShortcut("restricted",true)),
         new("InReview","审核中","本机回执","审核进度 待审核 审核结果",w=>w.OpenJournalShortcut("audit",true)),
+        new("AccountIncidents","合集与锁定","回执与核序","合集解散 合集消失 账号入集查漏 原合集未见 异常稿件 批量锁定 权利投诉 版权限制",w=>w.OpenIncidentShortcut()),
         new("Membership","待核入集","本机回执","回查入集 等待入集 未入集 缺失合集",w=>w.OpenJournalShortcut("membership",true)),
         new("ReviewLog","审核与修订","投稿与回查","修订 编辑旧稿 加长修订 审核记录 复审",w=>w.PostTool(5)),
         new("CaptionLabels","字幕标注核对","稿件与合集","字幕标注 字幕差异 合集字幕 标题不一致 简繁不一致 合集展示名 单集展示名 合集总名",w=>w.OpenCaptionLabels()),
@@ -128,6 +129,10 @@ public partial class MainWindow {
         var pane=EnsureCreator();
         if(!pane.TryBrowsePostPage(1,false)||!pane.ShowCaptionLabels())
             Status.Text="请先登录并同步账号目录，再查看合集和单集的字幕标注。";
+    }
+    void OpenIncidentShortcut(){
+        ShowCreator();
+        if(!EnsureCreator().OpenAccountIncidents())Status.Text="正在核对账号，稍后可查看合集与锁定。";
     }
     void OpenJournalShortcut(string state,bool localOnly){
         ShowCreator();

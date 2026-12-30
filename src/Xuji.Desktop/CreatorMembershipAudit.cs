@@ -128,7 +128,8 @@ public sealed partial class CreatorWorkspace {
         var words=CreatorVisual.Terms(membershipAuditQuery.Text);
         var collection=(incidentPicker.SelectedItem as IncidentSeries)?.CollectionId??0;
         var rows=collection==0&&filter=="all"&&words.Length==0?cache.Rows:cache.Rows.Where(r=>
-            (collection==0||r.Collection==collection)&&AuditMatches(r,filter)&&words.All(r.Matches)).ToArray();
+            (collection<0?r.CollectionMissing||r.LockDecision!=null:collection==0||r.Collection==collection)&&
+            AuditMatches(r,filter)&&words.All(r.Matches)).ToArray();
         if(membershipAuditGrid.ItemsSource is MembershipAuditDisplay[] previous&&previous.SequenceEqual(rows))return;
         var selected=membershipAuditGrid.SelectedItem as MembershipAuditDisplay;
         membershipAuditGrid.ItemsSource=rows;
@@ -335,6 +336,7 @@ public sealed partial class CreatorWorkspace {
             FilterMembershipAudit();
             int Count(string code)=>cache.StateCounts[code];
             membershipAuditNote.Text=cache.DirectoryStatus!="current"?"目录不完整或已过期，等待同步后重新核验。":
+                (cache.Incidents.Length==0?"":$"原合集未见 {cache.Incidents.Count(g=>g.Missing)} · 锁定 {cache.Incidents.Sum(g=>g.Locked)} · ")+
                 $"待补入 {Count("needs_add")} · 入集待核 {Count("membership_check")} · 待核序 {Count("needs_order")} · "+
                 $"需核对 {Count("review")} · 重复 {Count("duplicate_episode")} · 已归位 {Count("ordered")} · 共 {rows.Length} 稿"+
                 (cache.PendingOutsideDirectory>0?$" · 另有 {cache.PendingOutsideDirectory} 条回执待目录匹配":"");

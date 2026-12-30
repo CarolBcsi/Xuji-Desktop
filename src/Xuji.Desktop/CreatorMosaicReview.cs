@@ -36,7 +36,7 @@ public sealed partial class CreatorWorkspace {
         };
         var ordering=HoldAction("QuickOrder","排片顺序");
         ordering.Click+=(_,_)=>ShowQueueTool(true);
-        return new WrapPanel{Margin=new(0,0,0,6),Children={holdsLink,reviewHome,batchLink,ordering,custom,space}};
+        return new WrapPanel{Margin=new(0,0,0,6),Children={incidentHome,holdsLink,reviewHome,batchLink,ordering,custom,space}};
     }
 
     MosaicKey? SavedKey(PostingHold? item){

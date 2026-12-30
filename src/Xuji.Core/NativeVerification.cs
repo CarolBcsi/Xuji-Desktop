@@ -34,6 +34,16 @@ public sealed partial class NativeCreator {
         error.Data[responseCodeKey]=code;
         return error;
     }
+    // Log only fixed, known routes. Dynamic path components may include a
+    // media key. Never persist the address, query string or request content.
+    static InvalidDataException WithVerificationRoute(InvalidDataException error,string? path){
+        if(path is "/x/web/archives" or "/x2/creative/web/seasons" or "/x2/creative/web/season" or
+            "/x2/creative/web/season/section" or "/x2/creative/web/season/section/edit" or
+            "/x/vupre/web/archive/view" or "/x/vupre/web/archive/pre" or "/x/vupre/web/archive/human/type2/list" or
+            "/x/vu/web/add/v3" or EditRoute or "/x/web-interface/nav" or "/preupload")
+            error.Data[responseEndpointKey]=path;
+        return error;
+    }
     static bool Challenge(HttpResponseMessage response)=>(int)response.StatusCode is 403 or 412 or 429||
         (int)response.StatusCode is 408 or 500 or 502 or 503 or 504&&
         (response.Headers.Contains("Retry-After")||response.Headers.Contains("cf-mitigated"));

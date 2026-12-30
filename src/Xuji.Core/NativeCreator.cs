@@ -70,7 +70,7 @@ public sealed partial class NativeCreator : IDisposable {
     static async Task<JsonElement> Send(NativeCreatorTransport.Endpoint client,HttpRequestMessage request,CancellationToken ct,bool allowMissing=false){
         using(request)
         using(var response=await client.SendAsync(request,ct).ConfigureAwait(false)){
-            if(Challenge(response))throw VerificationResponse(response);
+            if(Challenge(response))throw WithVerificationRoute(VerificationResponse(response),request.RequestUri?.AbsolutePath);
             if(allowMissing&&response.StatusCode==HttpStatusCode.NotFound)return default;
             if(!response.IsSuccessStatusCode&&await TemporaryGateway(response,ct).ConfigureAwait(false))
                 throw new GatewayFailure(response.StatusCode,request.Method,SafeEndpoint(request.RequestUri?.AbsolutePath??""));
@@ -89,12 +89,12 @@ public sealed partial class NativeCreator : IDisposable {
         endpoint=SafeEndpoint(endpoint);
         if(N(root,"code") is not long code)throw new InvalidDataException("响应缺少状态码。");
         if(code==-101)throw Expired();
-        if(code is -352 or -412 or -429 or -509 or -702 or 403 or 412 or 429)throw Verification(code);
+        if(code is -352 or -412 or -429 or -509 or -702 or 403 or 412 or 429)throw WithVerificationRoute(Verification(code),endpoint);
         if(code!=0){
             var text=S(root,"message");
             if(string.IsNullOrWhiteSpace(text))text=S(root,"msg");
             if(code is not (-403 or -111 or 401 or 137022)&&
-               (RequiresVerificationText(text)||RequiresVerificationText(S(root,"msg"))))throw Verification(code);
+               (RequiresVerificationText(text)||RequiresVerificationText(S(root,"msg"))))throw WithVerificationRoute(Verification(code),endpoint);
             if(endpoint is EditRoute or "/x/vu/web/add/v3"&&code!=137022&&
                (IsSingleArchiveLimit(text)||IsSingleArchiveLimit(S(root,"msg")))){
                 // An alternate message must not change a quota into an
@@ -120,7 +120,7 @@ public sealed partial class NativeCreator : IDisposable {
             if(code is not (-403 or -111 or 401)&&
                 (text.Contains("今日")||text.Contains("当天")||text.Contains("每日"))&&
                 (text.Contains("上限")||text.Contains("用完")||text.Contains("已满")))
-                throw Verification(code);
+                throw WithVerificationRoute(Verification(code),endpoint);
         }
         if(code!=0){
             var text=S(root,"message");

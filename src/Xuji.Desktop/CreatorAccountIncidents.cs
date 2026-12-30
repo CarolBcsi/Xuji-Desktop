@@ -55,7 +55,7 @@ public sealed partial class CreatorWorkspace {
                     $"\n版权限制 {Copyright} · 权利投诉 {Complaints} · 其他保护 {OtherHolds} · 待核对 {Checking} · {Action}";
             }
         }
-        public override string ToString()=>CollectionId==0?"全部作品":
+        public override string ToString()=>CollectionId<0?"仅看异常稿件":CollectionId==0?"全部作品":
             $"{Name}  ·  "+(Missing?"原合集未见  ·  ":"")+$"锁定 {Locked} 条";
     }
     static IncidentSeries[] GroupIncidents(MembershipAuditDisplay[] rows,IReadOnlyDictionary<long,string> names){
@@ -80,14 +80,31 @@ public sealed partial class CreatorWorkspace {
             checking=x.Checking,otherHolds=x.OtherHolds,episodes=x.Episodes.Take(24),episodesTruncated=x.Episodes.Length>24})
     };
 
+    readonly Button incidentHome=HoldAction("OpenAccountIncidents","合集与锁定");
+    internal bool OpenAccountIncidents(){
+        if(!TryBrowsePostPage(4,false))return false;
+        membershipAuditSection.IsExpanded=true;
+        membershipAuditFilter.SelectedIndex=0;
+        membershipAuditQuery.Clear();
+        if(incidentPicker.Items.Contains(AffectedOnly))incidentPicker.SelectedItem=AffectedOnly;
+        FilterMembershipAudit();
+        membershipAuditSection.BringIntoView();
+        return true;
+    }
     readonly ComboBox incidentPicker=new(){Name="AffectedShows",MinWidth=130,MaxWidth=350,
         HorizontalAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center,
         Padding=new(7,3,6,3),Visibility=Visibility.Collapsed,ToolTip="按作品查看锁定、退回和原合集状态"};
     readonly TextBlock incidentHint=CreatorVisual.Text("");
     bool bindingIncidents;
     static readonly IncidentSeries AllSeries=new(0,"",false,0,0,0,0,0,0,[]);
+    static readonly IncidentSeries AffectedOnly=AllSeries with{CollectionId=-1};
+    string incidentTotals="";
     const string AuditHeading="账号入集查漏";
     UIElement IncidentControls(){
+        incidentHome.Visibility=Visibility.Collapsed;
+        incidentHome.Foreground=CreatorVisual.Accent;
+        incidentHome.FontWeight=FontWeights.SemiBold;
+        incidentHome.Click+=(_,_)=>OpenAccountIncidents();
         AutomationProperties.SetName(incidentPicker,"按异常作品查看稿件和合集");
         incidentHint.TextTrimming=TextTrimming.CharacterEllipsis;
         incidentHint.TextWrapping=TextWrapping.NoWrap;
@@ -98,7 +115,7 @@ public sealed partial class CreatorWorkspace {
         incidentHint.Visibility=Visibility.Collapsed;
         incidentPicker.SelectionChanged+=(_,_)=>{
             if(bindingIncidents)return;
-            if(incidentPicker.SelectedItem is IncidentSeries {CollectionId:>0}){
+            if(incidentPicker.SelectedItem is IncidentSeries {CollectionId:not 0}){
                 membershipAuditFilter.SelectedIndex=0;
                 membershipAuditQuery.Clear();
             }
@@ -116,7 +133,8 @@ public sealed partial class CreatorWorkspace {
     void DisplayIncidentHint(){
         var selected=incidentPicker.SelectedItem as IncidentSeries;
         var hint=selected is {CollectionId:>0}?selected.Detail:"选择作品查看锁定集数和处理方式。原合集未见时先核对，已有稿件不重复上传。";
-        incidentHint.Text=selected is {CollectionId:>0}?selected.Overview:"选择作品查看锁定集数、原因和处理方式";
+        incidentHint.Text=selected is {CollectionId:>0}?selected.Overview:
+            selected==AffectedOnly?incidentTotals:"选择作品查看锁定集数、原因和处理方式";
         incidentPicker.ToolTip=incidentHint.ToolTip=hint;
     }
     void ShowIncidents(IncidentSeries[] groups){
@@ -125,8 +143,15 @@ public sealed partial class CreatorWorkspace {
         try{
             bool show=groups.Length>0;
             incidentPicker.Visibility=incidentHint.Visibility=show?Visibility.Visible:Visibility.Collapsed;
-            incidentPicker.ItemsSource=show?new[]{AllSeries}.Concat(groups).ToArray():null;
-            if(show)incidentPicker.SelectedItem=groups.FirstOrDefault(g=>g.CollectionId==selected)??AllSeries;
+            incidentTotals=show?$"版权限制 {groups.Sum(g=>g.Copyright)} · 权利投诉 {groups.Sum(g=>g.Complaints)}"+
+                (groups.Sum(g=>g.OtherHolds)>0?$" · 其他保护 {groups.Sum(g=>g.OtherHolds)}":"")+
+                $" · 待核 {groups.Sum(g=>g.Checking)}":"";
+            incidentHome.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+            incidentHome.Content=show?$"合集与锁定 · {groups.Length} 部":"合集与锁定";
+            incidentHome.ToolTip=show?$"原合集未见 {groups.Count(g=>g.Missing)} · 锁定 {groups.Sum(g=>g.Locked)} 条\n"+
+                incidentTotals+"\n查看受影响作品和分集原因":null;
+            incidentPicker.ItemsSource=show?new[]{AllSeries,AffectedOnly}.Concat(groups).ToArray():null;
+            if(show)incidentPicker.SelectedItem=selected<0?AffectedOnly:groups.FirstOrDefault(g=>g.CollectionId==selected)??AllSeries;
             membershipAuditSection.Header=show?
                 $"{AuditHeading}  ·  {groups.Length} 部需核对  ·  原合集未见 {groups.Count(g=>g.Missing)}  ·  锁定 {groups.Sum(g=>g.Locked)} 条":
                 AuditHeading+" · 独立于上传队列";

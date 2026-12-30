@@ -165,7 +165,7 @@ public sealed partial class CreatorWorkspace {
     async Task CheckHistoricalArchive(NativeCreator active,NativeIdentity owner,NativeAutoSlot grant,
         CreatorDirectory directory,CancellationToken ct){
         var now=DateTimeOffset.UtcNow;
-        if(checkingHistory||now<nextHistoryCheck||closed||!grant.Continuous||
+        if(checkingHistory||VerificationPending||now<nextHistoryCheck||closed||!grant.Continuous||
             ct.IsCancellationRequested||slot!=grant||client!=active||active.Account!=owner||
             !ReferenceEquals(active.Directory,directory))return;
         checkingHistory=true;
@@ -189,6 +189,8 @@ public sealed partial class CreatorWorkspace {
             CheckTargetScope(active,owner,grant,ct);
             if(!grant.HasCollection(target.Collection))return;
             var key=(owner.Uid,target.Original.Aid);
+            using var turn=ownerReads.TryBegin();
+            if(turn==null||VerificationPending)return;
             historyRetry[key]=now.AddMinutes(2);
             var keys=target.InspectionKeys();
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -227,7 +229,7 @@ public sealed partial class CreatorWorkspace {
                     // account hold without releasing another task's reservation.
                     RememberPostingLimit(log,owner.Uid,e);
                     nextHistoryCheck=DateTimeOffset.UtcNow.AddMinutes(10);
-                }else if(WaitForPlatform(e))return;
+                }else if(WaitForPlatform(e,new("历史原稿定点回查",0,target?.Episode??0)))return;
                 else if(NativeCreator.NeedsLogin(e)||NativeCreator.RequiresPause(e)){
                     if(NativeCreator.RequiresPause(e))try{profile.Pause();}catch(System.IO.IOException){}
                     StopAutomaticRun("账号登录已失效或平台要求验证，停止继续提交。");

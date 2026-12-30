@@ -47,8 +47,8 @@ public sealed partial class CreatorWorkspace {
     void CheckSavedWait(NativeCreator active){
         var saved=profile.ReadVerification();
         if(saved.Until>verification.Until)verification=saved;
+        if(verification!=default)active.WaitForVerification(verification.Until,0);
         if(!VerificationPending)return;
-        active.WaitForVerification(verification.Until,0);
         throw NativeCreator.Verification(0,verification.Until);
     }
     void KeepVerificationWait(){
@@ -59,17 +59,24 @@ public sealed partial class CreatorWorkspace {
         status.Text=automaticHint.Text=flowHint.Text=VerificationLabel;
         ScheduleDirectoryRetry(NextReadAt??verification.Until);
     }
-    bool WaitForPlatform(Exception error){
+    bool WaitForPlatform(Exception error,CreatorFlowIssue? source=null){
         if(!NativeCreator.VerificationRequired(error)||closed||CreatorProfile.Paused||
            client is not {} active||NativeCreator.NeedsLogin(error))return false;
         var now=DateTimeOffset.UtcNow;
         // A successful directory sync alone doesn't prove that the original
         // endpoint is available. Retain its backoff for an hour.
-        var next=(verification==default?previousVerification:verification).Extend(now,NativeCreator.VerificationDeadline(error));
+        var deadline=NativeCreator.VerificationDeadline(error);
+        // A local request rejected by the existing wait is not a second
+        // server incident. Keep the route and stage of the first response.
+        if(VerificationPending&&deadline==verification.Until){
+            KeepVerificationWait();
+            return true;
+        }
+        var next=(verification==default?previousVerification:verification).Extend(now,deadline);
         active.WaitForVerification(next.Until,NativeCreator.ResponseCode(error)??0);
         if(next!=verification)PersistVerification(next);
         previousVerification=next;
-        RecordIssue(error,true);
+        RecordIssue(error,true,source);
         if(slot is {Continuous:true}){
             // Keep the preparation generation and original grant alive. A
             // parallel callback must never release the foreground claim.

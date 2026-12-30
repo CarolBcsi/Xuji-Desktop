@@ -39,6 +39,28 @@ internal sealed class NativeCreatorTransport:IDisposable {
     internal void WaitForVerification(DateTimeOffset until,long code){
         lock(gate)if(until>verifyAfter){verifyAfter=until;verificationCode=code;}
     }
+    readonly SemaphoreSlim recoveringReads=new(1,1);
+    long lastRecoveryRead;
+    // Spread read-only account calls during the first recovery window. No
+    // backlog for normal operation, storage transfers or final submissions.
+    async Task PaceRecoveryRead(CancellationToken ct){
+        lock(gate){
+            if(verifyAfter==default)return;
+            var now=DateTimeOffset.UtcNow;
+            if(now<verifyAfter)throw NativeCreator.Verification(verificationCode,verifyAfter);
+            if(now-verifyAfter>=TimeSpan.FromMinutes(20))return;
+        }
+        await recoveringReads.WaitAsync(ct).ConfigureAwait(false);
+        try{
+            lock(gate)if(DateTimeOffset.UtcNow<verifyAfter)throw NativeCreator.Verification(verificationCode,verifyAfter);
+            if(lastRecoveryRead!=0){
+                var wait=TimeSpan.FromMilliseconds(1250)-System.Diagnostics.Stopwatch.GetElapsedTime(lastRecoveryRead);
+                if(wait>TimeSpan.Zero)await Task.Delay(wait,ct).ConfigureAwait(false);
+            }
+            ct.ThrowIfCancellationRequested();
+            lastRecoveryRead=System.Diagnostics.Stopwatch.GetTimestamp();
+        }finally{recoveringReads.Release();}
+    }
     readonly CookieContainer jar;
     readonly Func<(IWebProxy Proxy,int Revision)>? observe;
     readonly CancellationTokenSource shutdown=new();
@@ -80,6 +102,9 @@ internal sealed class NativeCreatorTransport:IDisposable {
     }
 
     async Task<HttpResponseMessage> SendAsync(bool site,HttpRequestMessage request,CancellationToken ct,UploadPart? part=null){
+        ct.ThrowIfCancellationRequested();
+        if(site&&request.Method==HttpMethod.Get&&request.RequestUri is {Host:"member.bilibili.com"} uri&&
+           uri.AbsolutePath!="/preupload")await PaceRecoveryRead(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         Pool active;
         CancellationTokenSource cancel;

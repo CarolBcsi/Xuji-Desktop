@@ -3,6 +3,12 @@ using System.Text.Json;
 using Xuji.Core;
 
 internal static partial class DeletedReceiptChecks {
+    sealed class ReadClock:TimeProvider {
+        long ticks;
+        public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+        public override long GetTimestamp()=>ticks;
+        internal void Advance(int ms)=>ticks+=ms*TimeSpan.TicksPerMillisecond;
+    }
     internal static async Task LockReview(string path,Action<bool,string> check){
         if(string.IsNullOrEmpty(RuntimePaths.TestDirectory)||Path.GetDirectoryName(Path.GetFullPath(path))!=RuntimePaths.TestDirectory||
            File.Exists(path))throw new InvalidOperationException("仅限隔离资料库");
@@ -43,7 +49,14 @@ internal static partial class DeletedReceiptChecks {
         Set("Account",new NativeIdentity(Uid,"隔离"));
         Set("Directory",data);
         NativeReview Review(int ep)=>db.NativeReviews(Uid).Single(r=>r.Aid==ep);
-        Task<bool> Ready(int ep)=>client.ReviewBeforePreparationAsync(db,Review(ep),data,()=>true,default);
+        var clock=new ReadClock();
+        var pacing=new OwnerReadPace(clock);
+        var held=pacing.TryBegin();
+        clock.Advance(5000);
+        check(held!=null&&pacing.TryBegin()==null,"慢请求超过间隔也不能被另一个核查入口插队");
+        held!.Dispose();
+        Task<bool> Fast(int ep)=>client.ReviewBeforePreparationAsync(db,Review(ep),data,()=>true,pacing,default);
+        Task<bool> Ready(int ep){clock.Advance(4000);return Fast(ep);}
         host.Answer=ep=>new{code=0,data=new{
             archive=new{mid=Uid,aid=ep,bvid=Code(ep),title=Title(ep),state=ep==5?0:-4,state_desc="已锁定",tid=27,
                 copyright=1,can_edit=1,reject_reason=ep switch{
@@ -58,7 +71,11 @@ internal static partial class DeletedReceiptChecks {
         check(Review(1).HadPublicReceipt&&Review(1).Action==NativeReview.Repair,"公开后锁定需要先核实原稿");
         check(!await Ready(1)&&host.Reads.SequenceEqual([1])&&Review(1).Reason==NativeReview.OriginalCopyrightRestriction,
             "列表只写锁定且技术上可替换，出片前发现著作权限制，停止该集");
-        check(!await Ready(2)&&NativeReview.RightsComplaint(Review(2).Reason),"明确投诉的单集不进入出片");
+        clock.Advance(3999);
+        check(!await Fast(2)&&host.Reads.SequenceEqual([1])&&pacing.Remaining>TimeSpan.Zero,
+            "出片核查与列表核查共用账号间隔，未轮到的集不发请求");
+        clock.Advance(1);
+        check(pacing.Remaining==TimeSpan.Zero&&!await Fast(2)&&NativeReview.RightsComplaint(Review(2).Reason),"明确投诉的单集不进入出片");
         check(!await Ready(3)&&!await Ready(3)&&host.Reads.Count(x=>x==3)==1,"详情仍泛化不能自动放行，短时复查不重复请求");
         check(!await Ready(4)&&Review(4).Action==NativeReview.SexualHold,"锁定原因为色情时单集转入停投");
         check(!await Ready(5)&&!NativeReview.SubmissionForbidden(Review(5).Reason),"单稿与列表状态不一致，丢弃旧结论");
