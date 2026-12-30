@@ -110,6 +110,45 @@ internal static class SeriesSourceChecks {
                 check(gate.CoversMosaic(background,uid,selected)&&!gate.CoversMosaic(background,uid+1,selected),
                     "换片仅限已有授权的同一账号和整部分 P");
                 await MosaicApprovalChecks.Run(background,uid,selected,DirectoryFor(generic),gate,copy,ct,check);
+                var gonePath=Snapshot("已删除原稿审阅");
+                using(var gone=new Store(gonePath)){
+                    var grant=NativeAutoSlot.Arm(gone,uid,null,true,DateTimeOffset.UtcNow,true);
+                    var empty=start with{Captured=DateTimeOffset.UtcNow};
+                    var deletion=new MosaicRemoval(post,JsonSerializer.Serialize(old),DateTimeOffset.UtcNow);
+                    await Refuse(()=>gone.InspectPostingHoldAsync(uid,selected,empty,ct),"目录未见旧稿不能代替本人确认");
+                    await Refuse(()=>gone.InspectPostingHoldAsync(uid,selected,empty,ct,deletion with{Cids="[1,2]"}),"旧稿 CID 不符不得换片");
+                    await Refuse(()=>gone.InspectPostingHoldAsync(uid,selected,empty,ct,deletion with{Checked=DateTimeOffset.UtcNow.AddMinutes(-6)}),
+                        "过期本人详情不得换片");
+                    await Refuse(()=>gone.InspectPostingHoldAsync(uid,selected,empty,ct,deletion with{Post=post with{Aid=23}}),"跨稿号不得换片");
+                    var occupied=empty with{Videos=[..empty.Videos,new(42,"BV0000000042","第2话『星港』【繁中字幕】",0,"")]};
+                    await Refuse(()=>gone.InspectPostingHoldAsync(uid,selected,occupied,ct,deletion),"同话异标题已有稿不得另投");
+                    var gonePlan=gone.MosaicPlan(uid,selected,empty,deletion);
+                    check(gonePlan is {State:-100,KeepRound:true}&&gonePlan.Deletion==deletion&&gonePlan.Recipe==single,
+                        "已删且仅有原内容退回，审阅保留已确认的分 P 方案");
+                    string firstBackup="";
+                    await gone.ApplyReviewedMosaicAsync(uid,selected,empty,grant,copy,gonePlan,
+                        file=>firstBackup=file,ct.ThrowIfCancellationRequested,ct);
+                    using var reopenedGone=new Store(gonePath);
+                    var accepted=reopenedGone.NativeReviews(uid).Single();
+                    check(MediaEngine.Hash(firstBackup)==oldHash&&MediaEngine.Hash(raw)==digest&&
+                        accepted is {NewSplitSubmission:true,Reviewed.State:-100,ManualSource.HeldState:-100}&&
+                        accepted.Reviewed.Deletion==deletion&&accepted.Reviewed.Matches(accepted)&&
+                        reopenedGone.AuthorizedSeriesRevision(accepted)&&reopenedGone.ConfirmedRemovedSplit(post,accepted,empty)&&
+                        reopenedGone.FindReviewMedia(accepted,ct)?.SourceDigest==digest,
+                        "已删稿审阅换片后重开，只用核准原片走新分 P");
+                    check(!reopenedGone.ConfirmedRemovedSplit(post,accepted,occupied)&&
+                        !reopenedGone.ConfirmedRemovedSplit(post,accepted,DirectoryFor(generic))&&
+                        !reopenedGone.ConfirmedRemovedSplit(post,accepted,empty with{Captured=DateTimeOffset.UtcNow.AddHours(-1)}),
+                        "旧稿重现、同话有新稿、目录过期均停止另投");
+                    var restricted=new RemovalObservation(RemovedArchiveResult.Protected,RemovalCode.CopyrightReturn){
+                        ArchiveState=-100,StatusCode=RemovalStatus.Restricted,ApiCode=0,
+                        Tags=[new("reject_reason",RemovalTerm.CopyrightRestriction)]};
+                    reopenedGone.ProtectRemovedSplit(post,accepted,empty,restricted);
+                    check(reopenedGone.RemovedCopyrightProtected(post)&&!reopenedGone.ConfirmedRemovedSplit(post,accepted,empty),
+                        "本人详情后来新增限制须留存，旧审阅记录不能继续另投");
+                    grant.Cancel();
+                    File.Copy(original,raw,true);
+                }
                 await background.ResumeMosaicInFlow(uid,selected,DirectoryFor(generic),gate,copy,
                     file=>backup=file,ct.ThrowIfCancellationRequested,ct);
                 var resumedCopy=background.NativeReviews(uid).Single();

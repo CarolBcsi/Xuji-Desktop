@@ -86,7 +86,7 @@ public sealed partial class Store {
         return rows.ToArray();
     }
 
-    RemovedSourceReceipt? RequirePostingHold(long uid,PostingHold item,CreatorDirectory directory){
+    RemovedSourceReceipt? RequirePostingHold(long uid,PostingHold item,CreatorDirectory directory,MosaicRemoval? deletion=null){
         if(uid<=0||!NativeRepairPlan.Complete(directory))
             throw new InvalidDataException("请先同步当前账号，核对稿件和合集。");
         if(item.FinalStop||FinalSeriesBlocked(uid,item.ShowId,item.Subject,item.Collection))
@@ -105,6 +105,11 @@ public sealed partial class Store {
            NativeReview.SubmissionForbidden(prior.Reason)||
            NativePosts(uid).SingleOrDefault(p=>p.Aid==item.Aid) is not {} post||
            post.Updated>directory.Captured)throw new InvalidDataException("当前账号回执已变化，请同步稿件后再核对。");
+        if(deletion!=null){
+            if(!ReviewedRemovalAllowed(item,directory,deletion))
+                throw new InvalidDataException("旧分 P 删除凭据已变化或不适用于本集，仍保留停投。");
+            return null;
+        }
         if(prior.RemovedOriginal){
             if(!show.Upload)throw new InvalidDataException("这部作品的投稿开关已关闭。换源不会开启投稿，请先在“我的追番”中明确开启。");
             if(!NativeAutoSlot.Preview(this,uid).Contains((show.Id,item.Subject,show.Season))||SeriesUploadHeld(show.Id)||
@@ -141,10 +146,10 @@ public sealed partial class Store {
         return null;
     }
 
-    string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source,CreatorDirectory directory)=>
+    string SourceVersion(long uid,PostingHold item,(string File,string Digest,bool Changed) source,CreatorDirectory directory,MosaicRemoval? deletion=null)=>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
             new{uid,item.ShowId,item.Subject,item.Collection,item.Episode,item.Aid,item.SeriesEnabled,
-                heldState=item.RequiresManualCheck?directory.Videos.Single(v=>v.Aid==item.Aid).State:0,
+                heldState=item.RequiresManualCheck?deletion!=null?-100:directory.Videos.Single(v=>v.Aid==item.Aid).State:0,
                 choice=item.Review?.Reviewed is {} approved?EpisodePostingMode(uid,item.ShowId,item.Subject,
                     approved.Season,item.Collection,item.Episode)?.Token:null,
                 item.Receipt,item.Review,item.Policy,token=item.Policy?.Token,source.File,source.Digest,source.Changed})));
@@ -158,16 +163,16 @@ public sealed partial class Store {
         return result.Message;
     }
     internal async Task<(string Message,string Version,bool Changed)> InspectPostingHoldAsync(
-        long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct){
+        long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct,MosaicRemoval? deletion=null){
         ct.ThrowIfCancellationRequested();
-        RequirePostingHold(uid,item,directory);
+        RequirePostingHold(uid,item,directory,deletion);
         if(item.Review is not {} row)throw new InvalidDataException("请选择要核对原片的单集。");
         var source=await ChangedEpisodeSourceAsync(row,ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if(item.NeedsNewSource&&!source.Changed)throw new InvalidDataException("这集须先换掉旧原片，再重新核对。");
-        RequirePostingHold(uid,item,directory);
+        RequirePostingHold(uid,item,directory,deletion);
         var message=(item.RemovedOriginal?"已核对替换原片，保留原投稿回执":source.Changed?"已识别新原片":"原片未变，可沿用")+" · 已通过 1080p 检查 · "+source.File;
-        return (message,SourceVersion(uid,item,source,directory),source.Changed);
+        return (message,SourceVersion(uid,item,source,directory,deletion),source.Changed);
     }
 
     public Task<string> ResumePostingHoldAsync(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct,EpisodeSplit? split=null)=>
@@ -187,7 +192,9 @@ public sealed partial class Store {
             restored=restored with{AutoSplit=null};
             if(!reviewed.Matches(restored))throw new InvalidDataException("换片凭据已变化，请重新审阅本集。");
         }
-        if(!restored.CanEdit||!AutomaticReview(restored,directory))
+        if(!restored.CanEdit||!(AutomaticReview(restored,directory)||
+           restored is {NewSplitSubmission:true,Reviewed:{State:-100,Deletion:{} proof}}&&
+           MosaicTargetClear(proof.Post,directory)&&reviewed!.Matches(restored)))
             throw new InvalidDataException("当前稿件状态不允许恢复，请同步并检查平台回执。");
         return restored;
     }
@@ -195,7 +202,11 @@ public sealed partial class Store {
         EpisodeSplit? split,string? sourceVersion,Action? recheck,ReviewedSource? reviewed=null){
         ct.ThrowIfCancellationRequested();
         split?.Validate();
-        var removed=RequirePostingHold(uid,item,directory);
+        var deletion=reviewed?.Deletion;
+        if(deletion!=null&&(!item.RequiresManualCheck||reviewed is not {State:-100,ManualConfirmation:false}||
+           split==null||sourceVersion==null||recheck==null))
+            throw new InvalidDataException("已删除稿件必须在审阅当前副本后换片恢复。");
+        var removed=RequirePostingHold(uid,item,directory,deletion);
         if(item.Series is {} series){
             if(split==null){
                 Atomic(()=>{
@@ -224,7 +235,7 @@ public sealed partial class Store {
             File.OpenRead(ResolveChangedSource(row,false,ct,out _).File):null;
         if(manualPin!=null)CheckMosaicFile(manualPin);
         var source=await ChangedEpisodeSourceAsync(row,ct).ConfigureAwait(false);
-        if(sourceVersion!=null&&SourceVersion(uid,item,source,directory)!=sourceVersion)
+        if(sourceVersion!=null&&SourceVersion(uid,item,source,directory,deletion)!=sourceVersion)
             throw new InvalidDataException("所选原片已变化，请重新核对后再确认。");
         if(item.NeedsNewSource&&!source.Changed)throw new InvalidDataException("请先替换这集的原片。");
         if(reviewed==null&&item.RequiresManualCheck&&row.Reviewed is {} approved&&item.Receipt is {} post&&
@@ -239,14 +250,14 @@ public sealed partial class Store {
                !item.SeriesEnabled||!source.Changed||source.File!=submitted.Source||item.Receipt==null||
                PriorSeriesParts(item.Receipt,row)==null)
                 throw new InvalidDataException("该分 P 稿须先换片并核对原稿编号，选择本集分 P 后再恢复。");
-            manual=new(policy.Token,source.File,source.Digest,split,SourceVersion(uid,item,source,directory)){
-                HeldState=directory.Videos.Single(v=>v.Aid==row.Aid).State};
+            manual=new(policy.Token,source.File,source.Digest,split,SourceVersion(uid,item,source,directory,deletion)){
+                HeldState=deletion!=null?-100:directory.Videos.Single(v=>v.Aid==row.Aid).State};
         }
         var restored=RestartPosting(row,directory,source,split,removed,manual,reviewed);
         Atomic(()=>{
             ct.ThrowIfCancellationRequested();
             recheck?.Invoke();
-            if(RequirePostingHold(uid,item,directory)!=removed)
+            if(RequirePostingHold(uid,item,directory,deletion)!=removed)
                 throw new InvalidDataException("核对期间原投稿回执或换源授权已变化，未恢复。");
             if(reviewed!=null&&ReviewedRestartModeCurrent(restored)!=true)
                 throw new InvalidDataException("本集的投稿模式或授权已变化，请重新核对。");

@@ -94,9 +94,10 @@ public sealed partial class Store {
     // This can change after rendering or after the last part has merged.
     // Tie a new restriction to the exact predecessor in either state.
     internal void ProtectRemovedSplit(NativePost old,NativeReview row,CreatorDirectory directory,RemovalObservation observed){
+        bool reviewedMissing=row.Reviewed is {State:-100,Accepted:null,Deletion:{} proof}&&proof.Post==old;
         if(!observed.ChangedSplitProtection||!row.NewSplitSubmission||row.SeriesRound is not {} round||
            !NativeRepairPlan.Complete(directory)||directory.Captured<=old.Updated||
-           !MigrationTable("native_missing_receipts"))return;
+           !reviewedMissing&&!MigrationTable("native_missing_receipts"))return;
         Atomic(()=>{
             if(!NativeReviews(row.Uid).Contains(row)||!ReceiptIdentityMatches(old,row)||
                RetainRemovalParts(old,row,round.Show,round.Subject) is not {} stamp||
@@ -104,12 +105,27 @@ public sealed partial class Store {
                 return false;
             var key=active==old?null:SplitPredecessor(active);
             if(active!=old&&(!key.HasValue||key.Value.Old!=old||key.Value.Row!=row))return false;
-            using var update=Cmd("""
-                UPDATE native_missing_receipts SET diagnostic=$3,evidence=$4,checked=$5,snapshot=$6
-                WHERE uid=$0 AND aid=$1 AND stamp=$2 AND result='Protected' AND diagnostic='RemovedSplitReturn'
-                """,row.Uid,row.Aid,stamp,observed.Code.ToString(),JsonSerializer.Serialize(observed),
-                DateTimeOffset.UtcNow.ToString("O"),directory.Captured.ToString("O"));
-            if(update.ExecuteNonQuery()!=1)return false;
+            // The original was already gone when its replacement was reviewed.
+            // There need not be a prior entry in the missing-receipts table.
+            if(reviewedMissing){
+                MissingReceiptTables(row.Uid);
+                using var hold=Cmd("""
+                    INSERT INTO native_missing_receipts(uid,aid,stamp,first_missing,snapshot,checked,result,diagnostic,evidence)
+                    VALUES($0,$1,$2,'',$3,$4,'Protected',$5,$6)
+                    ON CONFLICT(uid,aid) DO UPDATE SET stamp=excluded.stamp,snapshot=excluded.snapshot,
+                        checked=excluded.checked,result=excluded.result,diagnostic=excluded.diagnostic,evidence=excluded.evidence
+                    WHERE result<>'Protected' OR diagnostic IN ('Sexual','RemovedSplitReturn','RetainedParts')
+                    """,row.Uid,row.Aid,stamp,directory.Captured.ToString("O"),DateTimeOffset.UtcNow.ToString("O"),
+                    observed.Code.ToString(),JsonSerializer.Serialize(observed));
+                if(hold.ExecuteNonQuery()!=1)return false;
+            }else{
+                using var update=Cmd("""
+                    UPDATE native_missing_receipts SET diagnostic=$3,evidence=$4,checked=$5,snapshot=$6
+                    WHERE uid=$0 AND aid=$1 AND stamp=$2 AND result='Protected' AND diagnostic='RemovedSplitReturn'
+                    """,row.Uid,row.Aid,stamp,observed.Code.ToString(),JsonSerializer.Serialize(observed),
+                    DateTimeOffset.UtcNow.ToString("O"),directory.Captured.ToString("O"));
+                if(update.ExecuteNonQuery()!=1)return false;
+            }
             ForgetSplitDecision(row);
             string code=observed.Code switch{
                 RemovalCode.RightsComplaint=>"rights_complaint",

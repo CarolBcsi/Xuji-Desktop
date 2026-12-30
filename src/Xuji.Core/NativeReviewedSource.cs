@@ -8,6 +8,8 @@ namespace Xuji.Core;
 internal sealed record ReviewedSource(NativePost Held,string Show,int Subject,int Season,int State,string Reason,
     string File,string Previous,string Hash,string Backup,string Inspection,string? OldCids,Guid? Token,EpisodeSplit? Recipe){
     public NativePost? Accepted {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public MosaicRemoval? Deletion {get;init;}
     public string Earlier {get;init;}="";
     // The operator might replace a previously approved file by hand. Keep
     // the real backup; never claim to have backed up an overwritten version.
@@ -36,7 +38,10 @@ internal sealed record ReviewedSource(NativePost Held,string Show,int Subject,in
             Held.Bvid is {Length:12}&&Held.Bvid.StartsWith("BV",StringComparison.Ordinal)&&Held.Bvid.All(char.IsAsciiLetterOrDigit)&&
             current.Bvid is {Length:12}&&current.Bvid.StartsWith("BV",StringComparison.Ordinal)&&current.Bvid.All(char.IsAsciiLetterOrDigit)&&
             !string.IsNullOrWhiteSpace(Reason)&&!string.IsNullOrWhiteSpace(Held.Title)&&!string.IsNullOrWhiteSpace(current.Title)&&
-            !string.IsNullOrWhiteSpace(Show)&&Subject>0&&Season>0&&State is -2 or -4&&
+            !string.IsNullOrWhiteSpace(Show)&&Subject>0&&Season>0&&
+            (Deletion==null?State is -2 or -4:State==-100&&Deletion.Post==Held&&Deletion.Cids==OldCids&&
+                OldCids is {Length:>0}&&Token!=null&&Recipe!=null&&!ManualConfirmation&&
+                Deletion.Checked>Held.Updated&&Deletion.Checked<=DateTimeOffset.UtcNow)&&
             Store.ValidRevisionDigest(Held.Sha256)&&Store.ValidRevisionDigest(current.Sha256)&&
             Store.ValidRevisionDigest(Inspection)&&Store.ValidRevisionDigest(Previous)&&Store.ValidRevisionDigest(Hash)&&
             !Hash.Equals(Previous,StringComparison.OrdinalIgnoreCase)&&!string.IsNullOrWhiteSpace(File)&&
@@ -64,7 +69,7 @@ internal sealed record ReviewedSource(NativePost Held,string Show,int Subject,in
             origin.Inspection==Inspection||GenerationLog!=origin.AppendGeneration()))return false;
         if(row.ManualSource is {} manual)return manual.PolicyToken==Token&&manual.HeldState==State&&
             manual.Inspection==Inspection&&manual.Matches(row)&&row.SeriesRound?.Cids==OldCids;
-        return row.SeriesRound==null&&row.SeriesChoice==(Token!=null)&&row.SeriesToken==Token&&
+        return Deletion==null&&row.SeriesRound==null&&row.SeriesChoice==(Token!=null)&&row.SeriesToken==Token&&
             (prior.SeriesRound==null||prior.SeriesRound.Cids==OldCids);
     }
     internal ReviewedSource BindAccepted(NativeReview row,NativePost next){
@@ -78,8 +83,10 @@ internal sealed record ReviewedSource(NativePost Held,string Show,int Subject,in
 
 internal sealed record MosaicPostingPlan(int Season,int State,string? Cids,SeriesSplitSetting? Selection,
     EpisodeSplit? Recipe,bool KeepRound){
+    internal MosaicRemoval? Deletion {get;init;}
     internal string Mode=>Recipe==null?"普通投稿":"分 P";
-    internal string Description=>Recipe==null?"普通投稿，从基础版重新开始，后续按普通档位加长。":
+    internal string Description=>Deletion!=null?"本人详情已确认旧分 P 稿已删除。确认后备份原片，按原分段另投新稿。":
+        Recipe==null?"普通投稿，从基础版重新开始，后续按普通档位加长。":
         $"按当前授权恢复分 P，每段约 {Recipe.TargetSeconds} 秒，"+(Recipe.NoTail?"不加片尾。":"沿用指定片尾。");
 }
 
@@ -89,8 +96,8 @@ public sealed partial class Store {
 
     // Called before and after the filesystem operation and again under the
     // write transaction. A retired selection cannot be revived from history.
-    internal MosaicPostingPlan MosaicPlan(long uid,PostingHold item,CreatorDirectory directory){
-        RequirePostingHold(uid,item,directory);
+    internal MosaicPostingPlan MosaicPlan(long uid,PostingHold item,CreatorDirectory directory,MosaicRemoval? deletion=null){
+        RequirePostingHold(uid,item,directory,deletion);
         if(!item.SeriesEnabled||item.Review is not {Action:NativeReview.SexualHold,PendingEdit:null,WebOrigin:null,
                Edit:null} prior||item.Receipt is not {} post||!ReceiptIdentityMatches(post,prior)||
            !NativeAutoSlot.Preview(this,uid).Contains((item.ShowId,item.Subject,item.Collection.ToString()))||
@@ -99,12 +106,19 @@ public sealed partial class Store {
            LocalOrdinal(owner,entry) is not (>0 and var season)||
            !ReviewedEpisodeAllowed(uid,item.ShowId,item.Subject,season,item.Collection,item.Episode,item.Aid)||
            directory.Seasons.SingleOrDefault(s=>s.Id==item.Collection) is not {State:0,Complete:true} group||
-           directory.Videos.SingleOrDefault(v=>v.Aid==item.Aid) is not {State:-2 or -4} target||
-           !prior.SameHeldReturn(target.State,target.Reason)||NativeTrafficEdit.RestrictedReason(prior.Reason)||
+           NativeTrafficEdit.RestrictedReason(prior.Reason)||
            !NativeReview.SexualReason(prior.Reason,prior.HadPublicReceipt)||
            NativePosts(uid).Any(p=>p!=post&&(p.Title==post.Title||p.Bvid==post.Bvid||p.Aid==post.Aid||
                p.Collection==post.Collection&&p.Episode==post.Episode)))
             throw new InvalidDataException("请先核对本集停投、账号、分集范围和原稿状态，未恢复投稿。");
+        int state;
+        if(deletion!=null){
+            if(!ReviewedRemovalAllowed(item,directory,deletion))
+                throw new InvalidDataException("已删除分 P 稿的身份或同集情况发生变化，请刷新后再复核。");
+            state=-100;
+        }else if(directory.Videos.SingleOrDefault(v=>v.Aid==item.Aid) is {State:-2 or -4} target&&
+            prior.SameHeldReturn(target.State,target.Reason))state=target.State;
+        else throw new InvalidDataException("尚未核实原稿状态，本集仍停投。");
         var names=new NativeAlias.Names(owner.Site,NativeAlias.For(this,owner.Season,directory));
         if(!names.Usable||!names.Exact(group.Title)||ExistingOrder.Episode(post.Title)!=post.Episode||
            directory.Seasons.Count(s=>names.Exact(s.Title)||names.Compatible(s.Title))!=1)
@@ -122,7 +136,9 @@ public sealed partial class Store {
         bool keep=prior.SeriesRound!=null&&selection!=null&&selection==item.Policy;
         var recipe=keep?prior.SeriesRound!.Base:selection?.Recipe;
         recipe?.Validate();
-        return new(season,target.State,cids,selection,recipe,keep);
+        if(deletion!=null&&(!keep||recipe==null||cids!=deletion.Cids))
+            throw new InvalidDataException("已删除的原稿需按原有分 P 方案复核换片。");
+        return new(season,state,cids,selection,recipe,keep){Deletion=deletion};
     }
 
     bool ReviewedEpisodeAllowed(long uid,string show,int subject,int season,long collection,int episode,long aid)=>

@@ -230,7 +230,7 @@ public sealed partial class CreatorWorkspace {
                 try{
                     var inspection=await Task.Run(async ()=>{
                         using var work=new Store(RuntimePaths.Database);
-                        var source=work.MosaicInput(owner.Uid,item,directory,token);
+                        var source=work.MosaicInput(owner.Uid,item,directory,token,plan?.Deletion);
                         if(source.File!=copy.Source)throw new InvalidDataException("本集原片已变动，请重新打码。");
                         var version=Version(work);
                         if(plan!=null){
@@ -324,9 +324,15 @@ public sealed partial class CreatorWorkspace {
                 if(block==""&&current.SeriesEnabled){
                     if(snapshot==null)block="请等待账号目录同步。";
                     else try{
+                        var deletion=current is {RequiresManualCheck:true,Policy:not null,Review.SeriesRound:not null}&&
+                            !snapshot.Videos.Any(v=>v.Aid==current.Aid)&&!snapshot.Seasons.Any(s=>s.Members.Contains(current.Aid))?
+                                await client.VerifyMosaicRemovalAsync(current,token):null;
+                        RequireCurrent();
+                        if(!ReferenceEquals(client.Account,active)||!ReferenceEquals(client.ObservedDirectory,snapshot))
+                            throw new InvalidDataException("目录刚刚更新，请重新打开本集副本。");
                         plan=await Task.Run(()=>{
                             using var db=new Store(RuntimePaths.Database);
-                            return db.MosaicPlan(key.Uid,current,snapshot);
+                            return db.MosaicPlan(key.Uid,current,snapshot,deletion);
                         },token);
                     }catch(Exception ex)when(ex is InvalidDataException or InvalidOperationException){
                         block=ex.Message;
@@ -348,6 +354,15 @@ public sealed partial class CreatorWorkspace {
             if(!ReferenceEquals(client?.Account,active)||client.ObservedDirectory is not {} now||!holdRows.Contains(current))
                 throw new InvalidDataException("目录或退回信息已变化，请刷新后重试。");
             RequireCurrent();
+            if(plan?.Deletion is {} original){
+                Report("再次核对已删除的原稿及分 P 编号…");
+                var refreshed=await client.VerifyMosaicRemovalAsync(current,token);
+                RequireCurrent();
+                if(original.Post!=refreshed.Post||original.Cids!=refreshed.Cids||
+                   !ReferenceEquals(client.Account,active)||!ReferenceEquals(client.ObservedDirectory,now))
+                    throw new InvalidDataException("已删除原稿或账号目录已变化，未换片。");
+                plan=plan with{Deletion=refreshed};
+            }
             var context=new SeriesUiContext(client.Account,now);
             if(grant!=null){
                 if(plan==null||!holdRows.Contains(current)||
@@ -371,7 +386,7 @@ public sealed partial class CreatorWorkspace {
                         (backup==""?" 原片未替换。":" 已替换原片，备份  "+backup)+" 本集未恢复。");
                     return;
                 }finally{if(backup!="")mosaicCopies.Remove(key);}
-                Report("已恢复本集"+plan.Mode+"，等待自动排片和原稿权限复核。原片备份  "+backup);
+                Report("已恢复本集"+plan.Mode+(plan.Deletion!=null?"，将复核已删除原稿后另投。":"，等待自动排片和原稿权限复核。")+"原片备份  "+backup);
                 if(!closed&&client?.Account?.Uid==key.Uid){
                     status.Text=reviewNotice.Text;
                     renderReady=true;

@@ -108,6 +108,8 @@ public sealed partial class Store {
         return CreatorDirectoryPlan.Evaluate(directory,candidate,aliases:aliases).Action=="已匹配";
     }
     internal bool ConfirmedRemovedSplit(NativePost post,NativeReview row,CreatorDirectory directory){
+        if(row.Reviewed is {State:-100}||row.ManualSource is {HeldState:-100})
+            return ReviewedRemovedSplit(post,row,directory);
         if(!row.NewSplitSubmission||row.SeriesRound is not {} round||!ReceiptIdentityMatches(post,row)||
            !MigrationTable("native_missing_receipts")||!HasRemovalColumn("diagnostic")||!HasRemovalColumn("evidence")||
            post.Updated>=directory.Captured||!NativeRepairPlan.Complete(directory)||

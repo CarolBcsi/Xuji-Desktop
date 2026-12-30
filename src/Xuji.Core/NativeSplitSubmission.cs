@@ -45,11 +45,13 @@ public sealed partial class NativeCreator {
         Func<bool> current,CancellationToken ct){
         if(!current()||Account is not {} account||account.Uid!=row.Uid)return false;
         var result=await ReadRemovedObservationAsync(post,ct,expectedCids:row.SeriesRound!.Cids);
-        if(!result.OwnerDeletionOnly&&!result.ChangedSplitProtection)return false;
+        bool reviewedDeletion=result.VerifiedContentDeletion&&row.Reviewed is {Accepted:null,State:-100,Deletion:{} proof} reviewed&&
+            proof.Post==post&&proof.Cids==row.SeriesRound.Cids&&reviewed.Matches(row)&&reviewed.Binds(row,post);
+        if(!reviewedDeletion&&!result.OwnerDeletionOnly&&!result.ChangedSplitProtection)return false;
         if(!current()||!ReferenceEquals(Account,account)||!await RecheckRemovedOwner(row.Uid,ct)||
            !current()||!ReferenceEquals(Account,account))return false;
         ct.ThrowIfCancellationRequested();
-        if(result.OwnerDeletionOnly)return true;
+        if(reviewedDeletion||result.OwnerDeletionOnly)return true;
         db.ProtectRemovedSplit(post,row,directory,result);
         return false;
     }

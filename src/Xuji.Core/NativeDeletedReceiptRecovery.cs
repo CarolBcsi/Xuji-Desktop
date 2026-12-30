@@ -50,6 +50,9 @@ internal readonly record struct RemovalObservation(RemovedArchiveResult Result,R
     // note from a current restriction. Never upgrade a cached observation.
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal bool? PriorNotice{get;init;}
+    // Transient only. Re-read the owner's record after review and before
+    // both transport and submission. Never upgrade an old cached observation.
+    [JsonIgnore] internal bool VerifiedContentDeletion {get;init;}
     internal bool OwnerDeletionOnly=>Result==RemovedArchiveResult.Deleted&&ApiCode==0&&ArchiveState==-100&&
         (Code==RemovalCode.Deleted&&StatusCode==RemovalStatus.Deleted||
          Code==RemovalCode.OwnerDeleted&&StatusCode==RemovalStatus.OwnerDeleted)&&
@@ -388,6 +391,25 @@ public sealed partial class NativeCreator {
             if(confirmed)noticeChecks?.Add(new("reject_reason","PriorNoticeOnly","只命中历史版权说明条件，不代表有投稿许可"));
             return Protected(RemovalCode.Copyright) with{PriorNotice=confirmed};
         }
+        if(expectedCids!=null&&state==-100&&!row.ReviewPending&&row.Title==post.Title&&
+           row.Aid==post.Aid&&row.Bvid==post.Bvid&&row.Uid==post.Uid&&
+           (Clean(row.Status) is "已删除" or "稿件已删除" or "视频已删除"||Author(Clean(row.Status)))&&
+           tags.Where(t=>t.Term!=RemovalTerm.OwnerDeleted).ToArray() is [{Source:"reject_reason",Term:RemovalTerm.Sexual}]&&
+           !tags.Any(t=>t.Term==RemovalTerm.OwnerDeleted&&t.Source!="state_desc")&&
+           notes.All(note=>Clean(note) is "0" or "ok" or "OK" or "success" or "成功")&&
+           Field(data,"videos").ValueKind is JsonValueKind.Array or JsonValueKind.Null or JsonValueKind.Undefined&&
+           (row.Parts==0||row.Parts>1&&row.PartCids==expectedCids)&&
+           new[]{"code","data","message","msg"}.All(key=>!AmbiguousField(root,key))&&
+           new[]{"archive","videos","reject_reason"}.All(key=>!AmbiguousField(data,key))&&
+           new[]{"aid","mid","bvid","state","title","season_id","reject_reason","reason","is_auditing","is_review","audit","state_desc"}
+               .All(key=>!AmbiguousField(archive,key))&&
+           !AmbiguousField(audit,"reject_reason")&&!AmbiguousField(audit,"reason")&&
+           new[]{Field(archive,"reason"),Field(data,"reject_reason"),Field(audit,"reject_reason"),Field(audit,"reason")}
+               .All(v=>v.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null||v.ValueKind==JsonValueKind.String&&string.IsNullOrWhiteSpace(v.GetString()))&&
+           Field(archive,"reject_reason").ValueKind==JsonValueKind.String&&
+           !Store.RemovedCopyrightReason(row.Explanation)&&!NativeReview.SubmissionForbidden(row.Explanation)&&
+           !NativeTrafficEdit.RestrictedReason(row.Explanation)&&ProtectedReason(row.Explanation)==RemovalCode.Sexual)
+            return Protected(RemovalCode.Sexual) with{VerifiedContentDeletion=true};
         foreach(var label in labels)
             if(!PermissionDenied(label)&&ProtectedReason(label) is {} restriction)return Protected(restriction);
         if(AdditionalProtection() is {} additional)return Protected(additional);

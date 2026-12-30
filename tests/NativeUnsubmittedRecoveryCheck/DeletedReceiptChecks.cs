@@ -140,6 +140,28 @@ internal static partial class DeletedReceiptChecks {
                 host.Answer=_=>value;
                 return await client.ReadRemovedObservationAsync(post,default);
             }
+            async Task<RemovalObservation> Content(object value){
+                host.Answer=_=>value;
+                return await client.ReadRemovedObservationAsync(post,default,expectedCids:"[101,102]");
+            }
+            var explicitContent=Detail(7,-100,"已删除","稿件中发现露点。");
+            var explicitRemoval=await Content(explicitContent);
+            check(explicitRemoval is {VerifiedContentDeletion:true,Result:RemovedArchiveResult.Protected,Code:RemovalCode.Sexual}&&
+                !(await Observe(explicitContent)).VerifiedContentDeletion&&
+                !JsonSerializer.Deserialize<RemovalObservation>(JsonSerializer.Serialize(explicitRemoval)).VerifiedContentDeletion,
+                "本人已删且只有原内容退回，仅本次审阅核对可用，普通删除恢复和缓存均不授权");
+            check(!(await Content(Detail(7,-2,"退回仅自见","稿件中发现露点。"))).VerifiedContentDeletion&&
+                !(await Content(Detail(7,-100,"已删除","露点，禁止再次投稿"))).VerifiedContentDeletion&&
+                !(await Content(Detail(7,-100,"已删除","露点，版权问题"))).VerifiedContentDeletion&&
+                !(await Content(Detail(7,-100,"已删除"))).VerifiedContentDeletion,
+                "未删、附带禁止或版权、缺原内容退回均不能用删稿审阅");
+            object Parts(long second,int episode=7)=>new{code=0,message="0",data=new{
+                archive=new{mid=Uid,aid=episode,bvid=Code(episode),title=Title(episode),state=-100,
+                    state_desc="已删除",reject_reason="稿件中发现露点。"},
+                videos=new[]{new{cid=101L,page=1},new{cid=second,page=2}}}};
+            check((await Content(Parts(102))).VerifiedContentDeletion&&
+                !(await Content(Parts(103))).VerifiedContentDeletion&&!(await Content(Parts(102,8))).VerifiedContentDeletion,
+                "本人已删仍返回分 P 时核对全部 CID 及稿件身份");
             var mixed=await Observe(new{code=0,msg="风险验证 private-name",data=new{
                 reject_reason="请提供授权证明",archive=new{mid=Uid,aid=7,bvid=Code(7),title=Title(7),state=-100,
                     state_desc="版权限制",reject_reason="权利人投诉 private-company",reason="禁止再次投稿",

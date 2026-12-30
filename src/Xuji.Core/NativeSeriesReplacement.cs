@@ -16,6 +16,11 @@ internal sealed record ManualSeriesSource(Guid PolicyToken,string File,string Ha
            input.Digest!=Hash||input.File!=File||row.Replaces!=prior.Replaces||row.PreviouslyPublic!=prior.HadPublicReceipt||
            (row.Uid,row.Collection,row.Episode,row.Aid,row.Bvid,row.Title,row.Reason)!=
            (prior.Uid,prior.Collection,prior.Episode,prior.Aid,prior.Bvid,prior.Title,prior.Reason))return false;
+        if(HeldState==-100)return prior.HeldSeriesSource&&row.Reviewed is {State:-100,Accepted:null,Deletion:{} proof} review&&
+            review.Hash==Hash&&review.Previous==old.SourceHash&&review.Inspection==Inspection&&
+            review.Token==PolicyToken&&review.Recipe==Recipe&&review.OldCids==old.Cids&&
+            review.Binds(row,proof.Post)&&review.Reason==prior.Reason&&
+            !NativeReview.SubmissionForbidden(prior.Reason)&&!NativeTrafficEdit.RestrictedReason(prior.Reason);
         if(prior.HeldSeriesSource)return HeldState is -2 or -4&&
             (prior.Reason==NativeReview.OwnerSexualHold||prior.MatchesSourceDetail(HeldState,prior.Reason));
         return HeldState==-2&&NativeTrafficEdit.ReturnLabel(-2,prior.Reason)&&!NativeReview.PlatformHold(prior.Reason)&&

@@ -292,7 +292,8 @@ internal static class MosaicPlayer {
         var note=CreatorVisual.Text("自动识别可能漏检或遮错。请完整检查整集，尤其是平台指出的片段。",CreatorVisual.Danger);
         var decision=CreatorVisual.Text(block.Length>0?block+"  副本已保留，本集仍停投。":
             plan!=null?"确认后保留原件备份，以本副本作为本集新原片。"+plan.Description+
-                (rejoin?"全流程会接续排片。":"不会启动全流程。")+"投稿前先核对原稿编辑权限。":
+                (rejoin?"全流程会接续排片。":"不会启动全流程。")+
+                (plan.Deletion!=null?"旧稿已删除。投稿前会再次核对，确认没有同集稿件后另投新稿。":"投稿前先核对原稿编辑权限。"):
                 "确认后备份并替换原片。本集继续停投，需另行确认恢复。",block.Length>0?CreatorVisual.Danger:CreatorVisual.Muted);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Children={keep}};
         var footerContent=new StackPanel{Children={note}};

@@ -23,10 +23,10 @@ internal sealed partial class NativeAutoSlot {
 }
 
 public sealed partial class Store {
-    internal (string File,string Ffmpeg) MosaicInput(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct){
+    internal (string File,string Ffmpeg) MosaicInput(long uid,PostingHold item,CreatorDirectory directory,CancellationToken ct,MosaicRemoval? deletion=null){
         if(!item.RequiresManualCheck||item.Episode<=0||item.Review is not {Action:NativeReview.SexualHold} review)
             throw new InvalidDataException("仅适用于需要手动核对新素材的单集退回。");
-        RequirePostingHold(uid,item,directory);
+        RequirePostingHold(uid,item,directory,deletion);
         var anchor=ResolveChangedSource(review,false,ct,out _);
         string encoder=ConfiguredEncoder()??throw new InvalidDataException("请先配置 FFmpeg 与 ffprobe。");
         if(!EnvironmentCheck.Pair(encoder))throw new InvalidDataException("请检查视频工具目录。");
@@ -45,11 +45,11 @@ public sealed partial class Store {
             current();
             var now=DateTimeOffset.UtcNow;
             if(directory.Captured>now||now-directory.Captured>TimeSpan.FromMinutes(40)||
-               grant!=null&&!grant.CoversMosaic(this,uid,item)||MosaicPlan(uid,item,directory)!=expected)
+               grant!=null&&!grant.CoversMosaic(this,uid,item)||MosaicPlan(uid,item,directory,expected.Deletion)!=expected)
                 throw new InvalidDataException("目录、授权或本集投稿方式已变化，请重新审阅。");
         }
         Check();
-        var media=MosaicInput(uid,item,directory,token);
+        var media=MosaicInput(uid,item,directory,token,expected.Deletion);
         if(media.File!=copy.Source)throw new InvalidDataException("单集原片位置已变化。");
         var anchor=ResolveChangedSource(item.Review!,false,token,out var earlier);
         if(anchor.File!=copy.Source||earlier.Contains(copy.ResultHash)||
@@ -57,7 +57,7 @@ public sealed partial class Store {
             throw new InvalidDataException("当前审阅版本与本集原片不一致，不能换回旧原片。");
         void CheckFile(){
             Check();
-            if(MosaicInput(uid,item,directory,token)!=media)
+            if(MosaicInput(uid,item,directory,token,expected.Deletion)!=media)
                 throw new InvalidDataException("单集原片或视频工具已变化。");
         }
         var backup=await AnimeMosaic.ApplyCurrentAsync(item,copy,token,CheckFile).ConfigureAwait(false);
@@ -66,12 +66,12 @@ public sealed partial class Store {
         if(Convert.ToHexString(await SHA256.HashDataAsync(pin,token).ConfigureAwait(false))!=copy.ResultHash)
             throw new InvalidDataException("换源后文件校验不一致。");
         CheckFile();
-        var proof=await InspectPostingHoldAsync(uid,item,directory,token).ConfigureAwait(false);
+        var proof=await InspectPostingHoldAsync(uid,item,directory,token,expected.Deletion).ConfigureAwait(false);
         if(!proof.Changed)throw new InvalidDataException("原片未变化。");
         var reviewed=new ReviewedSource(item.Receipt!,item.ShowId,item.Subject,expected.Season,
             expected.State,item.Review!.Reason,copy.Source,copy.SourceHash,copy.ResultHash,backup,
             proof.Version,expected.Cids,expected.Selection?.Token,expected.Recipe){
-                Earlier=string.Join(",",earlier.Order(StringComparer.OrdinalIgnoreCase)),
+                Deletion=expected.Deletion,Earlier=string.Join(",",earlier.Order(StringComparer.OrdinalIgnoreCase)),
                 GenerationLog=item.Review.Reviewed?.AppendGeneration()??""};
         await ResumeVerifiedHoldAsync(uid,item,directory,token,expected.Recipe,proof.Version,Check,reviewed)
             .ConfigureAwait(false);
