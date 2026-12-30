@@ -223,8 +223,7 @@ public sealed partial class Store {
                 // turn. Do not silently switch the selected episode's lane.
                 if(repair is {Ready:false}||repairTier!=(repair is {Ready:true}))continue;
                 WatchOriginal? original=null;
-                if(seen.Contains(key)||native.Contains((owner.Season,ep))||ReadVerifiedPublished(owner.Id,season,ep)||
-                   RequiresPublicSeriesOriginal(owner.Id,subject,season,ep)){
+                if(seen.Contains(key)||native.Contains((owner.Season,ep))||ReadVerifiedPublished(owner.Id,season,ep)){
                     if(manual)continue;
                     if(!originals.TryGetValue(ep,out original)){
                         try{originals[ep]=original=OriginalForReview(owner,subject,season,ep);}
@@ -497,8 +496,7 @@ public sealed partial class Store {
                ConfiguredEncoder()!=encoder||!WatchRouteAllowed(route,subject,local:true)||
                (original==null?
                 Intakes().Any(x=>x.Show==route.Show&&x.Season==route.Season&&x.Episode==route.Episode)||
-                ReadVerifiedPublished(route.Show,route.Season,route.Episode)||ExistingWatchPost(tracked,route.Episode)||
-                RequiresPublicSeriesOriginal(route.Show,subject,route.Season,route.Episode):
+                ReadVerifiedPublished(route.Show,route.Season,route.Episode)||ExistingWatchPost(tracked,route.Episode):
                 OriginalForReview(tracked,subject,route.Season,route.Episode)!=original)||
                PriorArrival(route.Show,route.Season,route.Episode,localRepair:repair!=null)!=null)
                 throw new InvalidOperationException("名单、来源、媒体工具或任务状态变化，请重新核对。");

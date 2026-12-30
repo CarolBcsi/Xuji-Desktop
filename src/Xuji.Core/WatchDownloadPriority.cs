@@ -163,7 +163,7 @@ public sealed partial class Store {
             if(query.ExecuteScalar()!=null)return "本集已进入接收或出片流程。";
         }
         if(ExistingWatchPost(owner,episode)||HasUnboundPriorityPost(owner,entry,episode)||ReadVerifiedPublished(show,season,episode)||
-           RequiresPublicSeriesOriginal(show,subject,season,episode)||PriorArrival(show,season,episode)!=null)
+           PriorArrival(show,season,episode)!=null)
             return "本集已有稿件或提交记录，请先在投稿工作台核对。";
         return "";
     }

@@ -766,6 +766,9 @@ public sealed partial class CreatorWorkspace {
             Disarm("transferring","已领取唯一名额，核验、传输和提交期间不会再次领取。");
             await Upload(ct);
             autoState="accepted";automaticHint.Text="平台已受理，自动额度已用完。后续状态请看「回执与核序」。";
+        }catch(AlreadyPublicEpisodeException done)when(!ct.IsCancellationRequested&&slot==permit&&client?.Account==account){
+            if(permit.Continuous)Handoff(done.Message);
+            else Disarm("idle",done.Message);
         }catch(PrioritySelectionChangedException)when(!ct.IsCancellationRequested&&slot==permit&&permit.Continuous&&
             client?.Account==account){
             Handoff("整部优先已变化，先核对本轮目录和待处理集。");

@@ -96,7 +96,8 @@ static partial class Program {
                 }
                 var choices=menu.Items.OfType<MenuItem>().Where(m=>m.IsCheckable).ToArray();
                 var hint=choices.Single(m=>m.Name=="PostingSplit").ToolTip?.ToString()??"";
-                Check(hint.Contains("短片尾、加长、最长")&&hint.Contains("通过后再退回")&&hint.Contains("不加片尾"),
+                Check(hint.Contains("正常公开的稿件保持原样")&&hint.Contains("短片尾、加长、最长")&&
+                    hint.Contains("通过后再退回")&&hint.Contains("不加片尾"),
                     "分 P 菜单说明首审逐档与通过后无片尾新稿");
                 Check(menu.IsOpen&&choices.Length==3&&choices.Single(m=>m.IsChecked).Name=="Posting"+selected,
                     "投稿方式只勾选 "+selected);
@@ -134,6 +135,7 @@ static partial class Program {
                 Check(!save.IsEnabled&&!remove.IsEnabled&&episodeNumber.IsEnabled,"选择单集后需先填集号");
                 var singleRules=Read<TextBlock>(dialog,"rules");
                 Check(singleRules.IsVisible&&singleRules.Text.Contains("优先于整部方案")&&
+                    singleRules.Text.Contains("正常公开的稿件保持原样")&&
                     singleRules.Text.Contains("本稿通过后再退回，不加片尾另投")&&singleRules.Text.Contains("首审退回"),
                     "指定单集也区分通过后退回和首审退回");
                 episodeNumber.Text="2";

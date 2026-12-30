@@ -77,7 +77,7 @@ public sealed partial class NativeCreator {
                 Same(Field(first,"videos")[0],Field(current,"videos")[0],k));
     }
 
-    // Only fixed, local labels reach NoteSeriesMember. Never use response
+    // Use only fixed, local inspection labels. Never use response
     // text, identifiers, arbitrary field names or exception messages here.
     bool PublicSingleWeb(JsonElement data,long uid,PublicMemberKey target,Action<string>? stage,out NativeArchiveReadback read){
         bool Stop(string reason){stage?.Invoke(reason);return false;}

@@ -14,7 +14,7 @@ public sealed partial class Store {
         while(reader.Read())result.Add(reader.GetString(0),reader.GetInt32(1));
         return result;
     }
-    // Read-through advice for the in-process downloader only. It is never a receipt
+    // Read-through advice for the downloader and fresh queue. It is never a receipt
     // and cannot authorize publishing, changing a binding, or dropping a local file.
     sealed record PublicIndex(object Session,string Database,long Uid,CreatorDirectory Directory,
         Dictionary<(string Show,int Season,int Episode),(int Subject,string Collection)> Entries,

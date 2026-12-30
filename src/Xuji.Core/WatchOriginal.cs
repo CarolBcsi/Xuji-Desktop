@@ -19,26 +19,17 @@ public sealed partial class Store {
         if(!MainLibrary||!MediaLibraryPaths.Enabled||!owner.Upload||!owner.Download||!owner.Tracking||
            !long.TryParse(owner.Season,out long collection)||collection<=0||
            CurrentPublicIndex() is not {} index||BangumiFor(owner.Id)!=subject||ShelfShow(owner.Id,season)!=owner||
-           index.Directory.Seasons.SingleOrDefault(g=>g.Id==collection) is not {State:0} group)return null;
+           index.Directory.Seasons.SingleOrDefault(g=>g.Id==collection) is not {State:0})return null;
         var uid=index.Uid;
-        if(RequiresPublicSeriesOriginal(owner.Id,subject,season,episode)){
-            var names=new NativeAlias.Names(owner.Site,NativeAlias.For(this,owner.Season,index.Directory));
-            var schedule=new NativeLibraryQueue.ScheduleIndex(index.Directory,[]);
-            if(index.Directory.Videos.Where(v=>v.State==0&&group.Members.Contains(v.Aid)&&
-                ExistingOrder.Episode(v.Title)==episode&&schedule.MatchesHistory(this,owner,group,names,v,episode))
-                .ToArray() is [var original])return new(uid,collection,original.Aid,original.Bvid,null);
-        }
         if(NativePosts(uid).SingleOrDefault(p=>p.Collection==collection&&p.Episode==episode) is not {Aid:>0} post||
            index.Directory.Videos.SingleOrDefault(v=>v.Aid==post.Aid) is not {State:0 or -2} video||
-           video.Bvid!=post.Bvid||video.Title!=post.Title||NativeReview.SubmissionForbidden(video.Reason))return null;
+           video.Bvid!=post.Bvid||video.Title!=post.Title||NativeReview.SubmissionForbidden(video.Reason)||
+           video.State==0&&!NativeTrafficEdit.Allowed(video))return null;
         var reviews=NativeReviews(uid);
         if(reviews.Where(r=>ReceiptIdentityMatches(post,r)).ToArray() is not [{PendingEdit:null} row]||
            !WatchPreparationOwner(owner,subject,uid)||
            ManualUploadQueue(uid).Any(q=>q.Removed&&q.Collection==owner.Season&&q.Episode==episode))return null;
-        bool convert=video.State==0&&group.Members.Contains(video.Aid)&&row.Action==NativeReview.Public&&
-            row.Split==null&&row.SeriesRound==null&&PartMembershipManifest(post)==null&&
-            ActiveSeriesSplit(uid,owner.Id,subject,collection)!=null;
-        if(!convert&&!(row.CanEdit&&row.Output==""&&row.Digest=="")&&
+        if(!(row.CanEdit&&row.Output==""&&row.Digest=="")&&
            !NeedsSplitOriginal(owner,subject,season,post,row,reviews,index.Directory))return null;
         var paths=MediaLibraryPaths.Read();
         string name=ManualName(owner);

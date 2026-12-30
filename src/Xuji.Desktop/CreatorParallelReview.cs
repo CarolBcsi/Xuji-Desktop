@@ -175,15 +175,6 @@ public sealed partial class CreatorWorkspace {
                     !read.ManualUploadQueue(owner.Uid).Any(x=>x.Removed&&x.Collection==collection.ToString()&&x.Episode==ep);
                 if(work.Split)await read.PrepareSeriesReturnsAsync(owner.Uid,directory,permit,Available,
                     ()=>Valid()&&ReferenceEquals(active?.Directory,directory),token).ConfigureAwait(false);
-                if(work.Split&&active!=null){
-                    try{await active.ProbePublicSeriesAsync(read,owner.Uid,directory,permit,
-                        Available,Valid,token).ConfigureAwait(false);}
-                    catch(Exception error)when(NativeCreator.VerificationRequired(error)){
-                        await Dispatcher.InvokeAsync(()=>{
-                            if(Current()&&client==active&&active.Account==owner&&!VerificationPending)WaitForPlatform(error,new("公开原稿分 P 核对"));
-                        });
-                    }
-                }
                 if(!Valid())return null;
                 var allowed=read.ReviewScope(owner.Uid,permit,directory,true).ToHashSet();
                 if(immediate){

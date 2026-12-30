@@ -30,15 +30,12 @@ internal static class EpisodeModeChecks {
         }
         var recipe=EpisodeSplit.DefaultSeries;
         var alternate=recipe with{Minutes=3};
+        // A fresh read may settle a queued episode after ranking. A normal
+        // public member is already done, regardless of the selected recipe.
         var inspection=directory with{
-            Videos=[..directory.Videos,new(7,"BV0000000007",Title(7),0,""),new(8,"BV0000000008","第2话『故乡』",0,"")],
+            Videos=[..directory.Videos,new(7,"BV0000000007","『星港』第7话【中文字幕】",0,"开放浏览"),
+                new(8,"BV0000000008","第2话『故乡』",0,"开放浏览")],
             Seasons=[new(72,"星港",0,2,[1,7],true),new(73,"故乡",0,1,[8],true)]};
-        SeriesSplitSetting[] groups=[new("other",101,73,recipe),new(show,100,72,recipe)];
-        long[] Probe(params UploadPriorityTarget[] targets)=>
-            NativeCreator.PublicSeriesProbeOrder(inspection,groups,new(targets)).Select(x=>x.Aid).ToArray();
-        check(Probe().SequenceEqual([8L,1,7])&&Probe(new UploadPriorityTarget("72",0,show,100)).SequenceEqual([1L,7,8])&&
-            Probe(new("72",7,show,100),new("72",0,show,100)).SequenceEqual([7L,1,8]),
-            "单 P 原稿核验优先番和单集提前，相同优先级保留合集顺序");
         var selected=Original(2);
         check(db.EpisodePostingModes(uid).Length==0&&db.SeriesSplitFor(uid,selected)==null&&
             Denied(()=>Change(2,null,recipe,directory with{Pages=2}))&&
@@ -60,6 +57,20 @@ internal static class EpisodeModeChecks {
             Denied(()=>Change(2,choice,null)),"修改单集配方吊销旧预制令牌");
         db.SetSeriesSplit(uid,show,100,72,directory,recipe);
         var whole=db.SeriesSplitSettings(uid).Single();
+        object session=new();
+        try{
+            var settled=Original(7);
+            var stale=SeriesPartRequest.For(db,uid,settled);
+            db.IndexPublished(session,uid,inspection);
+            check(db.ReadVerifiedPublished(show,1,7)&&db.ReadVerifiedPublished(show,1,1)&&
+                !db.ReadVerifiedPublished(show,1,2),"同一合集的公开单 P 与已有公开稿都算完成，别番同号不影响");
+            check(stale!=null&&SeriesPartRequest.For(db,uid,settled)==null&&SeriesPartRequest.For(db,uid,Original(1))==null&&
+                SeriesPartRequest.For(db,uid,Original(3))!=null,"整部分 P 只处理缺口，排片后才公开的稿件不再生成分 P 任务");
+            db.IndexPublished(session,uid,inspection with{Videos=inspection.Videos.Select(v=>v.Aid==7?
+                v with{State=-2,Reason=reason}:v).ToArray()});
+            check(!db.ReadVerifiedPublished(show,1,7)&&db.ReadVerifiedPublished(show,1,1),
+                "随后退回只恢复这一集的回查资格，其他公开稿仍然完成");
+        }finally{Store.ClearPublished(session);}
         check(db.SeriesSplitFor(uid,selected)==alternate&&db.SeriesSplitFor(uid,Original(3))==recipe,
             "单集和整部方案独立，已指定单集使用自己的配方");
         Change(2,newer,null);
@@ -177,6 +188,28 @@ internal static class EpisodeModeChecks {
         db.SetDispatch(new(WorkMode.Prepare,PriorityMode.Normal));
         db.StartDrill();
         var permit=NativeAutoSlot.Arm(db,uid,null,true,DateTimeOffset.UtcNow,true);
+        var nowPublic=inspection with{Captured=DateTimeOffset.UtcNow,
+            Videos=[..inspection.Videos,new(11,"BV0000000011",Title(11),0,"开放浏览")],
+            Seasons=[new(72,"星港",0,3,[1,7,11],true),inspection.Seasons[1]]};
+        var staleTask=new LocalQueueEntry(new(show,11,Media("raw11"),100,DateTime.UtcNow),100,1,72,"星港",
+            source.File,source.Title,"新集","简中");
+        check(permit.MayPrepareLocal(db,uid,staleTask)&&fresh.Allowed(db,permit),"未公开前可以准备新集和单集分 P");
+        try{
+            db.IndexPublished(session,uid,nowPublic);
+            check(!permit.MayPrepareLocal(db,uid,staleTask)&&!fresh.Allowed(db,permit)&&
+                !db.AlreadyPublic(uid+1,source)&&!db.AlreadyPublic(uid,staleTask with{Season=2})&&
+                !db.AlreadyPublic(uid,staleTask with{Subject=111})&&!db.AlreadyPublic(uid,staleTask with{Collection=73}),
+                "公开后撤回普通出片和单集分 P 准备，不串账号、作品、季和合集");
+            foreach(var pending in new[]{source,Original(7)}){
+                try{
+                    permit.Take(db,uid,pending,new(27,"动画","动画综合"),DateTimeOffset.UtcNow);
+                    throw new Exception("已公开的本集又取得投稿位");
+                }catch(AlreadyPublicEpisodeException){
+                    check(!permit.IsClaiming(72,pending.Episode)&&permit.Accepted==0&&permit.ValidAt(DateTimeOffset.UtcNow),
+                        "新集改为公开后领取前跳过，既不停全局也不占额度 · E"+pending.Episode);
+                }
+            }
+        }finally{Store.ClearPublished(session);}
         EpisodePart[] cuts=[
             new(1,"第一段",Media("first"),100001.ToString("X64"),0,120){EncodedSeconds=120},
             new(2,"第二段",Media("second"),100002.ToString("X64"),120,120){EncodedSeconds=120}];

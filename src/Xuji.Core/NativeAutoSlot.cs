@@ -438,7 +438,7 @@ internal sealed partial class NativeAutoSlot {
     internal static IReadOnlySet<(string Show,int Subject,string Collection)> PreparationOwners(Store db,long uid)=>
         Allowed(db,true,uid,maintenance:true).Values.Select(x=>(x.Show,x.Subject,x.Collection)).ToHashSet();
     internal bool MayPrepareLocal(Store db,long user,LocalQueueEntry task){
-        if(!Continuous||!CoversFresh(task)||!SameWorkflow(db,user,DateTimeOffset.UtcNow))return false;
+        if(!Continuous||!CoversFresh(task)||db.AlreadyPublic(user,task)||!SameWorkflow(db,user,DateTimeOffset.UtcNow))return false;
         var collection=task.Collection.ToString(CultureInfo.InvariantCulture);
         return Allowed(db,true,user,maintenance:true).TryGetValue(task.Raw.Show,out var owner)&&
             owner.Subject==task.Subject&&owner.Collection==collection||
@@ -568,6 +568,7 @@ internal sealed partial class NativeAutoSlot {
     }
     internal void Take(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
         if(item.HistoricalCandidate!=null||item.Revision?.WebOrigin!=null)throw new InvalidDataException("历史原稿不得领取普通新稿名额。");
+        if(db.AlreadyPublic(user,item))throw new AlreadyPublicEpisodeException();
         TakeCore(db,user,item,selected,now);
     }
     internal void TakeHistoricalReplacement(Store db,long user,CreatorQueueItem item,NativeCategory selected,DateTimeOffset now){
