@@ -26,7 +26,7 @@ internal sealed class NativePartJournal(Store db,NativePost claim,EpisodePart[] 
     // Persist each confirmed prefix before a sibling can stop the next GET.
     // This still requires the exact unsent claim to pass independent recovery.
     void SaveConfirmed(){
-        if(completed.Count>0&&completed.Count<parts.Length)
+        if(completed.Count>0&&completed.Count<=parts.Length)
             db.SaveMergedPrefix(claim,parts,new(started,completed.Select(x=>new MergedItem(x.Cid,x.Media)).ToArray()));
     }
     internal void Refused(int index,DateTimeOffset? platformDue){

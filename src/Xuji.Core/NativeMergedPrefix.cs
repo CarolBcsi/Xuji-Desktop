@@ -120,7 +120,9 @@ public sealed partial class Store {
             if(PrefixPurpose(claim,parts) is not {} purpose||!MigrationTable("native_part_transfers"))return null;
             var prior=AdoptBoundPrefix(claim,parts,purpose,"held");
             if(prior==null)return null;
-            Event("NATIVE_PART_RESUMED",$"{claim.Collection} E{claim.Episode} · 复核前 {prior.Items.Length} 段合并记录，从 P{prior.Items.Length+1} 继续");
+            Event("NATIVE_PART_RESUMED",$"{claim.Collection} E{claim.Episode} · "+(prior.Items.Length==parts.Length?
+                $"已核对全部 {parts.Length} 段合并记录，等待核对目录及提交":
+                $"复核前 {prior.Items.Length} 段合并记录，从 P{prior.Items.Length+1} 继续"));
             return prior;
         });
     }
@@ -150,8 +152,8 @@ public sealed partial class Store {
         if(update.ExecuteNonQuery()!=1)return null;
         using var copy=Cmd("""
             INSERT INTO native_part_transfers SELECT uid,season,ep,$4,head_digest,part,digest,cid,media_hash,started,merged
-            FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3
-            """,claim.Uid,claim.Collection,claim.Episode,origin,current);
+            FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2 AND claimed=$3 AND part<=$5
+            """,claim.Uid,claim.Collection,claim.Episode,origin,current,prior.Items.Length);
         if(copy.ExecuteNonQuery()!=prior.Items.Length)throw new InvalidDataException("分 P 合并回执移交不完整。");
         return prior;
     }
@@ -162,7 +164,7 @@ public sealed partial class Store {
                 try{prior=JsonSerializer.Deserialize<MergedPrefix>(raw);}
                 finally{CryptographicOperations.ZeroMemory(raw);}
             }catch(Exception e)when(e is InvalidDataException or JsonException){return null;}
-            if(prior?.Items is not {Length:>0} items||items.Length>=parts.Length||
+            if(prior?.Items is not {Length:>0} items||items.Length>parts.Length||
                prior.Started>now||now-prior.Started>=TimeSpan.FromHours(2)||
                items.Any(x=>x==null||x.Cid is <=0 or >9007199254740991||string.IsNullOrWhiteSpace(x.Media))||
                items.DistinctBy(x=>x.Cid).Count()!=items.Length||items.DistinctBy(x=>x.Media).Count()!=items.Length)return null;
@@ -177,7 +179,18 @@ public sealed partial class Store {
                    rows.GetInt64(2)!=items[i].Cid||rows.GetString(3)!=fingerprint||rows.IsDBNull(4)||
                    rows.GetString(5)!=claim.Sha256)return null;
             }
-            if(rows.Read())return null;
+            // Earlier versions stopped saving encrypted media references at N-1.
+            // A confirmed final journal row alone cannot recover that media.
+            // Validate its identity, keep the old journal and resend only N.
+            if(rows.Read()){
+                if(items.Length!=parts.Length-1||rows[0] is not long last||last!=parts.Length||
+                   rows[1] is not string digest||digest!=parts[^1].Sha256||
+                   rows[2] is not long cid||cid is <=0 or >9007199254740991||
+                   rows[3] is not string hash||!ValidRevisionDigest(hash)||
+                   rows[4] is not string when||!ParseReceiptTime(when,out var merged)||merged<prior.Started||merged>now||
+                   rows[5] is not string head||head!=claim.Sha256||items.Any(item=>item.Cid==cid||
+                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.Media)))==hash)||rows.Read())return null;
+            }
             rows.Close();
             return prior;
     }

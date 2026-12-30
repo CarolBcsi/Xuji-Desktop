@@ -204,7 +204,7 @@ public sealed partial class Store {
             string? ticketOrigin=rows[9] as string;
             string? origin=rows[15] as string??ticketOrigin;
             if(origin!=null)projection.RecheckAt=InterruptedRefusal(post,origin,rows[13],rows[14],now);
-            if(parts[0].UploadedCid==0){
+            if(parts[0].UploadedCid==0||post.Stage=="未提交，待复核"){
                 if(post.Stage=="传输中")projection.Claimed=post.Updated.ToString("O");
                 if(origin!=null&&ParseReceiptTime(origin,out var claimed)&&claimed!=default&&
                    claimed<=post.Updated&&claimed<=now){
@@ -256,6 +256,7 @@ public sealed partial class Store {
             int i=journal.Count;
             if(i>=parts.Length||row[1] is not string head||head!=post.Sha256||row[2] is not long number||number!=i+1||
                row[3] is not string digest||digest!=parts[i].Sha256||row[4] is not long cid||cid is <=0 or >9007199254740991||
+               parts[i].UploadedCid>0&&parts[i].UploadedCid!=cid||
                !cids.Add(cid)||row[5] is not string hash||!ValidRevisionDigest(hash)||!media.Add(hash)||
                row[6] is not string stamp||!ParseReceiptTime(stamp,out var start)||start==default||start>now||
                post.Stage=="未提交，待复核"&&start>post.Updated||
@@ -278,7 +279,8 @@ public sealed partial class Store {
                 rows[i]=i<journal.Count?journal[i]:new(i+1,complete?"merged":"unknown",null,null);
             // A checkpoint marker is not proof of a usable ticket. In
             // particular a later, unconfirmed merge prevents prefix reuse.
-            string status=!Checkpoint||count==parts.Length?"none":
+            string status=!Checkpoint||count==parts.Length&&post.Stage!="未提交，待复核"?"none":
+                complete&&journal.Count!=parts.Length?"unverified":
                 Expires==null||pending!=0||count==0?"unverified":Expires<=now?"expired":"pending";
             return new(parts.Length,count,pending,status,status=="pending"?Expires:null,RecheckAt,rows);
         }

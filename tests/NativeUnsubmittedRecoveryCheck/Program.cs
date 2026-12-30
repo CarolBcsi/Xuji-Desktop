@@ -37,6 +37,10 @@ static NativePost Multi(Store db,int head,bool split=false){
     return post;
 }
 try{
+    if(args.SequenceEqual(["--bound-prefix"])){
+        await BoundPrefixChecks.Run(Path.Combine(root,"bound-prefix.db"),Check);
+        return;
+    }
     await DeletedReceiptChecks.LockReview(Path.Combine(root,"lock-review.db"),Check);
     if(args.SequenceEqual(["--lock-review"]))return;
     await DeletedReceiptChecks.SplitRevisionRecovery(Path.Combine(root,"split-revision.db"),Check);

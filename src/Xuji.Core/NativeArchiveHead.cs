@@ -50,6 +50,19 @@ public sealed partial class NativeCreator {
         }
     }
 
+    // Read-only, before the first submission request. On one temporary
+    // collection failure keep the upload in hand and rerun the account
+    // and archive guards. A second failure goes through normal recovery.
+    internal static async Task<NativeMembers> ReadUploadMembers(Func<Task<NativeMembers>> read,Func<Task> recheck){
+        try{return await ReadForArchiveGuard(read).ConfigureAwait(false);}
+        catch(ArchiveRefreshRequiredException ex)when(ex.InnerException is {} error&&
+            CreatorReadRecovery.TemporaryCollection(error)&&
+            CreatorReadRecovery.DirectoryFailure(error)?.Endpoint is "/x2/creative/web/season" or "/x2/creative/web/season/section"){
+            await recheck().ConfigureAwait(false);
+            return await ReadForArchiveGuard(read).ConfigureAwait(false);
+        }
+    }
+
     internal static async Task RecheckContinuousArchives(CreatorDirectory directory,
         Func<int,Task<string>> fetch,Func<NativePost,Task<NativeArchiveReadback>> read,Action guard,
         Store db,NativePost pending,CreatorQueueItem item){

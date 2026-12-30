@@ -50,6 +50,42 @@ async Task Refuse(Func<Task> run,string label){
     try{await run();throw new Exception("未阻止 "+label);}
     catch(ArchiveRefreshRequiredException){Check(true,label+"，要求重新核对目录");}
 }
+async Task TestMemberReadback(){
+    var parse=typeof(NativeCreator).GetMethod("Data",System.Reflection.BindingFlags.Static|
+        System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Func<JsonElement,string,JsonElement>>();
+    const string season="/x2/creative/web/season";
+    int calls=0,pauses=0;
+    var expected=new NativeMembers(72,"星港",0,[],123);
+    Task<NativeMembers> Query(string endpoint,int code,bool failAgain=false){
+        calls++;
+        if(calls==1||failAgain)parse(JsonSerializer.SerializeToElement(new{code,message="example"}),endpoint);
+        return Task.FromResult(expected);
+    }
+    Task WaitAndCheck(){pauses++;return Task.CompletedTask;}
+    foreach(string route in new[]{season,season+"/section"}){
+        calls=pauses=0;
+        var actual=await NativeCreator.ReadUploadMembers(()=>Query(route,21107),WaitAndCheck);
+        Check(calls==2&&pauses==1&&actual==expected,"仅重读暂不可用的目标合集，重新核实一次 "+route);
+    }
+    calls=pauses=0;
+    await Refuse(()=>NativeCreator.ReadUploadMembers(()=>Query(season,21107,true),WaitAndCheck),"再次遇到同一合集错误");
+    Check(calls==2&&pauses==1,"再次失败退出，无循环读取");
+    foreach(var (route,code) in new[]{("/x/web/archives",21107),("/x/vu/web/add/v3",21107),(season,-403)}){
+        calls=pauses=0;
+        await Refuse(()=>NativeCreator.ReadUploadMembers(()=>Query(route,code),WaitAndCheck),"权限或无关接口");
+        Check(calls==1&&pauses==0,"禁止以 21107 为由重试其他接口或权限拒绝");
+    }
+    calls=pauses=0;
+    try{
+        await NativeCreator.ReadUploadMembers(()=>Query(season,21107),()=>throw new OperationCanceledException());
+        throw new Exception("取消后不应读取");
+    }catch(OperationCanceledException){Check(calls==1,"等待时取消立即退出，不再发起读取");}
+    calls=pauses=0;
+    await Refuse(()=>NativeCreator.ReadUploadMembers(()=>Query(season,21107),
+        ()=>throw new ArchiveRefreshRequiredException()),"等待时账号、授权或稿件变化");
+    Check(calls==1,"复核失败立即退出");
+}
+await TestMemberReadback();
 await Head(original);
 Check(reads==1,$"自动流程无新增时只读首屏，实际读取 {reads} 页");
 Check(guards==2,"首屏读取前后均校验授权");

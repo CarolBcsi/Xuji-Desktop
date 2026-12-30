@@ -33,7 +33,7 @@ public sealed partial class Store {
                 PRIMARY KEY(uid,season,ep))
             """);
         if(purgeExpired)Exec("DELETE FROM native_series_resume_manifest WHERE expires<=$0",DateTimeOffset.UtcNow.UtcTicks);
-        Exec("""
+        using var keep=Cmd("""
             INSERT OR REPLACE INTO native_series_resume_manifest
             SELECT c.uid,c.season,c.ep,c.origin,c.expires,m.parts FROM native_part_checkpoint c
             JOIN native_part_manifest m ON m.uid=c.uid AND m.season=c.season AND m.head=c.ep
@@ -42,6 +42,38 @@ public sealed partial class Store {
                 AND m.digest=$5 AND s.digest=m.digest AND s.origin=m.original
             """,post.Uid,post.Collection,post.Episode,"pending:"+post.Updated.ToString("O"),
             DateTimeOffset.UtcNow.UtcTicks,post.Sha256);
+        // A failure during the final directory check can leave every server
+        // CID in the local manifest. Reconstruct only the pre-transfer file
+        // descriptors. The ticket and journal must independently prove each CID.
+        if(keep.ExecuteNonQuery()!=1||!MigrationTable("native_part_transfers"))return;
+        using var prior=Cmd("""
+            SELECT origin,parts FROM native_series_resume_manifest WHERE uid=$0 AND season=$1 AND ep=$2
+              AND length(parts)<=16777216
+            """,post.Uid,post.Collection,post.Episode);
+        using var stored=prior.ExecuteReader();
+        if(!stored.Read())return;
+        var origin=stored.GetString(0);
+        var json=stored.GetString(1);
+        stored.Close();
+        EpisodePart[]? parts;
+        try{parts=JsonSerializer.Deserialize<EpisodePart[]>(json);}
+        catch(JsonException){return;}
+        if(parts is not {Length:>1 and <=10000}||parts.Any(p=>p==null||p.UploadedCid<=0)||
+           parts[0].Sha256!=post.Sha256||parts.DistinctBy(p=>p.UploadedCid).Count()!=parts.Length)return;
+        using var q=Cmd("""
+            SELECT part,digest,cid FROM native_part_transfers WHERE uid=$0 AND season=$1 AND ep=$2
+              AND claimed=$3 AND head_digest=$4 AND merged IS NOT NULL ORDER BY part
+            """,post.Uid,post.Collection,post.Episode,origin,post.Sha256);
+        using var read=q.ExecuteReader();
+        for(int i=0;i<parts.Length;i++)
+            if(!read.Read()||read.GetInt32(0)!=i+1||parts[i].Number!=i+1||
+                read.GetString(1)!=parts[i].Sha256||read.GetInt64(2)!=parts[i].UploadedCid)return;
+        if(read.Read())return;
+        read.Close();
+        Exec("""
+            UPDATE native_series_resume_manifest SET parts=$4
+            WHERE uid=$0 AND season=$1 AND ep=$2 AND origin=$3 AND parts=$5
+            """,post.Uid,post.Collection,post.Episode,origin,JsonSerializer.Serialize(parts.Select(p=>p with{UploadedCid=0})),json);
     }
 
     // Rank only ready hints. The actual encrypted prefix must still be

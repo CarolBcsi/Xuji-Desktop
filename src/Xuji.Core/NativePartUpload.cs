@@ -140,7 +140,9 @@ internal sealed class NativePartUpload : IDisposable {
         int first=journal?.Restore(cids,result)??0;
         if(first>0){
             sent=files.Take(first).Sum(f=>f.Length);
-            progress.Report(new($"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total){ReusedBytes=sent});
+            progress.Report(new(first==files.Count?$"已核对全部 {first} P，正在复查稿件和合集":
+                $"已核对 {first} 个合并回执，从第 {first+1} P 接续",sent,total){ReusedBytes=sent});
+            Check();
         }
         long reused=sent;
         var cadence=files.Count>1?new NativePartCadence():null;

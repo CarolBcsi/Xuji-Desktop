@@ -703,7 +703,17 @@ public sealed partial class NativeCreator {
             if(item.ContinuousReview!=null&&Volatile.Read(ref inFlightMembership) is {} inFlight&&inFlight.SameUpload(item))
                 expectedMembers=await inFlight.Seal(expectedMembers,ct);
             var fresh=item.ContinuousReview==null?await ReadMembers(collection,ct):
-                await ReadForArchiveGuard(()=>ReadMembers(collection,ct));
+                await ReadUploadMembers(()=>ReadMembers(collection,ct),async ()=>{
+                    Guard();
+                    progress.Report(new("目标合集暂时不可读（21107），保留已传文件，30 秒后复核账号和稿件"));
+                    await Task.Delay(TimeSpan.FromSeconds(30),ct);
+                    Guard();
+                    await Identity(ct);
+                    Guard();
+                    await RecheckContinuousArchives(directory,n=>Page("videos",n,0,ct),
+                        p=>ReadOwnArchiveAsync(p,ct),Guard,db,receipt,item);
+                    Guard();
+                });
             if(fresh.OnlySection!=group.OnlySection||fresh.Title!=group.Title||fresh.Members==null||!fresh.Members.SequenceEqual(expectedMembers)){
                 if(item.ContinuousReview!=null)throw new ArchiveRefreshRequiredException(context:$"合集 {collection} 的分区、标题或成员有变化");
                 throw new InvalidDataException("上传期间合集发生变化，不提交。");

@@ -164,6 +164,60 @@ internal static class BoundPrefixChecks {
             db.AdvancePost(incompatible,"未提交，待复核");
             check(Recover()==1&&!db.ReadySeriesContinuations(uid).Contains((72,9))&&db.NativePosts(uid).Single()==unknown,
                 "未发分段的实际时长变化使原断点失效，不重放旧分段，也不影响其他待核稿");
+            // Final merge succeeded, but the owner collection GET failed before POST.
+            foreach(var (ep,legacy,damage) in new[]{(8,false,false),(7,true,false),(6,true,true)}){
+                var batch=Parts(ep);
+                var initial=Reserve(ep,batch);
+                var receiptIds=new List<long>();
+                var sending=new NativePartJournal(db,initial,batch);
+                for(int i=0;i<batch.Length;i++){
+                    var cid=ep*1000L+i;
+                    var name=$"clip-{ep}-{i}";
+                    receiptIds.Add(cid);
+                    sending.Merge(i,cid,name,false);
+                    if(legacy&&i==batch.Length-1){
+                        // Older releases persisted encrypted data only for N-1.
+                        var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)));
+                        db.JournalMerge(initial,batch,i,cid,hash,true);
+                    }else sending.Merge(i,cid,name,true);
+                }
+                db.RecordPartCids(initial,batch,receiptIds.ToArray());
+                var expiry=Ticket(ep).Expires;
+                var held=db.AdvancePost(initial,"未提交，待复核");
+                check(db.ReadPartProgress(held) is {MergedCount:10,Checkpoint:"pending"},
+                    "全部合并仍未提交时，显示实际待核断点");
+                if(damage)Sql($"UPDATE native_part_transfers SET digest='wrong' WHERE uid=99 AND ep={ep} AND part=10");
+                check(Recover(first)==0&&Recover(authorized:false)==0&&Recover()==1,
+                    $"E{ep} 全部合并后目录暂不可读，只有完整新目录和连续授权才能释放未提交占位");
+                if(!damage){
+                    using var saved=connection.CreateCommand();
+                    saved.CommandText="SELECT parts FROM native_series_resume_manifest WHERE uid=99 AND season=72 AND ep=$0";
+                    saved.Parameters.AddWithValue("$0",ep);
+                    check(saved.ExecuteScalar() is string json&&System.Text.Json.JsonSerializer.Deserialize<EpisodePart[]>(json)!.SequenceEqual(batch),
+                        "已核实完整 CID 后恢复尚未传输的文件清单，仅凭据可复用编号");
+                }
+                var slot=Reserve(ep,batch);
+                var continued=new NativePartJournal(db,slot,batch);
+                var used=new List<long>();
+                var names=new string[batch.Length];
+                int copied=continued.Restore(used,names);
+                int expected=damage?0:legacy?9:10;
+                check(copied==expected&&used.SequenceEqual(receiptIds.Take(expected))&&
+                    names.Take(expected).Select((name,i)=>name==$"clip-{ep}-{i}").All(v=>v)&&names.Skip(expected).All(name=>name==null)&&
+                    Ticket(ep).Expires==expiry&&db.TakeMergedPrefix(slot,batch)==null,
+                    $"E{ep} 重新核对实际接续 {expected} P，不延长凭据或重复消费，实际 {copied} P");
+                if(copied>0){
+                    if(legacy){
+                        continued.Merge(9,888888,"fresh-last",false);
+                        continued.Merge(9,888888,"fresh-last",true);
+                        used.Add(888888);
+                    }
+                    db.RecordPartCids(slot,batch,used.ToArray());
+                    db.AdvancePost(slot,"提交待核");
+                    check(Recover()==0&&!db.ReadySeriesContinuations(uid).Contains((72L,ep)),
+                        $"E{ep} 完整续传后，待核稿绝不再次提交");
+                }
+            }
             grant.Cancel();
         }finally{
             SqliteConnection.ClearAllPools();
