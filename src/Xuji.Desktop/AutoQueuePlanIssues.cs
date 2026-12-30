@@ -76,7 +76,7 @@ public sealed partial class AutoQueuePanel {
             "原稿受保护" or "历史稿限流" or "历史稿锁定" or "仅查集")return PlanIssue.Restricted;
         if(row.Stage is "提交待核" or "未提交，待复核" or "编辑回执待核" or "目录未见" or "目录待同步" or
             "已删除·待复核" or "身份待核" or "状态待核" or "原稿待复核" or "历史稿待复核")return PlanIssue.Receipt;
-        if(state==Workflow.Membership||row.Stage is "入集待核" or "已公开待入集" or "等待排序" or "排序待核" or
+        if(state==Workflow.Membership||row.Stage is "同集多稿" or "入集待核" or "已公开待入集" or "等待排序" or "排序待核" or
             "合集归属待核" or "合集待核")return PlanIssue.Membership;
         if(row.Stage is "等待复查" or "等待定点回查" or "下载待复查" or "来源暂停" or "来源待刷新" or
             "原稿暂缓" or "尚未开放编辑" or "首映未结束" or "状态缺失" or "原视频编号缺失" or "分区缺失" or

@@ -204,6 +204,15 @@ static partial class Program
         Check(linked.State==CreatorQueueWorkflowStates.Membership&&linked.Stage=="排序待核"&&
             linked.BlockingReason.Contains("入集")&&!linked.Enabled&&linked.ControlKey==null,
             "已受理且平台已入集时等待核序，不能把成员身份当成排序完成");
+        var originalCopy=exact with{Aid=102,Bvid="BV0000000102"};
+        var duplicate=current with{Videos=[exact,originalCopy],Seasons=[season with{Members=[originalCopy.Aid]}]};
+        var conflict=ObservePost(ordered with{Stage="已受理"},duplicate);
+        Check(conflict is {State:CreatorQueueWorkflowStates.Blocked,Stage:"同集多稿",ControlKey:null,Enabled:false,
+            ExecutionSequence:null}&&conflict.BlockingReason.Contains("保留")&&conflict.BlockingReason.Contains("第 8 话"),
+            "同集另一稿已经入集，排片提示保留两条，不显示为正在补入");
+        Check(ObservePost(ordered with{Stage="已受理"},vanished with{Videos=[exact,originalCopy]}).Stage=="入集待核"&&
+            ObservePost(ordered with{Stage="已受理"},current).Stage=="排序待核",
+            "另一稿不在目标合集或原稿已经归位后重新判断，不固化集号冲突");
         var wrong=ObservePost(ordered with{Stage="已受理"},current with{
             Seasons=[..vanished.Seasons,season with{Id=999,Title="另一部作品"}]});
         Check(wrong.State==CreatorQueueWorkflowStates.Blocked&&wrong.Stage=="合集归属待核"&&

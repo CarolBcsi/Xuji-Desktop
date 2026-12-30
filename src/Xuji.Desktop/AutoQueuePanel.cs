@@ -814,9 +814,14 @@ public sealed partial class AutoQueuePanel : UserControl {
                     else if(index.InAnotherCollection(post))
                         workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Blocked,"合集归属待核",
                             "稿件当前公开，目录显示已在其他合集。请先核对合集归属。");
-                    else if(!index.IsMember(post))
-                        workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Membership,"入集待核",
-                            "稿件当前公开，目标合集中未核实该稿件。请在回执与核序中核对成员。");
+                    else if(!index.IsMember(post)){
+                        string? conflict=review?.Replaces?.Kind==NativeTrafficEdit.Linked?null:
+                            NativeCreator.OccupiedReceiptEpisode(snapshot,index.Collection(post.Collection),post);
+                        workflowDirectoryIssues[post]=conflict!=null
+                            ?(CreatorQueueWorkflowStates.Blocked,"同集多稿",conflict)
+                            :(CreatorQueueWorkflowStates.Membership,"入集待核",
+                              "稿件当前公开，目标合集中未核实该稿件。请在回执与核序中核对成员。");
+                    }
                     else if(post.Stage is "已受理" or "入集待核")
                         workflowDirectoryIssues[post]=(CreatorQueueWorkflowStates.Membership,"排序待核",
                             "稿件已公开并入集，等待核对合集顺序。");

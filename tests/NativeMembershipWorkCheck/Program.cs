@@ -19,20 +19,23 @@ static partial class Program {
         public int[] Episodes=[10,2,1];
         public int Writes; public int AddWrites; public int ArchiveReads;
         public int Views;
+        public int Requests;
         public Action? DuringView;
         public bool Custom;
         public string Mode="";
         public string MissingEndpoint="";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,CancellationToken token){
+            Requests++;
             object response;
+            string Display(int n)=>Mode=="occupied"&&n==1?Label(2):Label(n);
             if(r.RequestUri!.AbsolutePath==MissingEndpoint)
                 return new(HttpStatusCode.OK){Content=new StringContent("{\"code\":-404,\"message\":\"not found\"}")};
             var section=new{id=8,title=Mode=="chapter"?"预告":"正片",type=1,seasonId=72,mid=99,epCount=Episodes.Length,state=0};
             var season=new{id=72,title=Title,mid=99,state=0,epCount=Episodes.Length};
             int Media(int n)=>n==2&&Mode=="replaced"?222:n==1&&Mode=="sibling"?111:n*11;
             var episodes=Episodes.Select(n=>new{id=n+(Mode=="member-id"?200:100),aid=n,cid=Media(n),sectionId=8,
-                title=n==1&&Custom?"序章 第1话":Label(n),archive=new{aid=n,
-                mid=Mode=="owner"?100:99,bvid=Code(n),title=Mode=="rename"?Label(n)+"续":Label(n)}}).ToArray();
+                title=n==1&&Custom?"序章 第1话":Display(n),archive=new{aid=n,
+                mid=Mode=="owner"?100:99,bvid=Code(n),title=Mode=="rename"?Display(n)+"续":Display(n)}}).ToArray();
             switch(r.RequestUri!.AbsolutePath){
                 case "/x/web-interface/nav":response=new{mid=99,isLogin=true,uname="fixture"};break;
                 case "/x/web-interface/view":
@@ -43,7 +46,7 @@ static partial class Program {
                         videos=Mode=="partial-view"?2:1,cid,owner=new{mid=99},
                         pages=new[]{new{cid}},season_id=Mode=="other-season"?73:Episodes.Contains(2)?72:0};break;
                 case "/x/web/archives":ArchiveReads++;response=new{page=new{count=3},arc_audits=new[]{1,2,10}.Select(n=>new{Archive=new{
-                    aid=n,mid=99,title=Label(n),state=Mode=="rejected"?-2:0,bvid=Code(n),videos=1,
+                    aid=n,mid=99,title=Display(n),state=Mode=="rejected"?-2:0,bvid=Code(n),videos=1,
                     ptime=Mode=="date"?0:Mode=="missing-publish-time"?(long?)null:DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeSeconds()}})};break;
                 case "/x2/creative/web/seasons":response=new{total=1,seasons=new[]{new{season}}};break;
                 case "/x2/creative/web/season":response=new{season,sections=new[]{new{section,episodes}}};break;
@@ -184,6 +187,18 @@ static partial class Program {
             Assert(fake.Views==oldViews&&NativeMembershipWork.Pending(path,99).Length==0,"no audit read or reservation during receipt");
         }
         await CheckExclusive(baseline);
+        fake.Mode="occupied";
+        var duplicate=await client.Sync(null,default);
+        int prior=fake.Requests;
+        for(int pass=0;pass<2;pass++){
+            var blocked=await client.Reconcile(path,accepted,default);
+            Assert(blocked.Contains("同集")&&fake.Requests==prior&&fake.Writes==0&&fake.AddWrites==0&&
+                db.NativePosts(99).Single()==accepted&&duplicate.Seasons.Single().Members.SequenceEqual([1L,10L]),
+                "confirmed episode conflict must not re-read the section, emit a write or consume the receipt");
+        }
+        fake.Mode="";
+        baseline=await client.Sync(null,default);
+        Assert(baseline.Videos.Single(v=>v.Aid==1).Title==Label(1),"a new directory clears the observed conflict");
         foreach(string issue in new[]{"returned-view","locked-view","partial-view","other-season"}){
             fake.Mode=issue;
             await client.Reconcile(path,accepted,default);

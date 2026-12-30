@@ -175,6 +175,18 @@ public sealed partial class NativeCreator {
         return rows;
     }
 
+    // A different public AID already occupies this episode. ReceiptRows
+    // would reject the add. Avoid repeating the same network reads until
+    // the directory changes. Linked swaps have their own identity checks.
+    internal static string? OccupiedReceiptEpisode(CreatorDirectory data,DirectorySeason? target,NativePost post){
+        if(post.Stage!="已受理"||post.Episode<=0||target is not {State:0,Complete:true}||
+           target.Id!=post.Collection||target.Count!=target.Members.Length||target.Members.Length==0||
+           target.Members.Contains(post.Aid))return null;
+        var members=target.Members.ToHashSet();
+        return data.Videos.Any(v=>v.State==0&&members.Contains(v.Aid)&&ExistingOrder.Episode(v.Title)==post.Episode)
+            ?$"同集多稿 · 合集已有另一条公开的第 {post.Episode} 话，保留两稿。目录更新后自动复查。":null;
+    }
+
     // Only accepted receipts created by this program can cause membership changes.
     // On uncertain results, re-read instead of repeating a write.
     public Task<string> Reconcile(string database,NativePost saved,CancellationToken ct)=>Reconcile(database,saved,ct,null);
@@ -233,7 +245,7 @@ public sealed partial class NativeCreator {
             if(grant is not {Continuous:true})return "限流修订需本次全流程授权，未改变合集。";
             linked=NativeLinkedMember.Match(db,saved,batch,owner,names,this);
             if(linked==null)return "限流修订的原稿、公开状态、同集关系或保留选择待核，未改变合集。";
-        }
+        }else if(OccupiedReceiptEpisode(batch,bound,saved) is {} conflict)return conflict;
         void Guard(){
             ct.ThrowIfCancellationRequested();
             if(ManualAddPending())throw new InvalidDataException(manualPending);
