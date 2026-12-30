@@ -177,6 +177,20 @@ Check(guarded.Files==1&&guarded.Holds.Any(h=>h is {Collection:"71",Episode:3,Sta
     !guarded.Holds.Any(h=>h.Collection=="71"&&h.Episode!=3&&h.Stage=="权利限制")&&
     !NativeLibraryQueue.Build(db,vanished,Uid+1,default).Holds.Any(h=>h.Collection=="71"&&h.Stage=="权利限制"),
     "原稿从目录消失时同账号同集保留权利限制，本地原片不进入新稿队列，其他账号不继承");
+var watchOwner=db.Shows().Single(x=>x.Id=="test");
+db.IndexPublished(session,Uid,vanished);
+var receiptCount=db.NativePosts(Uid).Length;
+Check(db.WatchRenderRestriction(watchOwner,101,1,3)?.Stage=="权利限制"&&
+    db.WatchRenderRestriction(watchOwner,101,1,1)==null&&db.WatchRenderRestriction(watchOwner,101,2,3)==null&&
+    db.WatchRenderRestriction(watchOwner,102,1,3)==null&&db.WatchRenderRestriction(watchOwner with{Season="81"},101,1,3)==null,
+    "网站原稿消失后下载保留但不转新片，精确到原账号、番、季、合集和集号");
+db.IndexPublished(session,Uid+1,vanished);
+Check(db.WatchRenderRestriction(watchOwner,101,1,3)==null,"其他账号不继承消失稿件的禁止准备记录");
+db.IndexPublished(session,Uid,current with{Videos=[original with{State=0,Reason="公开"}]});
+Check(db.WatchRenderRestriction(watchOwner,101,1,3)==null&&db.NativePosts(Uid).Length==receiptCount,
+    "原稿恢复公开不沿用旧限制，也不改写回执");
+db.IndexPublished(session,Uid,current);
+db.IndexRepairPlan(session,Uid,current,[plan]);
 // Recreate a legacy database with only the per-AID proof.
 Report(current);
 using(var old=new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={RuntimePaths.Database}")){

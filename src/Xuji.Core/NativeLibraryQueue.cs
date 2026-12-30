@@ -81,6 +81,25 @@ internal sealed record NativeQueuePlan(CreatorAutoSnapshot Snapshot,LocalQueueEn
 }
 
 internal static class NativeLibraryQueue {
+    internal sealed class IntakeIndex(IEnumerable<IntakeJob> jobs,IEnumerable<CreatorQueueItem> projected) {
+        readonly ILookup<(string Show,int Episode),IntakeJob> entries=jobs.ToLookup(j=>(j.Show,j.Episode));
+        readonly ILookup<(string Collection,int Episode),CreatorQueueItem> candidates=projected.ToLookup(i=>(i.Collection,i.Episode));
+        internal bool Contains(LocalEpisodeFile raw)=>entries.Contains((raw.Show,raw.Episode));
+        // A managed download can appear in the folder scan a second time.
+        // Ignore only that second view. Never infer an intake from a filename,
+        // suppress a different reservation, or grant permission here.
+        internal bool Represented(LocalEpisodeFile raw,string collection){
+            if(collection.Length==0||entries[(raw.Show,raw.Episode)].Take(2).ToArray() is not
+                   [{State:"ready",Error:"",Bind:false,Id:>0,RenderId:>0 and <=1000000000} job]||
+               job.Local!=raw.Path||job.Size!=raw.Bytes||job.Size<=0||
+               candidates[(collection,raw.Episode)].Take(2).ToArray() is not
+                   [{Enabled:true,Review:false,HasReceipt:false,Render:"done",Upload:"pending",
+                     Replacement:false,Revision:null,HistoricalCandidate:null,Fresh:{Local:null,Subject:>0} proof} item])return false;
+            return item.Index==1000000000+job.RenderId&&item.File==job.Output&&proof.Matches(item)&&
+                (proof.ShowId,proof.Season,proof.Intake,proof.Render)==(job.Show,job.Season,job.Id,job.RenderId);
+        }
+    }
+
     internal sealed class ScheduleIndex {
         sealed record Indexed(DirectoryVideo Video,int Episode,SourceMatching.Parts Name);
         readonly Dictionary<long,DirectorySeason> groups;
@@ -321,7 +340,7 @@ internal static class NativeLibraryQueue {
     // An archive disappearing from the live directory is not permission to
     // submit it again. Match the account, current binding and episode, never
     // the display name or the text of an unscoped historical event.
-    static Dictionary<(string Collection,int Episode),NativeQueueHold> RestrictedEpisodes(
+    internal static Dictionary<(string Collection,int Episode),NativeQueueHold> RestrictedEpisodes(
         Store db,long uid,ShowRow[] owners,CreatorDirectory? directory){
         var holds=new Dictionary<(string,int),NativeQueueHold>();
         var evidence=db.HistoricalProhibitions(uid);
@@ -434,7 +453,7 @@ internal static class NativeLibraryQueue {
             .Select(p=>(p.Collection,p.Episode)).ToHashSet();
         var historicReservations=db.PendingHistoricalEdits(uid).Select(x=>(x.Target.Collection,x.Target.Episode))
             .Concat(db.PendingHistoricalReposts(uid).Select(x=>(x.Target.Collection,x.Target.Episode))).ToHashSet();
-        var intake=db.Intakes().Select(j=>(j.Show,j.Episode)).ToHashSet();
+        var intake=new IntakeIndex(db.Intakes(),snapshot.Queue.Items);
         var taken=titles.History.Select(h=>(h.Collection,h.Episode)).ToHashSet();
         var pending=new List<LocalQueueEntry>();
         var finished=new List<CreatorQueueItem>();
@@ -464,7 +483,10 @@ internal static class NativeLibraryQueue {
                stored.Any(p=>p.Episode==ep&&p.Collection.ToString(CultureInfo.InvariantCulture)==id)){
                 occupied++;continue;
             }
-            if(intake.Contains((raw.Show,ep))){Hold("已由本机收件任务管理","收件队列");continue;}
+            if(intake.Contains(raw)){
+                if(intake.Represented(raw,id)){occupied++;continue;}
+                Hold("已由本机收件任务管理","收件队列");continue;
+            }
             if(!long.TryParse(id,out var collection)||collection<=0){Hold("尚未绑定有效合集。","等待合集");continue;}
             singles.TryGetValue((raw.Show,ep),out var single);
             if(single!=null&&(target!=null||single.Raw!=raw||single.Collection!=id)){

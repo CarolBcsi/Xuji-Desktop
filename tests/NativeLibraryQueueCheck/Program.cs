@@ -26,6 +26,25 @@ if(args is ["--duplicate-output-check"]){
         result.Holds.All(x=>x.Collection=="72"&&x.ShowId=="show-1"&&x.Stage=="成片指纹核对"&&
             x.Reason.Contains("指纹相同")&&Path.GetFileName(x.SourceFileName).StartsWith("星港")),
         "每个冲突集号和原因都进入可分页暂缓记录");
+    var raw=new LocalEpisodeFile("show-1",9,"raw.mp4",2000000,DateTime.UtcNow);
+    var job=new IntakeJob(22,"site",raw.Show,1,9,raw.Path,"tail",raw.Path,unique.File,"encoder",
+        new string('C',64),new string('D',64),raw.Bytes,false,"ready",default,default,0,"",0,31);
+    var source=unique with{Index=1000000031};
+    var proof=new CreatorFreshProof("fixture",job.Show,101,job.Season,job.Id,job.RenderId,new string('F',64),source,"简中");
+    var eligible=source with{Fresh=proof};
+    bool Owned(IntakeJob[] intake,params CreatorQueueItem[] items)=>
+        new NativeLibraryQueue.IntakeIndex(intake,items).Represented(raw,"72");
+    Require(Owned([job],eligible),"核实后的收件成片使用真实排片行，避免收件提示再次占位");
+    Require(!Owned([job])&&!Owned([job,job],eligible)&&!Owned([job],eligible,eligible)&&
+        !Owned([job],eligible with{Enabled=false})&&!Owned([job],eligible with{Review=true})&&
+        !Owned([job],eligible with{Fresh=proof with{Season=2}})&&
+        !Owned([job],eligible with{Fresh=proof with{Render=42}})&&
+        !Owned([job],eligible with{Fresh=proof with{Intake=11}})&&
+        !Owned([job],eligible with{Collection="73"})&&!Owned([job],eligible with{Episode=8})&&
+        !Owned([job with{Size=raw.Bytes+1}],eligible)&&!Owned([job with{Output="different.mp4"}],eligible)&&
+        !Owned([job with{Local="different.mp4"}],eligible)&&!Owned([job with{State="retry"}],eligible)&&
+        !Owned([job with{Bind=true}],eligible),
+        "冲突或失配的收件任务留待核对，禁止按文件名移除保护");
     Console.WriteLine("PASS duplicate output holds: 2 episodes, 1 executable");
     return;
 }

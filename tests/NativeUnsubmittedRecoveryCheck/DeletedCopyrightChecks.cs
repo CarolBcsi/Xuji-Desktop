@@ -112,6 +112,17 @@ internal static partial class DeletedReceiptChecks {
             new[]{7,9,11}.All(ep=>reopened.PriorSeriesParts(Post(ep),Review(ep))?.Length==12)&&
             reopened.RemovedCopyrightProtected(Post(2))&&reopened.RemovedCopyrightProtected(Post(7))&&
             reopened.NativePosts(Uid).Length==9,"重开仍保留已受理档、待出片档、原回执和完整 CID 向量，未改写为普通稿");
+        // Older releases persisted both rights complaints and explicit returns
+        // as CopyrightReturn. The original, matching review disambiguates them.
+        var disputed=Review(3) with{Reason="原稿详情已确认权利投诉 · private-review"};
+        Save(disputed);
+        var reason=db.MissingReceiptDiagnostics(Uid).Single(r=>r.Aid==3);
+        check(reason is {Result:"Protected",ConfirmedRights:true}&&reason.Message.Contains("权利投诉")&&
+            !reason.Message.Contains("曾因版权退回")&&!reason.Message.Contains("private-")&&
+            db.RemovedCopyrightProtected(Post(3)),"旧版版权标记按同稿回执恢复投诉原因，不重投、不泄露原文");
+        Save(disputed with{Title="不同稿件"});
+        check(!db.MissingReceiptDiagnostics(Uid).Any(d=>d.Aid==3&&d.Message.Contains("权利投诉")),
+            "同号但标题变化的旧审核记录不提供投诉说明");
         check(!Store.RemovedCopyrightReason("请填写版权类型")&&!Store.RemovedCopyrightReason("没有版权问题")&&
             !Store.RemovedCopyrightReason("版权说明")&&Store.RemovedCopyrightReason("版\u200B权 原因"),
             "版权类型、普通声明和否定语句不触发明确退回，规范化真实退回说明");

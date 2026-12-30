@@ -35,7 +35,13 @@ static partial class Program {
                 Row(15,Workflow.AwaitingReceipt,"提交待核"),
                 Row(16,Workflow.Blocked,"平台限制"),
                 Row(17,Workflow.Blocked,"修改审核中",review:true),
-                Row(18,Workflow.Blocked,"原稿暂缓",review:true)
+                Row(18,Workflow.Blocked,"原稿暂缓",review:true),
+                Row(19,Workflow.Blocked,CreatorWorkspace.MissingRightsHold,review:true),
+                Row(20,Workflow.Blocked,CreatorWorkspace.DeletedRightsHold,review:true),
+                Row(21,Workflow.Blocked,CreatorWorkspace.MissingPublicationHold,review:true),
+                Row(22,Workflow.Blocked,CreatorWorkspace.DeletedPublicationHold,review:true),
+                Row(23,Workflow.Blocked,CreatorWorkspace.MissingEpisodeHold,review:true),
+                Row(24,Workflow.Blocked,CreatorWorkspace.DeletedEpisodeHold,review:true)
             };
             var directory=new CreatorDirectory(DateTimeOffset.UtcNow,[],[new(847211,show,0,0,[],true)],1);
             var panel=new AutoQueuePanel();
@@ -66,7 +72,7 @@ static partial class Program {
             Check(main.Items.Count==rows.Length&&Button("planCheck").Visibility==Visibility.Collapsed&&
                 mode.Items[7].ToString()=="已完成","默认显示原完整计划，保留既有筛选位置");
             mode.SelectedIndex=7;Toggle();
-            Check(Episodes().SequenceEqual([1,3,5,6,7,11,15,16,18])&&toggle.IsChecked==true,
+            Check(Episodes().SequenceEqual([1,3,5,6,7,11,15,16,18,19,20,21,22,23,24])&&toggle.IsChecked==true,
                 "只看问题排除未播、未知、审核、正常出片、已移出、优先等待与完成项");
             Toggle();
             Check(mode.SelectedIndex==7&&Episodes().SequenceEqual([8]),"退出问题视图恢复原筛选");
@@ -84,13 +90,14 @@ static partial class Program {
                 "停投原因不等于已有可审阅副本，空组隐藏清单操作");
             mode.SelectedItem="入集核序";Check(Episodes().SequenceEqual([3]),"补入集与核序独立于普通审核");
             mode.SelectedItem="临时延后";Check(Episodes().SequenceEqual([6,18]),"来源重试、原稿暂缓与权利限制分开");
-            mode.SelectedItem="受限保护";Check(Episodes().SequenceEqual([5,16]),"权利限制与平台禁止投稿按正式阶段分组");
+            mode.SelectedItem="受限保护";Check(Episodes().SequenceEqual([5,16,19,20,21,22]),"目录变化和确认删除均保留原权利与投稿限制分组");
+            mode.SelectedItem="停投复核";Check(Episodes().SequenceEqual([7,23,24]),"单集停投在原稿消失和确认删除后保持可查");
             mode.SelectedItem="回执待核";Check(Episodes().SequenceEqual([11,15]),"目录未见及提交待核均不作为缺原片");
             mode.SelectedItem="只看问题";search.Text="临时延后";
             Check(Episodes().SequenceEqual([6,18]),"问题类别可直接搜索");
             search.Clear();Click("planCheck");
             var report=Read<TextBox>(panel,"reportText");
-            Check(report.Text.Contains("当前筛选 9 项")&&report.Text.Contains("无法核对回执")&&
+            Check(report.Text.Contains("当前筛选 15 项")&&report.Text.Contains("无法核对回执")&&
                 !new[]{show,collection,uid.ToString(),"NO_EXPORT","私人目录","sid=","标题","local-private-name","涉色情"}
                     .Any(x=>report.Text.Contains(x,StringComparison.Ordinal)),
                 "匿名清单限本次筛选，不带片名、账号、路径、原始原因或凭据");
@@ -135,6 +142,12 @@ static partial class Program {
             "同集改稿或目录身份冲突不采纳旧结论");
         var absent=data with{Videos=[],Seasons=[new(791,"夹具",0,0,[],true)]};
         Check(Compare(Proof(absent,view)!).Contains("目录未见，保留回执"),"目录少一稿不推断删除或补投");
+        Check(AutoQueuePanel.PreviewStage(CreatorWorkspace.MissingEpisodeHold)&&
+            AutoQueuePanel.PreviewStage(CreatorWorkspace.DeletedEpisodeHold)&&
+            !AutoQueuePanel.PreviewStage(CreatorWorkspace.MissingRightsHold)&&
+            Proof(absent,view)!.PreviewReady("791",2,post.Title)&&
+            !Proof(absent,view with{LocalReceipt=null})!.PreviewReady("791",2,post.Title),
+            "单集停投的原稿消失后，已核实的审阅副本仍可查，缺少同稿回执则不显示");
         var pending=post with{Aid=0,Bvid="",Stage="提交待核"};
         var pendingView=new NativeReceiptIndex(data).View(pending);
         Check(Compare(PlanIssueEvidence.Read(uid,data,[pending],[pendingView],[],true)!).Contains("受理未确认"),

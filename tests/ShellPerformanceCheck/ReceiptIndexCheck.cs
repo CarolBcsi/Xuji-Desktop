@@ -174,6 +174,15 @@ partial class Program {
                     "独立审核保护保留目录证据，不开放补投 · "+kind+" · "+(info==null?"目录未见":"已删除"));
             }
         }
+        foreach(var (review,reason) in new[]{(rights,"权利投诉"),
+            (first with{Reason=NativeReview.OriginalCopyrightRestriction},"版权限制")}){
+            foreach(var info in new MissingReceiptDiagnostic?[]{null,protectedInfo}){
+                var display=CreatorWorkspace.MissingReviewProtection(post,missingIndex,review,info)!;
+                Check(display.Message.StartsWith(reason,StringComparison.Ordinal)&&
+                    !display.Message.Contains("私有审核原文")&&display.Message.Contains("暂不重发"),
+                    "目录消失和删除后保持原稿的具体限制类别 · "+reason);
+            }
+        }
         foreach(var row in new[]{held with{Uid=2},held with{Collection=999},held with{Episode=9},
             held with{Aid=2},held with{Bvid=other.Bvid},held with{Title="旧标题"},first,retired,first with{Reason="锁定"}})
             Check(CreatorWorkspace.MissingReviewProtection(post,missingIndex,row)==null&&

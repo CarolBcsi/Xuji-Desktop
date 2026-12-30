@@ -59,6 +59,9 @@ public sealed partial class AutoQueuePanel {
         return null;
     }
 
+    internal static bool PreviewStage(string stage)=>stage is "停投·涉色情" or
+        CreatorWorkspace.MissingEpisodeHold or CreatorWorkspace.DeletedEpisodeHold;
+
     PlanIssue IssueOf(PlanRow row,PlanIssueEvidence? evidence){
         var state=PlanStatus(row).State;
         if(row.Active||row.RemovedSequence!=null||row.Sequence>0||state is Workflow.Completed or Workflow.Parked or
@@ -67,11 +70,13 @@ public sealed partial class AutoQueuePanel {
         if(row.Stage is "等待播出" or "审核中" or "修改审核中" or "处理中" or "转码中" or "已受理" or "原片已在库" or
             "原稿可修订" or "短版另投" or
             "已排片待出片" or PriorityWaitStage)return PlanIssue.None;
-        if(row.Stage=="停投·涉色情"&&row.ReceiptOnly&&evidence?.PreviewReady(row.Collection,row.Episode,row.Title)==true)
+        if(PreviewStage(row.Stage)&&row.ReceiptOnly&&evidence?.PreviewReady(row.Collection,row.Episode,row.Title)==true)
             return PlanIssue.Preview;
         if(row.Stage=="未提交，待复核"&&row.ReceiptOnly&&evidence?.Deferred(row.Collection,row.Episode,row.Title)==true)
             return PlanIssue.Deferred;
-        if(row.Stage is "权利限制" or "平台限制" or "平台禁止换源" or "原稿不可编辑" or
+        if(row.Stage is CreatorWorkspace.MissingRightsHold or CreatorWorkspace.DeletedRightsHold or
+            CreatorWorkspace.MissingPublicationHold or CreatorWorkspace.DeletedPublicationHold or
+            "权利限制" or "平台限制" or "平台禁止换源" or "原稿不可编辑" or
             "稿件锁定" or "仅自见" or "公开限流" or "已删除·保留保护" or
             "原稿受保护" or "历史稿限流" or "历史稿锁定" or "仅查集")return PlanIssue.Restricted;
         if(row.Stage is "提交待核" or "未提交，待复核" or "编辑回执待核" or "目录未见" or "目录待同步" or
@@ -83,14 +88,15 @@ public sealed partial class AutoQueuePanel {
             "简中待查")return PlanIssue.Deferred;
         if(row.Episode>0&&state==Workflow.WaitingDownload&&(row.State=="等待原片"||
             row.Stage is "待下载" or "待补查来源" or "补档待下载"))return PlanIssue.Missing;
-        if(row.Stage is "单集停投" or "整部停投" or "本集停投" or "停投·涉色情" or "本集暂缓"||
+        if(row.Stage is CreatorWorkspace.MissingEpisodeHold or CreatorWorkspace.DeletedEpisodeHold or
+            "单集停投" or "整部停投" or "本集停投" or "停投·涉色情" or "本集暂缓"||
             row.Review&&row.Episode>0&&state is Workflow.Blocked or Workflow.Unknown)return PlanIssue.Hold;
         return PlanIssue.None;
     }
 
     string PlanIssueHint(PlanRow row){
         if(planScope.SelectedIndex<FirstIssueScope)return "";
-        var evidence=row.ReceiptOnly&&row.Stage is ("停投·涉色情" or "未提交，待复核")?PlanEvidence(false):null;
+        var evidence=row.ReceiptOnly&&(PreviewStage(row.Stage)||row.Stage=="未提交，待复核")?PlanEvidence(false):null;
         var issue=IssueOf(row,evidence);
         return issue==PlanIssue.None?"":PlanIssueNames[(int)issue]+"  ·  "+IssueSteps[(int)issue];
     }

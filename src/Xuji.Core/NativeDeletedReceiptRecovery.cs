@@ -512,12 +512,18 @@ public sealed partial class Store {
         if(uid<=0||!MigrationTable("native_posts"))return [];
         var known=RecordedCopyright(uid);
         MissingReceiptDiagnostic[] Rights()=>known.Select(x=>new MissingReceiptDiagnostic(x.Key,x.Value.Collection,
-            x.Value.Episode,"Protected","Copyright",RemovalRightsMessage,x.Value.At){ConfirmedRights=true}).ToArray();
+            x.Value.Episode,"Protected","Copyright",x.Value.Complaint?RemovalComplaintMessage:RemovalRightsMessage,
+            x.Value.At){ConfirmedRights=true}).ToArray();
         if(!MigrationTable("native_missing_receipts"))return Rights();
+        // Older records used CopyrightReturn for both complaints and explicit
+        // returns. Recover the label from this exact receipt only. This cannot
+        // change the protection flag, an episode count or an upload decision.
+        var originalReview=MigrationTable("native_reviews")?
+            "(SELECT r.record FROM native_reviews r WHERE r.uid=p.uid AND r.aid=p.aid AND r.season=p.season AND r.ep=p.ep)":"NULL";
         using var query=Cmd($"""
             SELECT m.aid,p.season,p.ep,m.result,m.checked,{(HasRemovalColumn("diagnostic")?"m.diagnostic":"''")},
                  {(HasRemovalColumn("evidence")?"m.evidence":"''")},CASE WHEN m.stamp LIKE 'retained/%' THEN m.stamp ELSE '' END,
-                 p.bvid,p.title,p.digest
+                 p.bvid,p.title,p.digest,{originalReview}
             FROM native_missing_receipts m JOIN native_posts p ON p.uid=m.uid AND p.aid=m.aid
             WHERE m.uid=$0 AND m.aid>0 GROUP BY m.aid HAVING COUNT(*)=1 ORDER BY m.checked DESC,m.aid
             """,uid);
@@ -553,7 +559,17 @@ public sealed partial class Store {
             if(confirmedRights){
                 if(signal.At!=default&&(checkedAt==null||checkedAt<signal.At)){checkedAt=signal.At;evidence=null;}
                 result="Protected";code=RemovalCode.Copyright;
-                message=(evidence?.Deleted==true?evidence.Summary+" · ":"")+RemovalRightsMessage;
+                bool complaint=signal.Complaint;
+                if(!complaint&&!rows.IsDBNull(11)){
+                    var saved=new NativePost(uid,rows.GetInt64(1),rows.GetInt32(2),rows.GetString(9),rows.GetString(10),
+                        rows.GetInt64(0),rows.GetString(8),"",default);
+                    try{
+                        complaint=JsonSerializer.Deserialize<NativeReview>(rows.GetString(11)) is {} review&&
+                            ReceiptIdentityMatches(saved,review)&&NativeReview.RightsComplaint(review.Reason);
+                    }catch(JsonException){/* Keep the existing verified protection. */}
+                }
+                message=(evidence?.Deleted==true?evidence.Summary+" · ":"")+
+                    (complaint?RemovalComplaintMessage:RemovalRightsMessage);
             }
             if(retained&&code!=RemovalCode.RemovedSplitReturn&&RetainedRemovalLabel(stamp) is {Length:>0} note){result="Protected";message+=" · "+note;}
             records.Add(new(rows.GetInt64(0),rows.GetInt64(1),rows.GetInt32(2),result,code.ToString(),

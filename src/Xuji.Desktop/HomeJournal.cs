@@ -53,7 +53,8 @@ public sealed partial class CreatorWorkspace {
         string online=stopped?(deleted?DeletedEpisodeHold:MissingEpisodeHold):
             rights?(deleted?DeletedRightsHold:MissingRightsHold):(deleted?DeletedPublicationHold:MissingPublicationHold);
         string message=stopped?"涉色情单集停投。":"";
-        if(restricted)message+=rights?"原稿有权利或授权限制。":
+        if(restricted)message+=NativeReview.RightsComplaint(review.Reason)?"权利投诉，保留原审核记录。":
+            rights?"版权限制，请核对原稿授权。":
             review.Reason.Contains("禁止投稿")?"原稿审核记录明确禁止投稿。":"原稿有投稿限制。";
         message+=stopped?"请在「停投与恢复」核对，暂不重发。":"请在「审核与修订」核对，暂不重发。";
         if(view.Message.Length>0)message+=" "+view.Message;

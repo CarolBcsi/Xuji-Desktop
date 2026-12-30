@@ -13,6 +13,20 @@ public sealed partial class Store {
         path[1]==':'&&path[2]==Path.DirectorySeparatorChar&&!path.AsSpan(2).Contains(':')&&!path.Contains('\0')&&saved.Size>0&&
         saved.Digest is {Length:64}&&saved.Digest.All(char.IsAsciiHexDigit);
 
+    // Missing historical archives have no native_posts row. Reuse the
+    // account-bound queue decision at the hand-off, even when the collection
+    // has disappeared. A local download alone cannot clear that decision.
+    internal NativeQueueHold? WatchRenderRestriction(ShowRow owner,int subject,int season,int episode){
+        if(owner.Season.Length==0||subject<=0||season<=0||episode<=0||CurrentPublicIndex() is not {} index)return null;
+        var owners=Shows().ToArray();
+        if(!owners.Any(x=>x.Id==owner.Id&&x.Season==owner.Season)||BangumiFor(owner.Id)!=subject||
+           BangumiEntries().SingleOrDefault(x=>x.Id==subject) is not {} entry||
+           LocalOrdinal(owner,entry)!=season)return null;
+        var match=NativeLibraryQueue.RestrictedEpisodes(this,index.Uid,owners,index.Directory)
+            .GetValueOrDefault((owner.Season,episode));
+        return match?.ShowId==owner.Id?match:null;
+    }
+
     // NativeLibraryQueue owns an existing local render. The legacy intake
     // would use the same destination and cannot overwrite or adopt that file.
     // This is a scheduling hint only. VerifyLocal still checks both videos
@@ -22,6 +36,8 @@ public sealed partial class Store {
         var r=saved.Route;
         string label=$"{owner.Site} 第 {r.Episode} 话 · ";
         try{
+            if(WatchRenderRestriction(owner,saved.Subject,r.Season,r.Episode) is {} hold)
+                return label+hold.Stage+"，已保留下载原片，不重复出片。";
             var paths=MediaLibraryPaths.Read();
             var title=ManualName(owner);
             var output=MediaLibraryPaths.EpisodePath(paths.Output,title,r.Episode);

@@ -20,8 +20,8 @@ public sealed partial class Store {
 
     // A vote can be retired when the user changes the routing mode. That
     // changes counting only, never the restriction on this particular file.
-    Dictionary<long,(long Collection,int Episode,string Digest,DateTimeOffset At)> RecordedCopyright(long uid){
-        var result=new Dictionary<long,(long,int,string,DateTimeOffset)>();
+    Dictionary<long,(long Collection,int Episode,string Digest,DateTimeOffset At,bool Complaint)> RecordedCopyright(long uid){
+        var result=new Dictionary<long,(long,int,string,DateTimeOffset,bool)>();
         if(uid<=0||!MigrationTable("native_copyright_returns")||!MigrationTable("native_posts")||
            !MigrationTable("native_reviews"))return result;
         using var q=Cmd("""
@@ -41,11 +41,13 @@ public sealed partial class Store {
             var review=JsonSerializer.Deserialize<NativeReview>(rows.GetString(7));
             if(review==null||(review.Uid,review.Collection,review.Episode,review.Aid,review.Bvid,review.Title)!=
                (uid,collection,episode,aid,rows.GetString(4),rows.GetString(5)))continue;
-            result[aid]=(collection,episode,rows.GetString(3),new DateTimeOffset(ticks,TimeSpan.Zero));
+            result[aid]=(collection,episode,rows.GetString(3),new DateTimeOffset(ticks,TimeSpan.Zero),
+                NativeReview.RightsComplaint(review.Reason));
         }
         return result;
     }
 
+    const string RemovalComplaintMessage="原稿收到权利投诉。请在创作中心核对投诉与申诉结果，删除后也不自动重投。";
     const string RemovalRightsMessage="本稿曾因版权退回。请核对版权方授权或更换题材，删除和切换分 P 不解除限制，不自动重投。";
     static string RemovalPostKey(NativePost post)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
         new{post.Uid,post.Aid,post.Bvid,post.Collection,post.Episode,post.Title,post.Sha256})));

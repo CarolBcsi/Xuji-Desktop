@@ -789,7 +789,11 @@ public sealed partial class Store {
                 throw new InvalidDataException("下载原片或片尾已变化。");
             await MediaEngine.CheckSourceIdentity(saved.Source,ct).ConfigureAwait(false);
             var id=CommitIntake(saved.Gap,saved.Source,chosen.Path,false,start.Generation,saved.Digest,chosen.Digest,
-                ticket:ticket,network:true,beforeInsert:Guard,onInsert:key=>{
+                ticket:ticket,network:true,beforeInsert:()=>{
+                    Guard();
+                    if(WatchRenderRestriction(current,subject,route.Season,route.Episode) is {} hold)
+                        throw new InvalidOperationException(hold.Stage+"，已保留原片，未交给出片。");
+                },onInsert:key=>{
                     InitRouteProof();
                     Exec("INSERT INTO shelf_receipt(inbox,route,intake) VALUES($0,$1,$2)",-key,JsonSerializer.Serialize(route),key);
                     Exec("UPDATE watch_play SET intake=$0 WHERE show=$1 AND season=$2 AND episode=$3",key,route.Show,route.Season,route.Episode);
